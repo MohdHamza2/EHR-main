@@ -1,0 +1,52 @@
+"use client";
+
+import { useRef, useState, useTransition } from "react";
+import type { ActionState } from "@/lib/action";
+
+const button = "rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-50";
+
+/** Record the visit, or choose a recording, and get its text back for checking. Shown only when the clinic has a speech model. */
+export function Dictate({ transcribe, onText }: { transcribe: (fd: FormData) => Promise<ActionState<{ text: string; model: string }>>; onText: (text: string) => void }) {
+  const recorder = useRef<MediaRecorder | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [note, setNote] = useState<{ error?: string; ok?: string }>({});
+  const [working, start] = useTransition();
+  const send = (audio: Blob, name: string) => start(async () => {
+    const fd = new FormData();
+    fd.set("audio", audio, name);
+    const r = await transcribe(fd);
+    if (r.data) onText(r.data.text);
+    setNote(r.data ? { ok: `Text added from the recording by ${r.data.model}. Speech recognition gets names, medicines and doses wrong: read it and correct it before drafting.` } : { error: r.error ?? "The recording could not be turned into text." });
+  });
+  const record = async () => {
+    setNote({});
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: Blob[] = [], rec = new MediaRecorder(stream);
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop()); // the microphone is released as soon as recording ends
+        setRecording(false);
+        send(new Blob(chunks, { type: rec.mimeType }), "dictation.webm");
+      };
+      recorder.current = rec;
+      rec.start();
+      setRecording(true);
+    } catch {
+      setNote({ error: "The microphone could not be used. Allow it in the browser, or choose a recording instead." });
+    }
+  };
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-3">
+        {recording
+          ? <button type="button" className={button} onClick={() => recorder.current?.stop()}>Stop and add the text</button>
+          : <button type="button" className={button} disabled={working} onClick={record}>{working ? "Turning speech into text…" : "Record the conversation"}</button>}
+        {recording && <span role="status" className="text-sm font-medium text-red-700">Recording. Tell the patient they are being recorded.</span>}
+        <label className="text-sm">or choose a recording <input type="file" accept="audio/*,.webm,.ogg,.wav,.m4a,.mp3" disabled={working || recording} className="text-sm" onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f, f.name); e.target.value = ""; }} /></label>
+      </div>
+      {note.ok && <p role="status" className="hint">{note.ok}</p>}
+      {note.error && <p role="alert" className="text-sm text-red-700">{note.error}</p>}
+    </div>
+  );
+}

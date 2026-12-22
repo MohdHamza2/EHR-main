@@ -165,5 +165,5 @@ export async function draftImagingReport(actor: Actor, id: string) {
   await audit(actor, { type: "ai", action: "imaging.report.ai-draft", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId, outcome: answer ? "success" : "failure", detail: answer ? `${answer.value.cautions.length} caution(s)` : "model unavailable" });
   if (!answer) return null;
   await db.imagingStudy.update({ where: { id }, data: { aiDrafted: true } });
-  return { ...answer.value, model: answer.model };
+  return { ...answer.value, model: answer.model, aiId: answer.id };
 }

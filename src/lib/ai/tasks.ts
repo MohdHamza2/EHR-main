@@ -5,7 +5,8 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { BRAND } from "@/lib/brand";
-import { aiIsLocal, AiUnavailable, chat, parseJson } from "./gateway";
+import { isLocalUrl, aiIsLocal, AiUnavailable, chat, parseJson } from "./gateway";
+import { transcribe } from "./speech";
 import { deidentify, type Identity } from "./deidentify";
 import { inventedNumbers, missedNumbers, verifyClaims, type CheckedClaim } from "./grounding";
 import type { Triage } from "./triage";
@@ -62,6 +63,20 @@ async function run<T>(c: Call<T>): Promise<AiAnswer<T> | null> {
   } catch (e) {
     if (!(e instanceof AiUnavailable)) throw e;
     await record("fallback", c.model || env().AI_MODEL);
+    return null;
+  }
+}
+
+/** Dictation: a recording to text. Logged like every other AI use (counts, never the words). Null when no speech model is available. */
+export async function dictation(who: Who, audio: Uint8Array, kind: { mime: string; ext: string }): Promise<{ id: string; text: string; model: string } | null> {
+  const started = Date.now(), local = isLocalUrl(env().AI_STT_URL || "http://localhost");
+  const record = (outcome: string, outputChars = 0) => db.aiInteraction.create({ data: { userId: who.userId, patientId: who.patientId, task: "dictation", model: env().AI_STT_MODEL, local, deidentified: false, promptChars: 0, outputChars, latencyMs: Date.now() - started, ungrounded: 0, outcome } });
+  try {
+    const r = await transcribe(audio, kind);
+    return { id: (await record("ok", r.text.length)).id, ...r };
+  } catch (e) {
+    if (!(e instanceof AiUnavailable)) throw e;
+    await record("fallback");
     return null;
   }
 }

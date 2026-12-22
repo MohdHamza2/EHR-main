@@ -2,9 +2,10 @@
 
 import { useState, useTransition } from "react";
 import type { ActionState } from "@/lib/action";
+import { rateAiAction } from "@/app/actions";
 
 /** Two buttons under an AI draft. The answers feed the AI quality page; nothing about the draft's text is stored. */
-export function RateAi({ id, rate }: { id: string; rate: (id: string, rating: "useful" | "wrong") => Promise<ActionState> }) {
+export function RateAi({ id, rate = rateAiAction }: { id: string; rate?: (id: string, rating: "useful" | "wrong") => Promise<ActionState> }) {
   const [done, setDone] = useState<string>();
   const [pending, start] = useTransition();
   if (done) return <p role="status" className="hint">{done}</p>;

@@ -15,7 +15,7 @@ export async function rateDraft(actor: Actor, id: string, raw: unknown) {
   if (!count) throw new AppError("That draft cannot be rated from this account.", 404);
 }
 
-export const TASK_LABEL: Record<string, string> = { scribe: "Visit note draft", brief: "Pre-visit brief", explain: "Result explanation for patients", triage: "Message triage second opinion", reply: "Reply draft", knowledge: "Reference library answer", imaging: "Imaging report draft", letter: "Discharge summary and referral letters" };
+export const TASK_LABEL: Record<string, string> = { scribe: "Visit note draft", brief: "Pre-visit brief", explain: "Result explanation for patients", triage: "Message triage second opinion", reply: "Reply draft", knowledge: "Reference library answer", imaging: "Imaging report draft", dictation: "Dictation (speech to text)", letter: "Discharge summary and referral letters" };
 
 export async function aiQuality(actor: Actor, days = 30) {
   authorize(actor, "ai:monitor");

@@ -20,6 +20,7 @@ import { TrendChart } from "@/components/chart/trend-chart";
 import * as act from "@/app/actions";
 import { LetterEditor } from "@/components/chart/letter-editor";
 import { DicomViewer } from "@/components/chart/dicom-viewer";
+import { speechReady } from "@/lib/ai/speech";
 import { RESTRICTED } from "@/server/access";
 import { freeBeds, staysOf } from "@/server/inpatient";
 import { referralsOf } from "@/server/referrals";
@@ -460,7 +461,7 @@ function NotesTab({ chart, actor }: TabProps) {
       {can(actor, "notes:write") && (
         <section className="panel" aria-labelledby="new-note">
           <h2 id="new-note" className="mb-3">New visit note</h2>
-          <ScribePanel draftAction={act.draftNoteAction.bind(null, chart.id)} saveAction={act.saveNoteAction.bind(null, chart.id)} canDraft={can(actor, "ai:use")} canSign={can(actor, "notes:sign")} assistant={BRAND.assistant} />
+          <ScribePanel draftAction={act.draftNoteAction.bind(null, chart.id)} saveAction={act.saveNoteAction.bind(null, chart.id)} transcribe={can(actor, "ai:use") && speechReady() ? act.transcribeAction.bind(null, chart.id) : undefined} canDraft={can(actor, "ai:use")} canSign={can(actor, "notes:sign")} assistant={BRAND.assistant} />
         </section>
       )}
       <section className="panel" aria-labelledby="past-notes">

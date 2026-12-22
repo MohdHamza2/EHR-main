@@ -76,12 +76,21 @@ export async function prescribeAction(id: string, _: S, fd: FormData): Promise<S
 export interface DraftOutcome {
   draft: SoapDraft;
   model: string;
+  aiId: string;
+}
+/** Speech to text for the scribe. The text comes back to the screen; nothing is saved. */
+export async function transcribeAction(id: string, fd: FormData): Promise<S<{ text: string; model: string }>> {
+  const audio = fd.get("audio");
+  const r = await attempt((a) => notes.transcribeDictation(a, id, audio instanceof File ? audio : null));
+  if (!r.ok) return { error: r.error };
+  if (!r.data) return { error: "The speech model did not answer. Type or paste the conversation instead." };
+  return { ok: true, data: { text: r.data.text, model: r.data.model } };
 }
 export async function draftNoteAction(id: string, _: S, fd: FormData): Promise<S<DraftOutcome>> {
   const r = await attempt((a) => notes.draftNote(a, id, fd.get("transcript")));
   if (!r.ok) return { error: r.error };
   if (!r.data) return { error: "The AI model is not available right now. You can still write the note by hand." };
-  return { ok: true, data: { draft: r.data.value, model: r.data.model } };
+  return { ok: true, data: { draft: r.data.value, model: r.data.model, aiId: r.data.id } };
 }
 export const saveNoteAction = async (id: string, _: S, fd: FormData): Promise<S> => {
   const sign = fd.get("intent") === "sign";
@@ -90,12 +99,12 @@ export const saveNoteAction = async (id: string, _: S, fd: FormData): Promise<S>
 export const signNoteAction = async (id: string, noteId: string): Promise<S> => attempt((a) => notes.signNote(a, noteId), { revalidate: chart(id) });
 export const discardDraftAction = async (id: string, noteId: string): Promise<S> => attempt((a) => notes.discardDraft(a, noteId), { revalidate: chart(id) });
 
-export type BriefOutcome = Brief & { facts: Fact[]; model: string };
+export type BriefOutcome = Brief & { facts: Fact[]; model: string; aiId: string };
 export async function briefAction(id: string): Promise<S<BriefOutcome>> {
   const r = await attempt((a) => notes.briefChart(a, id));
   if (!r.ok) return { error: r.error };
   if (!r.data) return { error: "The AI model is not available right now. The chart below is complete without it." };
-  return { ok: true, data: { ...r.data.value, facts: r.data.facts, model: r.data.model } };
+  return { ok: true, data: { ...r.data.value, facts: r.data.facts, model: r.data.model, aiId: r.data.id } };
 }
 
 // ─── Laboratory and pharmacy ──────────────────────────────────────────────────

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Feedback } from "@/components/action-form";
 import type { ActionState } from "@/lib/action";
 import type { BriefOutcome } from "@/app/actions";
+import { RateAi } from "@/components/rate-ai";
 
 export function AiBrief({ action, assistant }: { action: () => Promise<ActionState<BriefOutcome>>; assistant: string }) {
   const [state, run, pending] = useActionState(action, {});
@@ -26,6 +27,7 @@ export function AiBrief({ action, assistant }: { action: () => Promise<ActionSta
           <p className="hint">
             Every statement above was checked against the chart facts it cites{brief.dropped ? `; ${brief.dropped} that could not be verified ${brief.dropped === 1 ? "was" : "were"} removed` : ""}. Drafted by {brief.model}. Decision support only.
           </p>
+          <RateAi key={brief.aiId} id={brief.aiId} />
           <details className="text-sm"><summary className="cursor-pointer font-medium">Show the {brief.facts.length} chart facts the model was given</summary>
             <ul className="mt-2 space-y-1">{brief.facts.map((f) => <li key={f.id}><span className="mr-2 font-medium">{f.id}</span>{f.text}</li>)}</ul>
           </details>
