@@ -56,6 +56,30 @@ export async function chat(messages: ChatMessage[], opts: { json?: boolean; maxT
   return { text, model: AI_MODEL, latencyMs: Date.now() - started };
 }
 
+/**
+ * Embeddings for library search. Returns null when there is no embedding model, or when the endpoint is not
+ * local and sending text to it has not been allowed: callers then fall back to keyword search.
+ */
+export async function embed(texts: string[], kind: "document" | "query"): Promise<number[][] | null> {
+  const { AI_BASE_URL, AI_EMBED_MODEL, AI_API_KEY, AI_TIMEOUT_MS, AI_ALLOW_PHI_TO_CLOUD } = env();
+  if (!AI_EMBED_MODEL || texts.length === 0 || (!isLocalUrl(AI_BASE_URL) && !AI_ALLOW_PHI_TO_CLOUD)) return null;
+  // nomic models are trained with a task prefix; others take the text as it is
+  const prefix = AI_EMBED_MODEL.includes("nomic") ? (kind === "query" ? "search_query: " : "search_document: ") : "";
+  try {
+    const res = await fetch(`${AI_BASE_URL.replace(/\/$/, "")}/embeddings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(AI_API_KEY ? { Authorization: `Bearer ${AI_API_KEY}` } : {}) },
+      body: JSON.stringify({ model: AI_EMBED_MODEL, input: texts.map((t) => prefix + t) }),
+      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const vectors = ((await res.json()) as { data?: { embedding?: number[] }[] }).data?.map((d) => d.embedding ?? []);
+    return vectors?.length === texts.length && vectors.every((v) => v.length > 0) ? vectors : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Parse a model's JSON answer, tolerating a Markdown code fence around it. */
 export function parseJson<T>(text: string): T {
   const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");

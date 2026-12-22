@@ -15,6 +15,7 @@ import * as appointments from "@/server/appointments";
 import * as messages from "@/server/messages";
 import * as admin from "@/server/admin";
 import * as portal from "@/server/portal";
+import * as knowledge from "@/server/knowledge";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -86,6 +87,19 @@ export async function briefAction(id: string): Promise<S<BriefOutcome>> {
   if (!r.data) return { error: "The AI model is not available right now. The chart below is complete without it." };
   return { ok: true, data: { ...r.data.value, facts: r.data.facts, model: r.data.model } };
 }
+
+// ─── Reference library ────────────────────────────────────────────────────────
+export const askKnowledgeAction = async (_: S, fd: FormData): Promise<S<knowledge.KnowledgeResult>> => attempt((a) => knowledge.ask(a, fields(fd)));
+const added = (r: { passages: number; embedded: boolean }) => `Added: ${r.passages} passages${r.embedded ? "" : ". No embedding model answered, so this document is found by keywords only"}.`;
+export async function addDocumentAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => knowledge.addDocument(a, fields(fd)), { revalidate: "/knowledge" });
+  return r.ok && r.data ? { ok: true, message: added(r.data) } : { error: r.error };
+}
+export async function loadBuiltInKnowledgeAction(): Promise<S> {
+  const r = await attempt((a) => knowledge.loadBuiltIn(a), { revalidate: "/knowledge" });
+  return r.ok && r.data ? { ok: true, message: added(r.data) } : { error: r.error };
+}
+export const removeDocumentAction = async (id: string): Promise<S> => attempt((a) => knowledge.removeDocument(a, id), { revalidate: "/knowledge", message: "Removed." });
 
 // ─── Schedule ─────────────────────────────────────────────────────────────────
 export const bookAppointmentAction = async (_: S, fd: FormData): Promise<S> =>

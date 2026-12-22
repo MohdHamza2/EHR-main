@@ -13,6 +13,8 @@ const schema = z.object({
   AI_BASE_URL: z.string().url().default("http://127.0.0.1:11434/v1"),
   AI_MODEL: z.string().default("qwen3:8b"),
   AI_API_KEY: z.string().optional(),
+  // Embedding model for the reference library. Empty turns meaning-based search off (keywords still work).
+  AI_EMBED_MODEL: z.string().default("nomic-embed-text"),
   AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
   // Only set this when the cloud provider has signed a BAA / data-processing agreement.
   AI_ALLOW_PHI_TO_CLOUD: bool,

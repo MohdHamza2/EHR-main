@@ -1085,6 +1085,31 @@ enum ThreadStatus {
 }
 
 // ─── AI governance: one row per model call, never the prompt or output text ───
+// The clinic's reference library: guidelines and protocols, never patient data.
+model KnowledgeDocument {
+  id          String   @id @default(cuid())
+  title       String   @unique
+  source      String // where the text comes from: publisher, year, link
+  builtIn     Boolean  @default(false)
+  embedded    Boolean  @default(false) // false = found by keywords only
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  chunks KnowledgeChunk[]
+}
+
+model KnowledgeChunk {
+  id         String            @id @default(cuid())
+  documentId String
+  document   KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  ordinal    Int
+  heading    String?
+  text       String
+  embedding  Float[]
+
+  @@index([documentId])
+}
+
 model AiInteraction {
   id String @id @default(cuid())
 

@@ -20,7 +20,7 @@ interface Who {
   identity?: Identity;
 }
 interface Call<T> extends Who {
-  task: "scribe" | "brief" | "explain" | "triage" | "reply";
+  task: "scribe" | "brief" | "explain" | "triage" | "reply" | "knowledge";
   system: string;
   user: string;
   json?: boolean;
@@ -110,6 +110,41 @@ Return JSON: {"subjective":[{"text":"","evidence":""}],"objective":[...],"assess
       if (invented.length) flags.push({ text: draft.patientSummary, grounded: false, reason: `Number not in the source: ${invented.join(", ")}.`, section: "summary" });
       const missed = missedNumbers([...SECTIONS.map((s) => draft[s]), draft.patientSummary].join("\n"), transcript);
       return { value: { ...draft, flags, missed }, ungrounded: flags.length };
+    },
+  });
+}
+
+// ─── Reference library answer ─────────────────────────────────────────────────
+const answerShape = z.object({ relevant: z.array(z.coerce.number().int()).default([]), statements: z.array(z.object({ text: z.string().min(1), source: z.coerce.number().int(), quote: z.string().default("") })).default([]) });
+export interface KnowledgeAnswer {
+  statements: { text: string; source: number; quote: string }[];
+  dropped: number;
+}
+
+/** Answer from numbered library passages. A statement survives only if its quote is in the passage it cites and it adds no number. */
+export function knowledgeAnswer(who: Who, question: string, passages: string[]) {
+  return run<KnowledgeAnswer>({
+    ...who,
+    task: "knowledge",
+    json: true,
+    maxTokens: 900,
+    system: `You answer a clinician's question using only the numbered PASSAGES from the clinic's reference library. ${GROUND}
+First decide which passages are about exactly the medicines or condition in the question. A passage about a different medicine or a different combination is not relevant, even if it looks similar.
+Return JSON: {"relevant":[2],"statements":[{"text":"one sentence that answers part of the question","source":2,"quote":"the exact words copied from passage 2 that support the sentence"}]}
+Statements may cite only passages listed in "relevant".
+Each statement must be supported by one passage: give its number and copy the supporting words exactly, at least five words.
+At most 4 statements, and never repeat a point.
+If the passages do not answer the question, return {"relevant":[],"statements":[]}. Do not use outside knowledge. Do not give advice about an individual patient.`,
+    user: `QUESTION: ${question}\n\nPASSAGES:\n${passages.map((p, i) => `[${i + 1}] ${p}`).join("\n\n")}`,
+    check: (text) => {
+      const parsed = answerShape.safeParse(parseJson(text));
+      if (!parsed.success) throw new AiUnavailable("AI answer did not match the answer format");
+      const statements = parsed.data.statements.filter((s) => {
+        const passage = passages[s.source - 1];
+        return passage !== undefined && parsed.data.relevant.includes(s.source) && verifyClaims([{ text: s.text, evidence: s.quote }], passage)[0].grounded;
+      });
+      const dropped = parsed.data.statements.length - statements.length;
+      return { value: { statements, dropped }, ungrounded: dropped };
     },
   });
 }
