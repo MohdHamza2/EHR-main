@@ -1054,7 +1054,7 @@ model Dispense {
   dispensedByName String
   dispensedAt     DateTime @default(now())
 
-  @@index([medicationRequestId])
+  @@unique([medicationRequestId]) // one hand-over per prescription: a double click or a repeated request cannot record two
   @@index([patientId])
 }
 

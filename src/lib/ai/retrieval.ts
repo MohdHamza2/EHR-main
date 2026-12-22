@@ -32,7 +32,10 @@ export function chunkText(raw: string, maxWords = 160): Passage[] {
       continue;
     }
     // A paragraph longer than a passage is split at sentence ends.
-    const pieces = wordCount(block) <= maxWords ? [block] : (block.match(/[^.!?]+[.!?]*\s*/g) ?? [block]).map((s) => s.trim()).filter(Boolean);
+    const fits = (t: string) => wordCount(t) <= maxWords && t.length <= maxWords * 12;
+    // Text with no sentence ends (a pasted table, one endless line) is cut by length, so no passage can be enormous.
+    const cut = (t: string) => { const w = t.split(/\s+/).flatMap((x) => x.match(/.{1,60}/g) ?? []); return Array.from({ length: Math.ceil(w.length / maxWords) }, (_, i) => w.slice(i * maxWords, (i + 1) * maxWords).join(" ")); };
+    const pieces = fits(block) ? [block] : (block.match(/[^.!?]+[.!?]*\s*/g) ?? [block]).map((s) => s.trim()).filter(Boolean).flatMap((s) => (fits(s) ? [s] : cut(s)));
     for (const p of pieces) {
       if (buf.length && wordCount(buf.join(" ")) + wordCount(p) > maxWords) flush();
       buf.push(p);

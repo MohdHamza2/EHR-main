@@ -26,6 +26,7 @@ export async function proxy(req: NextRequest) {
     if (loginRateLimited(ip)) return NextResponse.json({ error: "Too many sign-in attempts. Try again in 15 minutes." }, { status: 429 });
   }
 
+  if (pathname === "/login" && req.method !== "GET" && req.method !== "HEAD") return new NextResponse(null, { status: 405 }); // the form posts to /api/auth; nothing unauthenticated needs to send a body here
   const isPublic = PUBLIC.some((p) => p.test(pathname));
   const token = isPublic ? null : await getToken({ req });
   if (!isPublic && !token?.id) {

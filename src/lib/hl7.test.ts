@@ -53,3 +53,22 @@ describe("HL7 v2 result message", () => {
     expect(hl7Range("negative")).toEqual({});
   });
 });
+
+import { sameUnit, MAX_OBSERVATIONS } from "./hl7";
+
+describe("units from an outside laboratory", () => {
+  it("accepts another spelling of the same unit and nothing else", () => {
+    expect(sameUnit("mg/dl", "mg/dL")).toBe(true);
+    expect(sameUnit("10*3/uL", "10^3/uL")).toBe(true);
+    expect(sameUnit("mL/min/{1.73_m2}", "mL/min/1.73m2")).toBe(true);
+    expect(sameUnit("m[IU]/L", "mIU/L")).toBe(true);
+    expect(sameUnit("umol/L", "mg/dL")).toBe(false); // creatinine 88 µmol/L must never be read as 88 mg/dL
+    expect(sameUnit("µmol/L", "mg/dL")).toBe(false);
+    expect(sameUnit("mmol/mol", "%")).toBe(false); // HbA1c IFCC against NGSP
+    expect(sameUnit("", "mmol/L")).toBe(false);
+  });
+  it("refuses a message with too many results", () => {
+    const obx = Array.from({ length: MAX_OBSERVATIONS + 1 }, (_, i) => `OBX|${i + 1}|NM|2823-3^Potassium^LN||4.1|mmol/L|3.5-5.1||||F`).join("\r");
+    expect(() => parseOru(`MSH|^~\\&|LIS|LAB|||20261222||ORU^R01|M1|P|2.5.1\rPID|1||SH1^^^^MR||Verma^Asha||19680314|F\rOBR|1|||panel\r${obx}`)).toThrow(/more than/);
+  });
+});

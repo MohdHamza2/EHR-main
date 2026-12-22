@@ -10,7 +10,7 @@ const optional = (max: number) => z.string().trim().max(max).optional().transfor
 export const patientInput = z.object({
   firstName: z.string().trim().min(1, "First name is required").max(80),
   lastName: z.string().trim().min(1, "Last name is required").max(80),
-  dateOfBirth: z.coerce.date().max(new Date(), "Date of birth cannot be in the future").min(new Date("1900-01-01")),
+  dateOfBirth: z.coerce.date().min(new Date("1900-01-01")).refine((d) => d.getTime() <= Date.now(), "Date of birth cannot be in the future"),
   gender: z.enum(["MALE", "FEMALE", "OTHER", "UNKNOWN"]),
   phone: optional(20).refine((v) => !v || /^[+\d][\d\s()-]{6,19}$/.test(v), "Enter a valid phone number"),
   email: optional(254).refine((v) => !v || z.string().email().safeParse(v).success, "Enter a valid email"),

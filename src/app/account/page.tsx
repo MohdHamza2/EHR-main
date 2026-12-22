@@ -54,6 +54,7 @@ export default async function AccountPage() {
               </svg>
               <p className="hint">Cannot scan it? Choose &quot;enter a key&quot; in the app and type: <code className="break-all font-mono text-foreground">{tf.pending.secret.match(/.{1,4}/g)?.join(" ")}</code></p>
               <ActionForm action={confirmTwoFactorAction} submit="Turn on two-step sign-in">
+                <div><label className="label" htmlFor="tf-on-current">Your password</label><input id="tf-on-current" name="current" type="password" autoComplete="current-password" required className="field" /></div>
                 <div><label className="label" htmlFor="tf-code">Code from the app</label><input id="tf-code" name="code" inputMode="numeric" autoComplete="one-time-code" required className="field tabular-nums tracking-widest" /></div>
               </ActionForm>
             </>

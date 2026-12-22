@@ -12,7 +12,8 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
 const optionalNumber = (min: number, max: number) =>
   z.preprocess((v) => (v === "" || v === null || v === undefined ? undefined : Number(v)), z.number().min(min).max(max).optional());
-const pastDate = z.coerce.date().max(new Date(Date.now() + 24 * 3600 * 1000), "Date cannot be in the future");
+// Checked on every call: a limit fixed when the server started would refuse today's date once it has run for a day.
+export const pastDate = z.coerce.date().refine((d) => d.getTime() <= Date.now() + 24 * 3600 * 1000, "Date cannot be in the future");
 
 async function ensurePatient(id: string) {
   if (!(await db.patient.findFirst({ where: { id, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
@@ -154,6 +155,9 @@ const labInput = z.object({
   collectedAt: pastDate,
 });
 
+/** The catalogue entry for a result, by name or LOINC code. */
+export const knownTest = (name: string, loinc?: string) => findLabTest(name) ?? (loinc ? LAB_TESTS.find((t) => t.loinc === loinc) : undefined);
+
 export interface LabEntry { testName: string; loinc?: string; value: number; unit?: string; low?: number; high?: number; collectedAt: Date; orderId?: string; performingLab?: string; sourceMessageId?: string }
 
 /**
@@ -162,7 +166,7 @@ export interface LabEntry { testName: string; loinc?: string; value: number; uni
  * Callers authorize first.
  */
 export function labResultData(patientId: string, recordedById: string, i: LabEntry): Prisma.LabResultUncheckedCreateInput {
-  const known = findLabTest(i.testName) ?? (i.loinc ? LAB_TESTS.find((t) => t.loinc === i.loinc) : undefined);
+  const known = knownTest(i.testName, i.loinc);
   const range = { low: i.low ?? known?.low, high: i.high ?? known?.high, criticalLow: known?.criticalLow, criticalHigh: known?.criticalHigh };
   const interpretation = interpretLab(i.value, range);
   return {

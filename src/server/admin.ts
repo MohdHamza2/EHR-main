@@ -113,12 +113,14 @@ export async function beginTwoFactor(actor: Actor) {
 const codeInput = z.object({ code: z.string().trim().regex(/^\d{3}\s?\d{3}$/, "Enter the 6-digit code from your authenticator app") });
 
 export async function confirmTwoFactor(actor: Actor, raw: unknown) {
-  const { code } = codeInput.parse(raw);
-  const u = await db.user.findUnique({ where: { id: actor.id }, select: { totpSecret: true, totpEnabledAt: true } });
+  const { code, current } = codeInput.extend({ current: z.string().min(1, "Enter your password") }).parse(raw);
+  const u = await db.user.findUnique({ where: { id: actor.id }, select: { password: true, totpSecret: true, totpEnabledAt: true } });
   if (!u?.totpSecret || u.totpEnabledAt) throw new AppError("Start the set-up again.", 400);
+  // Someone at an unattended screen must not be able to bind their own phone to the account.
+  if (!u.password || !(await bcrypt.compare(current, u.password))) throw new AppError("That password is not correct.", 400);
   const step = verifyTotp(open(u.totpSecret, "totp"), code, null);
   if (step === null) throw new AppError("That code is not right. Check that your phone's clock is set automatically and enter the next code.", 400);
-  await db.user.update({ where: { id: actor.id }, data: { totpEnabledAt: new Date(), totpLastStep: step } });
+  await db.user.update({ where: { id: actor.id }, data: { totpEnabledAt: new Date(), totpLastStep: step, sessionVersion: { increment: 1 } } }); // every session ends, this one too: the next sign-in proves the code works
   await audit(actor, { type: "update", action: "user.2fa.enable", resourceType: "User", resourceId: actor.id });
 }
 
@@ -157,7 +159,8 @@ export async function verifyAuditChain(actor: Actor) {
     after = rows[rows.length - 1].seq;
   }
   await audit(actor, { type: "read", action: "audit.verify", resourceType: "AuditEvent", detail: `${state.checked} entries intact` });
-  return { intact: true as const, checked: state.checked, legacy: state.legacy, head: state.prev, headSeq: after };
+  const first = await db.auditEvent.findFirst({ where: { hash: { not: null } }, orderBy: { seq: "asc" }, select: { occurredAt: true } });
+  return { intact: true as const, since: first?.occurredAt, checked: state.checked, legacy: state.legacy, head: state.prev, headSeq: after };
 }
 
 const AUDIT_PAGE = 50;

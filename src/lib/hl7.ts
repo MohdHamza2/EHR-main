@@ -25,6 +25,12 @@ export interface Hl7Result {
 export class Hl7Error extends Error {}
 
 /** YYYYMMDD[HHMM[SS]][+ZZZZ]. Without an offset the time is taken as the server's local time. */
+const unitKey = (u: string) => u.toLowerCase().replace(/[\s[\]{}_]/g, "").replace(/[µμ]/g, "u").replace(/²/g, "2").replace(/\*/g, "^").replace(/^x/, "");
+/** True when two spellings name the same unit (mg/dL and mg/dl, 10*3/uL and 10^3/uL). Different units are never converted. */
+export const sameUnit = (a: string, b: string) => unitKey(a) === unitKey(b);
+
+export const MAX_OBSERVATIONS = 100;
+
 export function hl7Date(s: string): Date | undefined {
   const m = /^(\d{4})(\d{2})(\d{2})(?:(\d{2})(\d{2})(\d{2})?)?(?:\.\d+)?([+-]\d{4})?$/.exec(s.trim());
   if (!m) return undefined;
@@ -67,8 +73,9 @@ export function parseOru(text: string): Hl7Result {
   const obr = seg("OBR")[0];
   const obrTime = hl7Date(obr?.[7] ?? "");
   const observations: Hl7Observation[] = [], skipped: string[] = [];
+  if (seg("OBX").length > MAX_OBSERVATIONS) throw new Hl7Error(`The message has more than ${MAX_OBSERVATIONS} results. Split it and import each part.`);
   for (const obx of seg("OBX")) {
-    const name = comp(obx[3], 2) || comp(obx[3], 1) || "unnamed";
+    const name = (comp(obx[3], 2) || comp(obx[3], 1) || "unnamed").slice(0, 120);
     const raw = unescape(obx[5] ?? "").trim();
     const status = (obx[11] ?? "").trim();
     if (["X", "D", "W", "I", "N"].includes(status)) { skipped.push(`${name}: not a final result (status ${status})`); continue; }

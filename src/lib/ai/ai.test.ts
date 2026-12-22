@@ -165,3 +165,16 @@ describe("library search", () => {
     expect(rank("warfarin ibuprofen", passages, null)).toEqual([1]);
   });
 });
+
+describe("oversized text", () => {
+  it("cuts a paragraph with no sentence ends, and a single endless word, into bounded passages", () => {
+    const noStops = Array.from({ length: 1000 }, (_, i) => `word${i}`).join(" ");
+    const endless = "x".repeat(50_000);
+    for (const text of [noStops, endless]) {
+      const parts = chunkText(text, 160);
+      expect(parts.length).toBeGreaterThan(1);
+      expect(Math.max(...parts.map((p) => p.text.length))).toBeLessThanOrEqual(160 * 61);
+    }
+    expect(chunkText(noStops, 160).map((p) => p.text).join(" ")).toBe(noStops); // nothing is lost
+  });
+});

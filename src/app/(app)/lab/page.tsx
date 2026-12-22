@@ -48,7 +48,7 @@ export default async function LabPage() {
       </section>
       <section className="panel" aria-labelledby="hl7">
         <h2 id="hl7" className="mb-1">Import results from an outside laboratory</h2>
-        <p className="hint mb-3">Paste one HL7 version 2 result message (ORU^R01). It is filed only when the record number and the date of birth both match a patient, and a message is never imported twice.</p>
+        <p className="hint mb-3">Paste one HL7 version 2 result message (ORU^R01). It is filed only when the record number and the date of birth both match a patient, and a message is never imported twice. A result reported in a different unit from this record is refused, never converted: convert it and enter it by hand.</p>
         <ActionForm action={importHl7Action} submit="Import results">
           <label className="label" htmlFor="message">HL7 message</label>
           <textarea id="message" name="message" rows={7} required className="field font-mono text-xs" spellCheck={false} placeholder="MSH|^~\&|..." />

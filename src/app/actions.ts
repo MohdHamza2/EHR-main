@@ -107,7 +107,7 @@ export async function importHl7Action(_: S, fd: FormData): Promise<S> {
   const r = await attempt((a) => lab.importHl7(a, fields(fd)), { revalidate: "/lab" });
   if (!r.ok || !r.data) return { error: r.error };
   const d = r.data;
-  return { ok: true, message: `Imported ${d.imported} result(s)${d.abnormal ? `, ${d.abnormal} outside the reference range` : ""}${d.critical ? `. ${d.critical} CRITICAL: phone the clinician now` : ""}.${d.linkedToOrder ? " Matched to an open order." : ""}${d.skipped.length ? ` Not imported: ${d.skipped.join("; ")}.` : ""}` };
+  return { ok: true, message: `Imported ${d.imported} result(s)${d.abnormal ? `, ${d.abnormal} outside the reference range` : ""}${d.critical ? `. ${d.critical} CRITICAL: phone the clinician now` : ""}.${d.linkedToOrder ? (d.orderStillOpen ? " Matched to an order; some of its tests are still awaited." : " Matched to an open order, now complete.") : ""}${d.skipped.length ? ` Not imported: ${d.skipped.join("; ")}.` : ""}` };
 }
 export const dispenseAction = async (requestId: string, _: S, fd: FormData): Promise<S> =>
   attempt((a) => pharmacy.dispense(a, requestId, fields(fd)), { revalidate: "/pharmacy", message: "Recorded." });
@@ -182,7 +182,7 @@ export const archivePatientAction = async (id: string): Promise<S> => {
 };
 export const beginTwoFactorAction = async (): Promise<S> => attempt((a) => admin.beginTwoFactor(a), { revalidate: "/account" });
 export const confirmTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
-  attempt((a) => admin.confirmTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is on." });
+  attempt((a) => admin.confirmTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is on. Sign in again with your password and a code." });
 export const disableTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
   attempt((a) => admin.disableTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is off." });
 export const resetTwoFactorAction = async (userId: string): Promise<S> =>
@@ -193,7 +193,7 @@ export async function verifyAuditAction(): Promise<S> {
   const d = r.data;
   const legacy = d.legacy ? ` ${d.legacy} older entries were written before fingerprints existed and are not covered.` : "";
   return d.intact
-    ? { ok: true, message: `Intact: ${d.checked} entries verified.${legacy} Latest fingerprint (entry ${d.headSeq}): ${d.head?.slice(0, 16) ?? "none"}. Note it somewhere outside this system to detect removal of the newest entries.` }
+    ? { ok: true, message: `Intact: ${d.checked} entries verified${d.since ? `, fingerprinted since ${d.since.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : ""}.${legacy} If that start date is later than you expect, or the count of older entries has grown, fingerprints were removed. Latest fingerprint (entry ${d.headSeq}): ${d.head?.slice(0, 16) ?? "none"}. Note it somewhere outside this system to detect removal of the newest entries.` }
     : { error: `The audit log has been altered: entry ${d.brokenAt} does not match its fingerprint. ${d.checked} earlier entries are intact.` };
 }
 

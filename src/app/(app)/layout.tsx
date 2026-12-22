@@ -14,7 +14,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   if (me?.mustChangePassword || actor.mustEnrolTwoFactor) redirect("/account");
 
   const items = [
-    { href: "/", label: "Today" },
+    !can(actor, "labs:process") && !can(actor, "pharmacy:dispense") && { href: "/", label: "Today" }, // the bench and the counter open on their own queue
     can(actor, "patients:read") && { href: "/patients", label: "Patients" },
     can(actor, "schedule:read") && { href: "/schedule", label: "Schedule", count: counts.requests },
     can(actor, "messages:staff") && { href: "/inbox", label: "Inbox", count: counts.openThreads, urgent: !!counts.urgentThreads },

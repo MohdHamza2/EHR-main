@@ -9,8 +9,10 @@ import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { imagingDraft } from "@/lib/ai/tasks";
 import { imageType } from "@/lib/image";
+import { pastDate } from "./clinical";
 
 export const MODALITIES = { XR: "X-ray", CT: "CT", MR: "MRI", US: "Ultrasound", OTHER: "Other" } as const;
+// shortcut: pictures are kept in the database (3 per study, 5 MB each), fine for a clinic; move to object storage with DICOM when a PACS is connected
 export const MAX_IMAGES = 3;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
@@ -18,7 +20,7 @@ const studyInput = z.object({
   modality: z.enum(["XR", "CT", "MR", "US", "OTHER"]),
   bodyPart: z.string().trim().min(2, "Say which part of the body").max(80),
   indication: z.string().trim().max(300).optional().transform((v) => v || undefined),
-  performedAt: z.coerce.date().max(new Date(Date.now() + 86_400_000), "Date cannot be in the future"),
+  performedAt: pastDate,
 });
 
 export async function uploadStudy(actor: Actor, patientId: string, raw: unknown, files: { size: number; arrayBuffer(): Promise<ArrayBuffer> }[]) {

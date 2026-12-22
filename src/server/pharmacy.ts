@@ -44,6 +44,9 @@ export async function dispense(actor: Actor, id: string, raw: unknown) {
   if (order.status !== "ACTIVE") throw new AppError("This prescription has been stopped. Do not hand it over; check with the prescriber.", 409);
   const hard = blocking((await alertsFor(order)).alerts);
   if (hard.length && !i.reviewed) throw new AppError("This medicine has safety alerts. Tick the box to confirm you have reviewed them, or contact the prescriber.", 400);
-  const row = await db.dispense.create({ data: { medicationRequestId: id, patientId: order.patientId, quantity: i.quantity, batchNumber: i.batchNumber, note: i.note, dispensedById: actor.id, dispensedByName: actor.name } });
+  const row = await db.dispense.create({ data: { medicationRequestId: id, patientId: order.patientId, quantity: i.quantity, batchNumber: i.batchNumber, note: i.note, dispensedById: actor.id, dispensedByName: actor.name } }).catch((e: { code?: string }) => {
+    if (e.code === "P2002") throw new AppError("This prescription has already been handed over.", 409);
+    throw e;
+  });
   await audit(actor, { type: "create", action: "pharmacy.dispense", resourceType: "Dispense", resourceId: row.id, patientId: order.patientId, detail: hard.length ? `${hard.length} safety alert(s) reviewed at the counter` : undefined });
 }
