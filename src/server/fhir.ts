@@ -95,7 +95,10 @@ export const capabilityStatement = () => ({
   software: { name: BRAND.product },
   rest: [{
     mode: "server", security: { description: "Session cookie; clinician accounts with the fhir:read permission." },
-    resource: ["Patient", "Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "Immunization"].map((type) => ({ type, interaction: [{ code: "read" }, { code: "search-type" }] })),
-    operation: [{ name: "everything", definition: "http://hl7.org/fhir/OperationDefinition/Patient-everything" }],
+    // Only what the routes implement: no read or search by id, so no `interaction` is advertised.
+    resource: [
+      { type: "Patient", documentation: "GET Patient/{id}/$everything returns the whole record as a Bundle.", operation: [{ name: "everything", definition: "http://hl7.org/fhir/OperationDefinition/Patient-everything" }] },
+      ...["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "Immunization"].map((type) => ({ type, documentation: `Returned by GET Patient/{id}/${type} and inside Patient/{id}/$everything. No read or search by id.` })),
+    ],
   }],
 });

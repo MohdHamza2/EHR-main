@@ -28,8 +28,8 @@ Sanativa holds health records, so this page is written to be checked, not admire
 
 ## How it was tested
 
-- 90 unit tests, including permissions per role, lockout, callback URL, de-identification.
-- `scripts/smoke.mjs`: 36 checks against the running production build, signing in as each role and trying what it must not reach, including the rate limit with a header that used to bypass it.
+- 91 unit tests, including permissions per role, lockout, callback URL, de-identification.
+- `scripts/smoke.mjs`: 37 checks against the running production build, signing in as each role and trying what it must not reach, including the rate limit with a header that used to bypass it.
 - By hand: a session dies immediately when the account's password is reset; a temporary-password holder gets 403 from the API and is redirected from every page.
 - An independent review (a second AI reviewer reading the code with no knowledge of the author's reasoning) reported 11 findings. What was done with each:
 
@@ -61,7 +61,7 @@ Read these before using real data.
 - **Audit log is in the same database** as the data. A database administrator can alter it. Ship it to append-only storage for stronger guarantees.
 - **The idle timer runs in the browser.** The server-side limit is the 8-hour absolute one.
 - **Inline styles are allowed by the CSP** (`style-src 'unsafe-inline'`) because the chart library needs them.
-- **The Docker image and CI workflow have not been run.**
+- **The Docker image has not been run.**
 - **Free text can still identify someone.** Masking before a non-local AI call covers the identifiers we know and common patterns; a relative's name or a village mentioned in a conversation is not caught. Prefer the local model.
 
 ## Reporting a problem

@@ -5,7 +5,7 @@ import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { forbidden, notFound } from "@/lib/errors";
 import { identityOf } from "@/lib/ai/deidentify";
 import { aiTriage, draftReply } from "@/lib/ai/tasks";
-import { mergeTriage, PRIORITY_RANK, triageByRules, type Triage } from "@/lib/ai/triage";
+import { mergeTriage, prioritiesBelow, triageByRules, type Triage } from "@/lib/ai/triage";
 import { chartFacts, chartForTask } from "./chart";
 
 const threadInput = z.object({ subject: z.string().trim().min(2, "Add a subject").max(120), body: z.string().trim().min(2, "Write your message").max(4000) });
@@ -81,7 +81,8 @@ export async function escalateWithAi(threadId: string, userId: string) {
   const rules: Triage = { priority: thread.priority, category: thread.category, reason: thread.triageReason ?? "" };
   const ai = await aiTriage({ userId, patientId: thread.patientId, identity: identityOf(thread.patient) }, `${thread.subject}. ${thread.messages[0].body}`);
   const merged = mergeTriage(rules, ai?.value ?? null);
-  if (merged.by === "ai") await db.messageThread.update({ where: { id: threadId }, data: { priority: merged.priority, category: merged.category, triageReason: merged.reason, triagedBy: "ai" } });
+  // The thread may have been raised by a newer message while the model was thinking: write only if still lower.
+  if (merged.by === "ai") await db.messageThread.updateMany({ where: { id: threadId, priority: { in: prioritiesBelow(merged.priority) } }, data: { priority: merged.priority, category: merged.category, triageReason: merged.reason, triagedBy: "ai" } });
 }
 
 export async function reply(actor: Actor, threadId: string, raw: unknown): Promise<{ triage?: Triage }> {
@@ -93,15 +94,14 @@ export async function reply(actor: Actor, threadId: string, raw: unknown): Promi
 
   // A new patient message can make a quiet thread urgent; a reply never lowers the priority.
   const triage = staff ? undefined : triageByRules(body);
-  const raise = triage && PRIORITY_RANK[triage.priority] > PRIORITY_RANK[thread.priority];
-  await db.messageThread.update({
-    where: { id: threadId },
-    data: {
-      status: staff ? thread.status : "OPEN",
-      ...(raise ? { priority: triage.priority, triageReason: triage.reason, triagedBy: "rules" } : {}),
-      messages: { create: { senderId: actor.id, senderName: actor.name, fromPatient: !staff, body } },
-    },
-  });
+  // The raise is a conditional write in the same transaction, so two messages arriving together cannot lower each other.
+  await db.$transaction([
+    db.messageThread.update({
+      where: { id: threadId },
+      data: { status: staff ? thread.status : "OPEN", messages: { create: { senderId: actor.id, senderName: actor.name, fromPatient: !staff, body } } },
+    }),
+    ...(triage ? [db.messageThread.updateMany({ where: { id: threadId, priority: { in: prioritiesBelow(triage.priority) } }, data: { priority: triage.priority, triageReason: triage.reason, triagedBy: "rules" } })] : []),
+  ]);
   await audit(actor, { type: "create", action: staff ? "message.reply" : "portal.message.reply", resourceType: "MessageThread", resourceId: threadId, patientId: thread.patientId });
   return { triage };
 }

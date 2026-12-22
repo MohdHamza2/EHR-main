@@ -7,6 +7,9 @@ export type Priority = "ROUTINE" | "SOON" | "URGENT" | "EMERGENCY";
 export type Category = "GENERAL" | "SYMPTOM" | "REFILL" | "RESULT" | "APPOINTMENT" | "BILLING";
 export const PRIORITY_RANK: Record<Priority, number> = { ROUTINE: 0, SOON: 1, URGENT: 2, EMERGENCY: 3 };
 
+/** The priorities a thread may be raised from. Used as a write condition so a raise can never lower a newer, higher triage. */
+export const prioritiesBelow = (p: Priority) => (Object.keys(PRIORITY_RANK) as Priority[]).filter((q) => PRIORITY_RANK[q] < PRIORITY_RANK[p]);
+
 const EMERGENCY: [RegExp, string][] = [
   [/chest (pain|pressure|tightness)|pain in (my |the )?chest|(pressure|weight|heaviness|heavy|tight\w*|squeez\w*|sitting) (on|in) (my|his|her|the) chest/, "chest pain"],
   [/can'?t breathe|cannot breathe|difficulty breathing|struggling to breathe|short(ness)? of breath|breathless/, "breathing difficulty"],

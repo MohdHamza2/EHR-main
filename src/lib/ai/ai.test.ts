@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest";
 import { deidentify } from "./deidentify";
 import { isLocalUrl, parseJson } from "./gateway";
 import { inventedNumbers, missedNumbers, quoteInSource, verifyClaims } from "./grounding";
-import { mergeTriage, triageByRules } from "./triage";
+import { mergeTriage, prioritiesBelow, triageByRules } from "./triage";
+
+describe("prioritiesBelow", () => {
+  it("lets a raise overwrite only lower priorities, so it can never lower a thread", () => {
+    expect(prioritiesBelow("URGENT")).toEqual(["ROUTINE", "SOON"]);
+    expect(prioritiesBelow("EMERGENCY")).not.toContain("EMERGENCY");
+    expect(prioritiesBelow("ROUTINE")).toEqual([]);
+  });
+});
 
 describe("gateway", () => {
   it("recognises local and private endpoints", () => {

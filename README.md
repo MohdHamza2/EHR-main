@@ -58,14 +58,14 @@ To run everything in containers, see `docker-compose.yml`.
 | --- | --- |
 | `npm audit` | 0 known vulnerabilities |
 | Lint and type-check | clean |
-| Unit tests (`npm test`) | 90 passing: scores, drug safety, care gaps, triage, evidence check, de-identification, permissions, lockout |
+| Unit tests (`npm test`) | 91 passing: scores, drug safety, care gaps, triage, evidence check, de-identification, permissions, lockout |
 | Production build | succeeds, also with no `.env` present |
-| `scripts/smoke.mjs` | 36 access checks across all six roles pass against the running production build |
+| `scripts/smoke.mjs` | 37 access checks across all six roles pass against the running production build |
 | Browser, by hand | sign-in, chart, blocked prescription (warfarin + ibuprofen), AI brief, AI scribe, signed note appearing in the portal, Hindi result explanation, emergency message in romanised Hindi, access log, account creation and forced password change |
 | `scripts/eval-ai.ts` with qwen3:8b | see [docs/AI.md](docs/AI.md) |
 | Independent security review | 11 findings, all addressed or documented in [docs/SECURITY.md](docs/SECURITY.md) |
 
-Not checked: the Docker image and the GitHub Actions workflow have not been run (no Docker daemon on the development machine); no load testing; no screen-reader testing; no clinician has reviewed the clinical rules.
+Not checked: the Docker image has not been run (no Docker daemon on the development machine); the GitHub Actions workflow runs on every pull request, so read its latest result there; no load testing; no screen-reader testing; no clinician has reviewed the clinical rules.
 
 ## Documentation
 

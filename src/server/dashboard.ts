@@ -10,10 +10,17 @@ const DAY = 24 * 3600 * 1000;
 export async function deterioratingPatients(actor: Actor) {
   authorize(actor, "clinical:read");
   await audit(actor, { type: "read", action: "deterioration.worklist.view", resourceType: "Observation" });
+  const vitals = { category: "vital-signs", status: "FINAL" } as const;
+  // Each patient's latest set is found first, so a busy day can neither drop a patient nor split a set.
+  const latest = await db.observation.groupBy({
+    by: ["patientId"],
+    where: { ...vitals, effectiveDateTime: { gte: new Date(Date.now() - DAY) }, patient: { deletedAt: null } },
+    _max: { effectiveDateTime: true },
+  });
+  if (latest.length === 0) return [];
+  // shortcut: one OR clause per patient with vitals today, batch the query beyond about 15,000 such patients
   const rows = await db.observation.findMany({
-    where: { category: "vital-signs", status: "FINAL", effectiveDateTime: { gte: new Date(Date.now() - DAY) }, patient: { deletedAt: null } },
-    orderBy: { effectiveDateTime: "desc" },
-    take: 3000,
+    where: { ...vitals, OR: latest.map((l) => ({ patientId: l.patientId, effectiveDateTime: l._max.effectiveDateTime! })) },
     select: { patientId: true, code: true, effectiveDateTime: true, valueQuantity: true, valueString: true, patient: { select: { firstName: true, lastName: true, mrn: true } } },
   });
   const byPatient = new Map<string, typeof rows>();

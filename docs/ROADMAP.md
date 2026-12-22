@@ -9,7 +9,7 @@ Things deliberately **not** built yet. Nothing here is half-present in the produ
 - **Password reset by email or SMS** to the account owner. Today an administrator sees the one-time password (see SECURITY.md, "Administrator trust").
 - **Encryption at rest and backups**: configure at the database and disk level, with a tested restore.
 - **Shared rate-limit store (Redis)** if more than one app server runs. The limit is per process today.
-- **Run and fix the Docker image and CI workflow**; they are written but have never been executed.
+- **Run and fix the Docker image**; it is written but has never been built.
 - **Accessibility test** with a screen reader, and a usability test with real staff on a phone and a low-end PC.
 - **Legal**: DPDP Act (India) / HIPAA obligations, consent wording, retention policy, breach process.
 

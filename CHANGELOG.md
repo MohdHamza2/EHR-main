@@ -34,13 +34,20 @@ This release replaces it with a smaller product in which every screen works on t
 - FHIR R4 `$everything` export and capability statement; ICD-10 and medicine search through the NLM Clinical Tables service.
 - Security: lockout, rate limit, nonce CSP and security headers, idle sign-out, immediate session revocation, forced password change.
 - Demo data: six fictional patients and six accounts (`npm run db:seed`).
-- Tests (90), all-roles access check (`scripts/smoke.mjs`), AI evaluation (`scripts/eval-ai.ts`), CI workflow, Dockerfile and compose file, documentation.
+- Tests (91), all-roles access check (`scripts/smoke.mjs`), AI evaluation (`scripts/eval-ai.ts`), CI workflow, Dockerfile and compose file, documentation.
 
 ### Changed
 
 - Next.js 14.0.0 → 16.5, React 18 → 19, zod 3 → 4; `npm audit` reports 0 vulnerabilities.
 - Symptom parsing in the diagnosis aid no longer counts a denied symptom ("no fever").
 - Default country for addresses is India.
+
+### Fixed after review on the pull request
+
+- The deteriorating-patient list read at most 3,000 recent vital signs, so on a very busy day a patient could be missing or scored from a partial set. It now finds each patient's latest set first.
+- A slower AI second opinion, or two patient messages arriving together, could overwrite a newer and higher triage priority. Raising a thread is now a conditional write that can never lower it.
+- The FHIR capability statement advertised read and search interactions that do not exist. It now lists only the patient `$everything` operation and the per-type patient routes.
+- The access smoke test passed locally only because of leftover data; it now creates the access-log entry it checks, and also checks the Today list.
 
 ### Upgrade notes
 
