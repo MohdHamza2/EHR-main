@@ -1,0 +1,131 @@
+import { randomInt } from "node:crypto";
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, type Actor } from "@/lib/auth/session";
+import { notFound } from "@/lib/errors";
+
+const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
+
+export const patientInput = z.object({
+  firstName: z.string().trim().min(1, "First name is required").max(80),
+  lastName: z.string().trim().min(1, "Last name is required").max(80),
+  dateOfBirth: z.coerce.date().max(new Date(), "Date of birth cannot be in the future").min(new Date("1900-01-01")),
+  gender: z.enum(["MALE", "FEMALE", "OTHER", "UNKNOWN"]),
+  phone: optional(20).refine((v) => !v || /^[+\d][\d\s()-]{6,19}$/.test(v), "Enter a valid phone number"),
+  email: optional(254).refine((v) => !v || z.string().email().safeParse(v).success, "Enter a valid email"),
+  bloodGroup: z.enum(["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]).optional().or(z.literal("").transform(() => undefined)),
+  abhaId: optional(17).refine((v) => !v || /^\d{14}$/.test(v.replace(/-/g, "")), "ABHA number has 14 digits"),
+  preferredLanguage: z.enum(["en", "hi", "te", "ur", "ta", "bn", "mr"]).default("en"),
+  addressLine: optional(200),
+  city: optional(80),
+  state: optional(80),
+  postalCode: optional(12),
+});
+export type PatientInput = z.infer<typeof patientInput>;
+
+const PAGE = 25;
+
+export async function listPatients(actor: Actor, q = "", page = 1) {
+  authorize(actor, "patients:read");
+  const term = q.trim().slice(0, 100);
+  const words = term.split(/\s+/).filter(Boolean);
+  const where = {
+    deletedAt: null,
+    AND: words.map((w) => ({
+      OR: [
+        { firstName: { contains: w, mode: "insensitive" as const } },
+        { lastName: { contains: w, mode: "insensitive" as const } },
+        { mrn: { contains: w, mode: "insensitive" as const } },
+        { telecoms: { some: { value: { contains: w } } } },
+      ],
+    })),
+  };
+  const [total, patients] = await Promise.all([
+    db.patient.count({ where }),
+    db.patient.findMany({
+      where,
+      orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
+      skip: (Math.max(1, page) - 1) * PAGE,
+      take: PAGE,
+      select: { id: true, mrn: true, firstName: true, lastName: true, dateOfBirth: true, gender: true, status: true, telecoms: { where: { system: "PHONE" }, take: 1, select: { value: true } } },
+    }),
+  ]);
+  await audit(actor, { type: "search", action: term ? "patient.search" : "patient.list", resourceType: "Patient", detail: `${total} results, page ${Math.max(1, page)}` });
+  return { patients, total, pages: Math.max(1, Math.ceil(total / PAGE)) };
+}
+
+export async function getPatient(actor: Actor, id: string) {
+  authorize(actor, "patients:read");
+  const patient = await db.patient.findFirst({
+    where: { id, deletedAt: null },
+    include: { telecoms: true, addresses: { where: { isPrimary: true }, take: 1 }, primaryPhysician: { select: { firstName: true, lastName: true } } },
+  });
+  if (!patient) throw notFound("Patient not found.");
+  await audit(actor, { type: "read", action: "patient.view", resourceType: "Patient", resourceId: id, patientId: id });
+  return patient;
+}
+
+const telecoms = (i: PatientInput) => [
+  ...(i.phone ? [{ system: "PHONE" as const, value: i.phone, use: "MOBILE" as const, isPrimary: true }] : []),
+  ...(i.email ? [{ system: "EMAIL" as const, value: i.email, use: "HOME" as const, isPrimary: !i.phone }] : []),
+];
+const address = (i: PatientInput) =>
+  i.addressLine ? [{ line1: i.addressLine, city: i.city ?? "", state: i.state ?? "", postalCode: i.postalCode ?? "", country: "IN", isPrimary: true }] : [];
+
+export async function createPatient(actor: Actor, raw: unknown) {
+  authorize(actor, "patients:write");
+  const i = patientInput.parse(raw);
+  // Random 10-digit MRN; the unique index is the arbiter, so retry on the rare collision.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const patient = await db.patient.create({
+        data: {
+          mrn: `SH${randomInt(1_000_000_000, 9_999_999_999)}`,
+          firstName: i.firstName, lastName: i.lastName, dateOfBirth: i.dateOfBirth, gender: i.gender,
+          bloodGroup: i.bloodGroup, abhaId: i.abhaId?.replace(/-/g, ""), preferredLanguage: i.preferredLanguage,
+          createdById: actor.id,
+          telecoms: { create: telecoms(i) },
+          addresses: { create: address(i) },
+        },
+      });
+      await audit(actor, { type: "create", action: "patient.create", resourceType: "Patient", resourceId: patient.id, patientId: patient.id });
+      return patient;
+    } catch (e) {
+      const target = String((e as { meta?: { target?: unknown } }).meta?.target ?? "");
+      if ((e as { code?: string }).code !== "P2002" || !target.includes("mrn") || attempt >= 3) throw e;
+    }
+  }
+}
+
+export async function updatePatient(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "patients:write");
+  const i = patientInput.parse(raw);
+  const existing = await db.patient.findFirst({ where: { id, deletedAt: null }, select: { id: true } });
+  if (!existing) throw notFound("Patient not found.");
+  await db.$transaction([
+    db.patientTelecom.deleteMany({ where: { patientId: id } }),
+    db.patientAddress.deleteMany({ where: { patientId: id } }),
+    db.patient.update({
+      where: { id },
+      data: {
+        firstName: i.firstName, lastName: i.lastName, dateOfBirth: i.dateOfBirth, gender: i.gender,
+        bloodGroup: i.bloodGroup ?? null, abhaId: i.abhaId?.replace(/-/g, "") ?? null, preferredLanguage: i.preferredLanguage,
+        updatedById: actor.id,
+        telecoms: { create: telecoms(i) },
+        addresses: { create: address(i) },
+      },
+    }),
+  ]);
+  await audit(actor, { type: "update", action: "patient.update", resourceType: "Patient", resourceId: id, patientId: id });
+}
+
+/** Soft delete. The clinical record is retained; the patient disappears from lists and search, and their portal sign-in is closed. */
+export async function archivePatient(actor: Actor, id: string) {
+  authorize(actor, "users:manage");
+  await db.$transaction([
+    db.patient.update({ where: { id }, data: { deletedAt: new Date(), status: "INACTIVE", updatedById: actor.id } }),
+    db.user.updateMany({ where: { patientId: id }, data: { isActive: false, sessionVersion: { increment: 1 } } }),
+  ]);
+  await audit(actor, { type: "delete", action: "patient.archive", resourceType: "Patient", resourceId: id, patientId: id });
+}

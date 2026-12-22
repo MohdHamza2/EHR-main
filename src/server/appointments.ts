@@ -1,0 +1,113 @@
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
+import { AppError, notFound } from "@/lib/errors";
+
+const MIN = 60_000;
+const LIVE = ["REQUESTED", "BOOKED", "ARRIVED"] as const;
+
+// shortcut: date + time are read in the server's time zone, set TZ to the clinic's zone. Upgrade to per-clinic zones when one deployment serves more than one.
+const when = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), time: z.string().regex(/^\d{2}:\d{2}$/) });
+const bookingInput = when.extend({
+  patientId: z.string().min(1),
+  practitionerId: z.string().min(1, "Choose a clinician"),
+  durationMin: z.coerce.number().int().min(5).max(240).default(15),
+  reason: z.string().trim().min(2, "Enter a reason for the visit").max(200),
+  type: z.enum(["IN_PERSON", "TELEHEALTH"]).default("IN_PERSON"),
+});
+
+export const dayBounds = (day: string) => {
+  const from = new Date(`${day}T00:00:00`);
+  if (Number.isNaN(from.getTime())) throw new AppError("Invalid date.", 400);
+  return { from, to: new Date(from.getTime() + 24 * 60 * MIN) };
+};
+
+export async function listAppointments(actor: Actor, day: string) {
+  authorize(actor, "schedule:read");
+  const { from, to } = dayBounds(day);
+  await audit(actor, { type: "read", action: "schedule.view", resourceType: "Appointment", detail: day });
+  return db.appointment.findMany({
+    where: { start: { gte: from, lt: to }, patient: { deletedAt: null } },
+    orderBy: { start: "asc" },
+    include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } }, practitioner: { select: { id: true, firstName: true, lastName: true, prefix: true } } },
+  });
+}
+
+/** Requests from the portal that nobody has given a slot yet. */
+export async function pendingRequests(actor: Actor) {
+  authorize(actor, "schedule:read");
+  await audit(actor, { type: "read", action: "schedule.requests.view", resourceType: "Appointment" });
+  return db.appointment.findMany({ where: { status: "REQUESTED", patient: { deletedAt: null } }, orderBy: { createdAt: "asc" }, take: 50, include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } });
+}
+
+export async function listPractitioners(actor: Actor) {
+  authorize(actor, "schedule:read");
+  return db.practitioner.findMany({ where: { active: true }, orderBy: { lastName: "asc" }, select: { id: true, firstName: true, lastName: true, prefix: true, specialty: true } });
+}
+
+async function assertFree(practitionerId: string, start: Date, durationMin: number, ignoreId?: string) {
+  const end = start.getTime() + durationMin * MIN;
+  const nearby = await db.appointment.findMany({
+    where: { practitionerId, status: { in: [...LIVE] }, id: ignoreId ? { not: ignoreId } : undefined, start: { gte: new Date(start.getTime() - 240 * MIN), lt: new Date(end) } },
+    select: { start: true, durationMin: true },
+  });
+  if (nearby.some((a) => a.start.getTime() + a.durationMin * MIN > start.getTime()))
+    throw new AppError("That clinician already has an appointment at this time.", 409);
+}
+
+export async function bookAppointment(actor: Actor, raw: unknown) {
+  authorize(actor, "schedule:write");
+  const i = bookingInput.parse(raw);
+  const start = new Date(`${i.date}T${i.time}:00`);
+  if (!(await db.patient.findFirst({ where: { id: i.patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  await assertFree(i.practitionerId, start, i.durationMin);
+  const a = await db.appointment.create({ data: { patientId: i.patientId, practitionerId: i.practitionerId, start, durationMin: i.durationMin, reason: i.reason, type: i.type, createdById: actor.id } });
+  await audit(actor, { type: "create", action: "appointment.book", resourceType: "Appointment", resourceId: a.id, patientId: i.patientId });
+  return a;
+}
+
+/** Give a portal request a clinician and a time. */
+export async function confirmRequest(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "schedule:write");
+  const i = when.extend({ practitionerId: z.string().min(1, "Choose a clinician") }).parse(raw);
+  const a = await db.appointment.findUnique({ where: { id } });
+  if (!a || a.status !== "REQUESTED") throw notFound("Request not found.");
+  const start = new Date(`${i.date}T${i.time}:00`);
+  await assertFree(i.practitionerId, start, a.durationMin, id);
+  await db.appointment.update({ where: { id }, data: { start, practitionerId: i.practitionerId, status: "BOOKED" } });
+  await audit(actor, { type: "update", action: "appointment.confirm", resourceType: "Appointment", resourceId: id, patientId: a.patientId });
+}
+
+const statusInput = z.enum(["BOOKED", "ARRIVED", "FULFILLED", "CANCELLED", "NOSHOW"]);
+
+export async function setAppointmentStatus(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "schedule:write");
+  const status = statusInput.parse(raw);
+  const a = await db.appointment.update({ where: { id }, data: { status } });
+  await audit(actor, { type: "update", action: `appointment.${status.toLowerCase()}`, resourceType: "Appointment", resourceId: id, patientId: a.patientId });
+}
+
+// ─── Patient portal ───────────────────────────────────────────────────────────
+const requestInput = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a date"),
+  reason: z.string().trim().min(2, "Tell us the reason for the visit").max(200),
+  type: z.enum(["IN_PERSON", "TELEHEALTH"]).default("IN_PERSON"),
+});
+
+export async function requestAppointment(actor: Actor, raw: unknown) {
+  const patientId = ownPatientId(actor);
+  const i = requestInput.parse(raw);
+  const start = new Date(`${i.date}T09:00:00`); // preferred day; staff set the real time on confirmation
+  if (start.getTime() < Date.now() - 24 * 60 * MIN) throw new AppError("Choose a date in the future.", 400);
+  if ((await db.appointment.count({ where: { patientId, status: "REQUESTED" } })) >= 3) throw new AppError("You already have 3 requests waiting. The clinic will contact you soon.", 429);
+  const a = await db.appointment.create({ data: { patientId, start, reason: i.reason, type: i.type, status: "REQUESTED", createdById: actor.id } });
+  await audit(actor, { type: "create", action: "portal.appointment.request", resourceType: "Appointment", resourceId: a.id, patientId });
+}
+
+export async function cancelOwnAppointment(actor: Actor, id: string) {
+  const patientId = ownPatientId(actor);
+  const { count } = await db.appointment.updateMany({ where: { id, patientId, status: { in: ["REQUESTED", "BOOKED"] } }, data: { status: "CANCELLED" } });
+  if (!count) throw notFound("Appointment not found.");
+  await audit(actor, { type: "update", action: "portal.appointment.cancel", resourceType: "Appointment", resourceId: id, patientId });
+}
