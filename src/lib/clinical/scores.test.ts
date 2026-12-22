@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { bmi, cha2ds2Vasc, ckdStage, creatinineClearance, egfrCkdEpi2021, meanArterialPressure, news2, qsofa } from "./scores";
+
+describe("NEWS2 (RCP 2017)", () => {
+  it("scores a normal adult as 0 / low", () => {
+    const r = news2({ respiratoryRate: 16, spo2: 98, onOxygen: false, systolicBp: 120, heartRate: 70, temperatureC: 36.8, alert: true });
+    expect(r).toMatchObject({ score: 0, risk: "low", missing: [] });
+  });
+
+  it("scores a septic-looking patient as high", () => {
+    // RR 26 (3) + SpO2 90 (3) + O2 (2) + SBP 88 (3) + HR 124 (2) + T 39.4 (2) + confused (3) = 18
+    const r = news2({ respiratoryRate: 26, spo2: 90, onOxygen: true, systolicBp: 88, heartRate: 124, temperatureC: 39.4, alert: false });
+    expect(r.score).toBe(18);
+    expect(r.risk).toBe("high");
+  });
+
+  it("flags a single red parameter as low-medium even when the total is under 5", () => {
+    const r = news2({ respiratoryRate: 16, spo2: 98, onOxygen: false, systolicBp: 120, heartRate: 70, temperatureC: 36.8, alert: false });
+    expect(r).toMatchObject({ score: 3, risk: "low-medium" });
+  });
+
+  it("uses the band edges exactly as published", () => {
+    const base = { spo2: 98, onOxygen: false, systolicBp: 120, heartRate: 70, temperatureC: 37, alert: true };
+    expect(news2({ ...base, respiratoryRate: 8 }).parts.respiratoryRate).toBe(3);
+    expect(news2({ ...base, respiratoryRate: 9 }).parts.respiratoryRate).toBe(1);
+    expect(news2({ ...base, respiratoryRate: 21 }).parts.respiratoryRate).toBe(2);
+    expect(news2({ ...base, respiratoryRate: 25 }).parts.respiratoryRate).toBe(3);
+    expect(news2({ ...base, respiratoryRate: 16, systolicBp: 220 }).parts.systolicBp).toBe(3);
+    expect(news2({ ...base, respiratoryRate: 16, temperatureC: 35.0 }).parts.temperatureC).toBe(3);
+    expect(news2({ ...base, respiratoryRate: 16, temperatureC: 39.1 }).parts.temperatureC).toBe(2);
+    expect(news2({ ...base, respiratoryRate: 16, heartRate: 131 }).parts.heartRate).toBe(3);
+  });
+
+  it("applies SpO2 scale 2 for hypercapnic patients", () => {
+    const base = { respiratoryRate: 16, systolicBp: 120, heartRate: 70, temperatureC: 37, alert: true, hypercapnic: true };
+    expect(news2({ ...base, spo2: 90, onOxygen: true }).parts.spo2).toBe(0); // in the 88-92 target
+    expect(news2({ ...base, spo2: 97, onOxygen: true }).parts.spo2).toBe(3); // over-oxygenated
+    expect(news2({ ...base, spo2: 97, onOxygen: false }).parts.spo2).toBe(0); // on air
+    expect(news2({ ...base, spo2: 84, onOxygen: true }).parts.spo2).toBe(2);
+  });
+
+  it("reports missing vitals instead of assuming they are normal", () => {
+    const r = news2({ heartRate: 135 });
+    expect(r.missing).toEqual(expect.arrayContaining(["respiratoryRate", "spo2", "systolicBp", "temperatureC", "consciousness"]));
+    expect(r.score).toBe(3);
+  });
+});
+
+describe("qSOFA", () => {
+  it("is positive at two criteria", () => {
+    expect(qsofa({ respiratoryRate: 24, systolicBp: 95, alert: true })).toMatchObject({ score: 2, positive: true });
+    expect(qsofa({ respiratoryRate: 18, systolicBp: 120, alert: true })).toMatchObject({ score: 0, positive: false });
+  });
+  it("does not count an unmeasured blood pressure as low", () => {
+    expect(qsofa({ respiratoryRate: 24 }).score).toBe(1);
+  });
+});
+
+describe("CHA2DS2-VASc", () => {
+  it("matches worked examples", () => {
+    expect(cha2ds2Vasc({ age: 50, sex: "male" })).toBe(0);
+    expect(cha2ds2Vasc({ age: 68, sex: "female", hypertension: true })).toBe(3);
+    expect(cha2ds2Vasc({ age: 80, sex: "female", heartFailure: true, hypertension: true, diabetes: true, strokeTiaThromboembolism: true, vascularDisease: true })).toBe(9);
+  });
+});
+
+describe("renal function", () => {
+  it("computes CKD-EPI 2021 eGFR", () => {
+    expect(egfrCkdEpi2021(1.0, 50, "male")).toBe(92);
+    expect(egfrCkdEpi2021(0.7, 60, "female")).toBe(99);
+    expect(egfrCkdEpi2021(2.5, 70, "male")).toBe(27);
+  });
+  it("stages by KDIGO category", () => {
+    expect([95, 60, 59, 44, 29, 14].map(ckdStage)).toEqual(["G1", "G2", "G3a", "G3b", "G4", "G5"]);
+  });
+  it("computes Cockcroft-Gault clearance", () => {
+    expect(creatinineClearance(1.0, 40, 72, "male")).toBe(100);
+    expect(creatinineClearance(1.0, 40, 72, "female")).toBe(85);
+  });
+  it("rejects impossible inputs", () => {
+    expect(() => egfrCkdEpi2021(0, 50, "male")).toThrow(RangeError);
+    expect(() => creatinineClearance(1, 50, 0, "male")).toThrow(RangeError);
+  });
+});
+
+describe("anthropometrics", () => {
+  it("computes BMI with WHO and Asia-Pacific cut-offs", () => {
+    expect(bmi(70, 175)).toEqual({ value: 22.9, category: "normal" });
+    expect(bmi(72, 170)).toEqual({ value: 24.9, category: "normal" });
+    expect(bmi(72, 170, true)).toEqual({ value: 24.9, category: "overweight" });
+    expect(bmi(95, 170).category).toBe("obese");
+  });
+  it("computes MAP", () => expect(meanArterialPressure(120, 80)).toBe(93));
+});

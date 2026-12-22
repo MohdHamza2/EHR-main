@@ -1,0 +1,231 @@
+// Every AI feature in the product goes through run(): one place that decides whether identifiers
+// must be masked, checks the answer against its source, records the interaction, and turns an
+// unavailable model into a clean "no answer" instead of an error. The app works without AI.
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { env } from "@/lib/env";
+import { BRAND } from "@/lib/brand";
+import { aiIsLocal, AiUnavailable, chat, parseJson } from "./gateway";
+import { deidentify, type Identity } from "./deidentify";
+import { inventedNumbers, missedNumbers, verifyClaims, type CheckedClaim } from "./grounding";
+import type { Triage } from "./triage";
+
+export interface Fact {
+  id: string;
+  text: string;
+}
+interface Who {
+  userId?: string;
+  patientId?: string;
+  identity?: Identity;
+}
+interface Call<T> extends Who {
+  task: "scribe" | "brief" | "explain" | "triage" | "reply";
+  system: string;
+  user: string;
+  json?: boolean;
+  maxTokens?: number;
+  /** Turn the raw answer into a value and count statements that failed verification. */
+  check: (text: string) => { value: T; ungrounded: number };
+}
+export interface AiAnswer<T> {
+  value: T;
+  model: string;
+  ungrounded: number;
+}
+
+const GROUND = "Use only the information provided. Never invent findings, numbers, diagnoses or medicines. If something is not in the source, leave it out.";
+export { LANGUAGES } from "./languages";
+import { LANGUAGES } from "./languages";
+
+async function run<T>(c: Call<T>): Promise<AiAnswer<T> | null> {
+  const local = aiIsLocal();
+  const masked = !local && !env().AI_ALLOW_PHI_TO_CLOUD ? deidentify(c.user, c.identity ?? { names: [] }) : null;
+  const prompt = masked?.text ?? c.user;
+  const started = Date.now();
+  const record = (outcome: string, model: string, outputChars = 0, ungrounded = 0) =>
+    db.aiInteraction.create({
+      data: { userId: c.userId, patientId: c.patientId, task: c.task, model, local, deidentified: !!masked, promptChars: prompt.length, outputChars, latencyMs: Date.now() - started, ungrounded, outcome },
+    });
+  try {
+    const r = await chat([{ role: "system", content: c.system }, { role: "user", content: prompt }], { json: c.json, maxTokens: c.maxTokens });
+    const { value, ungrounded } = c.check(masked ? masked.restore(r.text) : r.text);
+    await record("ok", r.model, r.text.length, ungrounded);
+    return { value, model: r.model, ungrounded };
+  } catch (e) {
+    if (!(e instanceof AiUnavailable)) throw e;
+    await record("fallback", env().AI_MODEL);
+    return null;
+  }
+}
+
+const factSheet = (facts: Fact[]) => facts.map((f) => `[${f.id}] ${f.text}`).join("\n");
+
+// ─── Ambient scribe ───────────────────────────────────────────────────────────
+const SECTIONS = ["subjective", "objective", "assessment", "plan"] as const;
+export type Section = (typeof SECTIONS)[number];
+const statement = z.object({ text: z.string().min(1), evidence: z.string().optional() });
+const soapShape = z.object({
+  subjective: z.array(statement).default([]),
+  objective: z.array(statement).default([]),
+  assessment: z.array(statement).default([]),
+  plan: z.array(statement).default([]),
+  patient_summary: z.string().default(""),
+});
+export interface SoapDraft extends Record<Section, string> {
+  patientSummary: string;
+  /** Statements the verifier could not find support for. Shown to the clinician, never hidden. */
+  flags: (CheckedClaim & { section: Section | "summary" })[];
+  /** Numbers spoken in the visit that are nowhere in the draft: a prompt to check for something left out. */
+  missed: string[];
+}
+
+export function draftSoapNote(who: Who, transcript: string, facts: Fact[]) {
+  const source = `${factSheet(facts)}\n${transcript}`;
+  return run<SoapDraft>({
+    ...who,
+    task: "scribe",
+    json: true,
+    maxTokens: 2000,
+    system: `You are a clinical scribe. ${GROUND}
+Write a SOAP note from the visit TRANSCRIPT, using the CHART only for background.
+Return JSON: {"subjective":[{"text":"","evidence":""}],"objective":[...],"assessment":[...],"plan":[...],"patient_summary":""}
+- Each statement is one short sentence in English. "evidence" is the exact words, copied from the TRANSCRIPT or CHART, that support it (at least 3 words).
+- Be complete: every measurement, test result, dose and time interval that was said must appear in the note with its exact number.
+- subjective: what the patient reports. objective: every measurement, test result and examination finding that was stated, with its number and unit. assessment: only diagnoses or impressions the clinician stated. plan: every instruction the clinician gave, one per statement, with the medicine, dose, timing and follow-up interval exactly as said; only what the clinician said will be done.
+- patient_summary: 3 to 5 plain-language sentences for the patient about what was discussed and what happens next. No jargon.
+- An empty section is correct when the transcript says nothing for it.`,
+    user: `CHART:\n${factSheet(facts)}\n\nTRANSCRIPT:\n${transcript}`,
+    check: (text) => {
+      const parsed = soapShape.safeParse(parseJson(text));
+      if (!parsed.success) throw new AiUnavailable("AI answer did not match the note format");
+      const flags: SoapDraft["flags"] = [];
+      const draft = { patientSummary: parsed.data.patient_summary.trim() } as SoapDraft;
+      for (const s of SECTIONS) {
+        const checked = verifyClaims(parsed.data[s], source);
+        draft[s] = checked.map((c) => c.text.trim()).join("\n");
+        flags.push(...checked.filter((c) => !c.grounded).map((c) => ({ ...c, section: s })));
+      }
+      const invented = inventedNumbers(draft.patientSummary, source);
+      if (invented.length) flags.push({ text: draft.patientSummary, grounded: false, reason: `Number not in the source: ${invented.join(", ")}.`, section: "summary" });
+      const missed = missedNumbers([...SECTIONS.map((s) => draft[s]), draft.patientSummary].join("\n"), transcript);
+      return { value: { ...draft, flags, missed }, ungrounded: flags.length };
+    },
+  });
+}
+
+// ─── Pre-visit brief ──────────────────────────────────────────────────────────
+const briefShape = z.object({ bullets: z.array(z.object({ text: z.string().min(1), facts: z.array(z.string()).default([]) })).default([]) });
+export interface Brief {
+  bullets: { text: string; facts: string[] }[];
+  dropped: number;
+}
+
+export function chartBrief(who: Who, facts: Fact[]) {
+  const byId = new Map(facts.map((f) => [f.id, f.text]));
+  return run<Brief>({
+    ...who,
+    task: "brief",
+    json: true,
+    maxTokens: 700,
+    system: `You prepare a clinician for a visit. ${GROUND}
+From the numbered chart FACTS write at most 6 bullets, most important first: what needs attention today, abnormal or unacknowledged results, trends between repeated results, and how the problems, medicines and allergies relate.
+Return JSON: {"bullets":[{"text":"one sentence","facts":["C1","L2"]}]}
+Every bullet must list the ids of the facts it is based on. Do not recommend treatment.`,
+    user: `FACTS:\n${factSheet(facts)}`,
+    check: (text) => {
+      const parsed = briefShape.safeParse(parseJson(text));
+      if (!parsed.success) throw new AiUnavailable("AI answer did not match the brief format");
+      // A bullet survives only if it cites real facts and every number in it comes from them.
+      const bullets = parsed.data.bullets.filter((b) => {
+        const cited = b.facts.map((id) => byId.get(id));
+        return cited.length > 0 && cited.every(Boolean) && inventedNumbers(b.text, cited.join(" ")).length === 0;
+      });
+      const dropped = parsed.data.bullets.length - bullets.length;
+      return { value: { bullets, dropped }, ungrounded: dropped };
+    },
+  });
+}
+
+// ─── Plain-language result explanation (patient portal) ───────────────────────
+export interface ResultFacts {
+  testName: string;
+  value: number;
+  unit: string;
+  referenceLow: number | null;
+  referenceHigh: number | null;
+  interpretation: string;
+}
+
+export const resultSource = (r: ResultFacts) =>
+  `Test: ${r.testName}. Result: ${r.value} ${r.unit}. Usual range: ${r.referenceLow ?? "not set"} to ${r.referenceHigh ?? "not set"} ${r.unit}. Flag: ${r.interpretation}.`;
+
+/** Deterministic wording used when no model is available or its answer fails verification. */
+export function plainResult(r: ResultFacts): string {
+  const range = r.referenceLow !== null && r.referenceHigh !== null ? ` The usual range is ${r.referenceLow} to ${r.referenceHigh} ${r.unit}.` : "";
+  const meaning = { normal: "This is within the usual range.", low: "This is below the usual range.", high: "This is above the usual range.", critical: "This is well outside the usual range and needs prompt attention from your care team." }[r.interpretation] ?? "";
+  return `Your ${r.testName} result was ${r.value} ${r.unit}.${range} ${meaning}`.trim();
+}
+
+export function explainResult(who: Who, r: ResultFacts, language: string) {
+  const source = resultSource(r);
+  return run<string>({
+    ...who,
+    task: "explain",
+    maxTokens: 350,
+    system: `You explain a laboratory result to the patient it belongs to, in ${LANGUAGES[language] ?? "English"}. ${GROUND}
+Write 3 or 4 short sentences a 12-year-old could follow: what this test measures, whether the result is inside or outside the usual range, and that their care team will advise them on what it means for them.
+Do not diagnose. Do not suggest starting, stopping or changing any medicine. Do not use any number that is not given. Plain text only.`,
+    user: source,
+    check: (text) => {
+      if (inventedNumbers(text, source).length) throw new AiUnavailable("Explanation contained a number that is not in the result");
+      return { value: text.trim(), ungrounded: 0 };
+    },
+  });
+}
+
+// ─── Message triage (can only escalate; see mergeTriage) ──────────────────────
+const triageShape = z.object({
+  priority: z.enum(["ROUTINE", "SOON", "URGENT", "EMERGENCY"]),
+  category: z.enum(["GENERAL", "SYMPTOM", "REFILL", "RESULT", "APPOINTMENT", "BILLING"]).optional(),
+  reason: z.string().max(400).default(""),
+});
+
+export function aiTriage(who: Who, message: string) {
+  return run<Partial<Triage>>({
+    ...who,
+    task: "triage",
+    json: true,
+    maxTokens: 200,
+    system: `You triage a message a patient sent to their clinic. The message may be in any language.
+Return JSON: {"priority":"ROUTINE|SOON|URGENT|EMERGENCY","category":"GENERAL|SYMPTOM|REFILL|RESULT|APPOINTMENT|BILLING","reason":"one short sentence in English"}
+EMERGENCY: may need an ambulance now (chest pain, stroke signs, severe breathlessness, heavy bleeding, fainting, severe allergic reaction, thoughts of self-harm).
+URGENT: a clinician should review today. SOON: within 2 to 3 days. ROUTINE: everything else.`,
+    user: message,
+    check: (text) => {
+      const parsed = triageShape.safeParse(parseJson(text));
+      if (!parsed.success) throw new AiUnavailable("AI answer did not match the triage format");
+      return { value: parsed.data, ungrounded: 0 };
+    },
+  });
+}
+
+// ─── Reply draft for the staff inbox ──────────────────────────────────────────
+export function draftReply(who: Who, conversation: string, facts: Fact[]) {
+  const source = `${factSheet(facts)}\n${conversation}\n${BRAND.emergencyNumber}`;
+  return run<{ text: string; unverifiedNumbers: string[] }>({
+    ...who,
+    task: "reply",
+    maxTokens: 400,
+    system: `You draft a reply from a clinic to a patient's message. A clinician will review and edit it before it is sent. ${GROUND}
+Be warm, brief and clear, and reply in the language the patient wrote in. Use the CHART only as background.
+Do not diagnose. Do not start, stop or change any medicine. Do not promise outcomes.
+If the message could describe an emergency, tell the patient to call ${BRAND.emergencyNumber} or go to the nearest emergency department now.
+Plain text only, no greeting placeholders.`,
+    user: `CHART:\n${factSheet(facts)}\n\nCONVERSATION:\n${conversation}`,
+    check: (text) => {
+      const unverifiedNumbers = inventedNumbers(text, source);
+      return { value: { text: text.trim(), unverifiedNumbers }, ungrounded: unverifiedNumbers.length };
+    },
+  });
+}

@@ -81,7 +81,8 @@ export const LOCAL_KEYWORDS: Record<string, string> = {
   noppi: "pain", "నొప్పి": "pain", 
   neerasam: "weakness", "నీరసం": "weakness",
   ayasam: "breathless", "ఆయాసం": "breathless",
-  gunde: "chest pain", "gunde noppi": "chest pain", "గుండె నొప్పి": "chest pain",
+  gunde: "chest pain", "gunde noppi": "chest pain", "గుండె నొప్పి": "chest pain", chaati: "chest pain", chathi: "chest pain", "ఛాతీ": "chest pain",
+  oopiri: "breathless", upiri: "breathless", "ఊపిరి": "breathless",
   "kadu noppi": "stomach ache", "kadupu noppi": "stomach ache", "కడుపు నొప్పి": "stomach ache",
   vapu: "swelling", "వాపు": "swelling",
   "tala thirugudu": "dizziness", "kallu tiragadam": "dizziness",
@@ -109,7 +110,7 @@ export interface Diagnosis {
   prevalence: "common" | "uncommon" | "rare";
 }
 
-// ─── Master Diagnosis Database (80+ conditions) ───────────────────────────────
+// ─── Diagnosis knowledge base (see prisma/data.ts for the conditions covered) ──
 
 // ─── Symptom → Diagnosis Scoring Engine ──────────────────────────────────────
 export interface DiagnosisMatch {
@@ -152,18 +153,30 @@ export async function getDifferentialDiagnosis(symptoms: string[]): Promise<Diag
 }
 
 // ─── Centralized Symptom Parsing ─────────────────────────────────────────────
+// "no fever", "denies chest pain", "bukhar nahi hai": a negated symptom is not a symptom.
+const NEGATED_BEFORE = /(?:^|[^\p{L}])(?:no|not|never|denies|denied|without|nahi|nahin|ledu)\s+(?:[\p{L}]+\s+){0,2}$/u;
+const NEGATED_AFTER = /^\s+(?:nahi|nahin|ledu|absent)(?:[^\p{L}]|$)/u;
+
+/** True when the term appears at least once without a negation next to it. */
+export function mentioned(lower: string, term: string): boolean {
+  for (let i = lower.indexOf(term); i !== -1; i = lower.indexOf(term, i + 1)) {
+    if (!NEGATED_BEFORE.test(lower.slice(0, i)) && !NEGATED_AFTER.test(lower.slice(i + term.length))) return true;
+  }
+  return false;
+}
+
 export async function parseSymptoms(text: string): Promise<string[]> {
   const lower = text.toLowerCase();
   const symptoms = new Set<string>();
 
   DIAGNOSIS_DB.forEach((d: any) => {
     (d.symptoms || []).forEach((s: string) => {
-      if (lower.includes(s.toLowerCase())) symptoms.add(s.toLowerCase());
+      if (mentioned(lower, s.toLowerCase())) symptoms.add(s.toLowerCase());
     });
   });
 
   Object.entries(LOCAL_KEYWORDS).forEach(([local, englishKey]) => {
-    if (text.includes(local) || lower.includes(local.toLowerCase())) {
+    if (mentioned(lower, local.toLowerCase())) {
       symptoms.add(englishKey.toLowerCase());
     }
   });
