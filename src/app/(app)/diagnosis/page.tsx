@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ClinicalDecisionPanel } from "@/components/clinical/ClinicalDecisionPanel";
 import { parseSymptoms, LOCAL_KEYWORDS, SYMPTOM_DATA } from "@/lib/clinicalEngine";
-import { Stethoscope, Plus, X, Search, Languages, CheckCircle2, AlertCircle } from "lucide-react";
+import { Stethoscope, Plus, X, Search, Languages, CheckCircle2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const COMMON_SYMPTOMS = [
@@ -159,7 +159,7 @@ export default function DiagnosisPage() {
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
                 <span className="text-xs text-emerald-300">
-                  <span className="font-bold">"{lastResolved.raw}"</span> recognised →{" "}
+                  <span className="font-bold">“{lastResolved.raw}”</span> recognised →{" "}
                   <span className="font-bold">{lastResolved.mapped.join(", ")}</span> added
                 </span>
               </motion.div>
