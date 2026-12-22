@@ -1,0 +1,219 @@
+// In-patient care: wards, beds, admission, transfer and discharge.
+// A bed is "occupied" only because an open admission points at it; nothing stores that separately, so the
+// board cannot disagree with the stays. The database refuses a second open stay for one patient or one bed.
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, type Actor } from "@/lib/auth/session";
+import { AppError, notFound } from "@/lib/errors";
+import { news2, observationsOverdue, stayDays } from "@/lib/clinical/scores";
+import { BRAND } from "@/lib/brand";
+import { buildAdt } from "@/lib/hl7";
+import { identityOf } from "@/lib/ai/deidentify";
+import { draftLetter } from "@/lib/ai/tasks";
+import { assertChartAccess } from "./access";
+import { chartFacts, chartForTask, toScoreInput, toVitalSets } from "./chart";
+
+export const WARD_KINDS = { GENERAL: "General", ICU: "Intensive care", MATERNITY: "Maternity", PAEDIATRIC: "Paediatric", ISOLATION: "Isolation" } as const;
+export const DISPOSITIONS = { HOME: "Home", TRANSFERRED: "Transferred to another hospital", LEFT_AGAINST_ADVICE: "Left against medical advice", DIED: "Died" } as const;
+const DAY = 24 * 3600 * 1000;
+const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
+const unique = (e: { code?: string; meta?: { target?: unknown } }, column: string) => e.code === "P2002" && String(e.meta?.target ?? "").includes(column);
+
+// ─── Wards and beds (set-up; no patient data) ─────────────────────────────────
+const wardInput = z.object({ name: z.string().trim().min(2, "Name the ward").max(60), kind: z.enum(Object.keys(WARD_KINDS) as [keyof typeof WARD_KINDS]), beds: z.coerce.number().int().min(1, "A ward needs at least one bed").max(60) });
+
+export async function createWard(actor: Actor, raw: unknown) {
+  authorize(actor, "wards:manage");
+  const i = wardInput.parse(raw);
+  const ward = await db.ward.create({ data: { name: i.name, kind: i.kind, beds: { create: Array.from({ length: i.beds }, (_, n) => ({ label: String(n + 1) })) } } }).catch((e) => {
+    if (unique(e, "name")) throw new AppError("A ward with that name already exists.", 409);
+    throw e;
+  });
+  await audit(actor, { type: "create", action: "ward.create", resourceType: "Ward", resourceId: ward.id, detail: `${i.name}, ${i.beds} bed(s)` });
+}
+
+export async function addBeds(actor: Actor, wardId: string, raw: unknown) {
+  authorize(actor, "wards:manage");
+  const { count } = z.object({ count: z.coerce.number().int().min(1).max(30) }).parse(raw);
+  const ward = await db.ward.findUnique({ where: { id: wardId }, include: { beds: { select: { label: true } } } });
+  if (!ward) throw notFound("Ward not found.");
+  const next = Math.max(0, ...ward.beds.map((b) => Number(b.label) || 0)) + 1;
+  await db.bed.createMany({ data: Array.from({ length: count }, (_, n) => ({ wardId, label: String(next + n) })) });
+  await audit(actor, { type: "update", action: "ward.beds.add", resourceType: "Ward", resourceId: wardId, detail: `${count} bed(s)` });
+}
+
+/** For administrators: wards and how many beds each has. Nothing about who is in them. */
+export async function wardSetup(actor: Actor) {
+  authorize(actor, "wards:manage");
+  const wards = await db.ward.findMany({ orderBy: { name: "asc" }, include: { beds: { select: { status: true, admissions: { where: { status: "ADMITTED" }, select: { id: true } } } } } });
+  return wards.map((w) => ({ id: w.id, name: w.name, kind: w.kind, beds: w.beds.length, occupied: w.beds.filter((b) => b.admissions.length).length, outOfService: w.beds.filter((b) => b.status === "OUT_OF_SERVICE").length }));
+}
+
+// ─── The bed board ────────────────────────────────────────────────────────────
+/** Every ward with its beds, who is in each, and for each in-patient the latest early-warning score and whether observations are late. */
+export async function bedBoard(actor: Actor) {
+  authorize(actor, "inpatient:read");
+  await audit(actor, { type: "read", action: "inpatient.board.view", resourceType: "Admission" });
+  const wards = await db.ward.findMany({
+    where: { isActive: true }, orderBy: { name: "asc" },
+    include: { beds: { include: { admissions: { where: { status: "ADMITTED" }, take: 1, include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true, restricted: true } } } } } } },
+  });
+  const patientIds = wards.flatMap((w) => w.beds.flatMap((b) => b.admissions.map((a) => a.patientId)));
+  const obs = patientIds.length
+    ? await db.observation.findMany({ where: { patientId: { in: patientIds }, category: "vital-signs", status: "FINAL", effectiveDateTime: { gte: new Date(Date.now() - DAY) } }, select: { patientId: true, code: true, effectiveDateTime: true, valueQuantity: true, valueString: true } })
+    : [];
+  const now = new Date();
+  return wards.map((w) => ({
+    id: w.id, name: w.name, kind: w.kind,
+    beds: w.beds.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })).map((b) => {
+      const stay = b.admissions[0];
+      const latest = stay && toVitalSets(obs.filter((o) => o.patientId === stay.patientId))[0];
+      const last = latest && { at: latest.at, news2: news2(toScoreInput(latest)) };
+      return { id: b.id, label: b.label, status: b.status, stay: stay && { id: stay.id, patient: stay.patient, reason: stay.reason, attendingName: stay.attendingName, admittedAt: stay.admittedAt, expectedDischarge: stay.expectedDischarge, day: stayDays(stay.admittedAt, now), last, overdue: observationsOverdue(last, now) } };
+    }),
+  }));
+}
+
+/** Free beds, for the admit and transfer forms. */
+export async function freeBeds(actor: Actor) {
+  authorize(actor, "inpatient:read");
+  const beds = await db.bed.findMany({ where: { status: "AVAILABLE", ward: { isActive: true }, admissions: { none: { status: "ADMITTED" } } }, include: { ward: { select: { name: true } } } });
+  return beds.map((b) => ({ id: b.id, label: `${b.ward.name} · bed ${b.label}` })).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+}
+
+export async function setBedStatus(actor: Actor, bedId: string, raw: unknown) {
+  authorize(actor, "inpatient:manage");
+  const status = z.enum(["AVAILABLE", "CLEANING", "OUT_OF_SERVICE"]).parse(raw);
+  const { count } = await db.bed.updateMany({ where: { id: bedId, admissions: { none: { status: "ADMITTED" } } }, data: { status } });
+  if (!count) throw new AppError("That bed is occupied or no longer exists.", 409);
+  await audit(actor, { type: "update", action: "bed.status", resourceType: "Bed", resourceId: bedId, detail: status });
+}
+
+// ─── Admission, transfer, discharge ───────────────────────────────────────────
+const admitInput = z.object({
+  bedId: z.string().min(1, "Choose a bed"),
+  reason: z.string().trim().min(3, "Give the reason for admission").max(300),
+  diagnosis: optional(200),
+  attendingName: optional(100),
+  expectedDischarge: z.preprocess((v) => v || undefined, z.coerce.date().optional()),
+});
+
+export async function admit(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "inpatient:manage");
+  const i = admitInput.parse(raw);
+  if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  const bed = await db.bed.findFirst({ where: { id: i.bedId, status: "AVAILABLE", ward: { isActive: true } }, include: { ward: { select: { name: true } } } });
+  if (!bed) throw new AppError("That bed is not available. Choose another.", 409);
+  const stay = await db.admission.create({
+    data: { patientId, ...i, attendingName: i.attendingName ?? actor.name, admittedById: actor.id, admittedByName: actor.name, openPatientKey: patientId, openBedKey: i.bedId },
+  }).catch((e) => {
+    if (unique(e, "openPatientKey")) throw new AppError("This patient is already admitted. Open the current stay to move or discharge them.", 409);
+    if (unique(e, "openBedKey")) throw new AppError("That bed has just been taken. Choose another.", 409);
+    throw e;
+  });
+  await audit(actor, { type: "create", action: "inpatient.admit", resourceType: "Admission", resourceId: stay.id, patientId, detail: `${bed.ward.name} bed ${bed.label}` });
+  return stay;
+}
+
+const openStay = (id: string) => db.admission.findFirst({ where: { id, status: "ADMITTED" }, include: { bed: { include: { ward: { select: { name: true } } } } } });
+
+export async function transfer(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "inpatient:manage");
+  const i = z.object({ bedId: z.string().min(1, "Choose a bed"), reason: optional(200) }).parse(raw);
+  const stay = await openStay(id);
+  if (!stay) throw new AppError("This stay has ended or does not exist.", 409);
+  const to = await db.bed.findFirst({ where: { id: i.bedId, status: "AVAILABLE", ward: { isActive: true } }, include: { ward: { select: { name: true } } } });
+  if (!to || to.id === stay.bedId) throw new AppError("That bed is not available. Choose another.", 409);
+  const from = `${stay.bed.ward.name} bed ${stay.bed.label}`, dest = `${to.ward.name} bed ${to.label}`;
+  await db.$transaction([
+    // Conditional on the stay still being open in the bed we read: a discharge or another move in between changes nothing here
+    db.admission.update({ where: { id, openBedKey: stay.bedId }, data: { bedId: to.id, openBedKey: to.id } }),
+    db.bedTransfer.create({ data: { admissionId: id, fromLabel: from, toLabel: dest, reason: i.reason, movedByName: actor.name } }),
+    db.bed.update({ where: { id: stay.bedId }, data: { status: "CLEANING" } }),
+  ]).catch((e) => {
+    if (unique(e, "openBedKey")) throw new AppError("That bed has just been taken. Choose another.", 409);
+    if (e.code === "P2025") throw new AppError("This stay changed while you were working. Reload and try again.", 409);
+    throw e;
+  });
+  await audit(actor, { type: "update", action: "inpatient.transfer", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: `${from} to ${dest}` });
+}
+
+const dischargeInput = z.object({
+  disposition: z.enum(Object.keys(DISPOSITIONS) as [keyof typeof DISPOSITIONS]),
+  dischargeSummary: z.string().trim().min(20, "Write the discharge summary before ending the stay").max(8000),
+  followUp: optional(600),
+  aiDrafted: z.preprocess((v) => v === "true" || v === true, z.boolean()),
+});
+
+/** End the stay. The summary is the physician's: an AI draft only fills the box, and discharging is what signs it. */
+export async function discharge(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "inpatient:discharge");
+  const i = dischargeInput.parse(raw);
+  const stay = await openStay(id);
+  if (!stay) throw new AppError("This stay has already ended.", 409);
+  const { count } = await db.admission.updateMany({
+    where: { id, status: "ADMITTED" },
+    data: { status: "DISCHARGED", openPatientKey: null, openBedKey: null, dischargedAt: new Date(), dischargedByName: actor.name, disposition: i.disposition, dischargeSummary: i.dischargeSummary, followUp: i.followUp, summaryAiDrafted: i.aiDrafted },
+  });
+  if (!count) throw new AppError("This stay has already ended.", 409);
+  await db.bed.update({ where: { id: stay.bedId }, data: { status: "CLEANING" } });
+  await audit(actor, { type: "update", action: "inpatient.discharge", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: `${i.disposition}${i.aiDrafted ? ", summary started from an AI draft" : ""}` });
+}
+
+/** One stay with its moves, for the stay page and the printed summary. */
+export async function getStay(actor: Actor, id: string) {
+  authorize(actor, "inpatient:read");
+  const stay = await db.admission.findFirst({
+    where: { id, patient: { deletedAt: null } },
+    include: { bed: { include: { ward: true } }, transfers: { orderBy: { movedAt: "asc" } }, patient: { select: { id: true, firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true } } },
+  });
+  if (!stay) throw notFound("Stay not found.");
+  await assertChartAccess(actor, stay.patientId);
+  await audit(actor, { type: "read", action: "inpatient.stay.view", resourceType: "Admission", resourceId: id, patientId: stay.patientId });
+  return { ...stay, days: stayDays(stay.admittedAt, stay.dischargedAt ?? new Date()) };
+}
+
+/** A patient's stays, newest first, for the chart. */
+export async function staysOf(actor: Actor, patientId: string) {
+  authorize(actor, "inpatient:read");
+  return db.admission.findMany({ where: { patientId }, orderBy: { admittedAt: "desc" }, take: 20, include: { bed: { include: { ward: { select: { name: true } } } } } });
+}
+
+/** Facts a discharge summary may use: the chart, the stay, and the notes written during it. */
+export async function draftDischargeSummary(actor: Actor, id: string) {
+  authorize(actor, "inpatient:discharge");
+  authorize(actor, "ai:use");
+  const stay = await openStay(id);
+  if (!stay) throw new AppError("This stay has already ended.", 409);
+  await assertChartAccess(actor, stay.patientId);
+  const chart = await chartForTask(stay.patientId);
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  const facts = [
+    { id: "H1", text: `Admitted on ${day(stay.admittedAt)} to ${stay.bed.ward.name}. Reason for admission: ${stay.reason}` },
+    ...(stay.diagnosis ? [{ id: "H2", text: `Working diagnosis: ${stay.diagnosis}` }] : []),
+    { id: "H3", text: `Day ${stayDays(stay.admittedAt)} of the stay. Attending: ${stay.attendingName}` },
+    ...chart.notes.filter((n) => n.createdAt >= stay.admittedAt && n.status === "SIGNED").slice(0, 6).map((n, k) => ({ id: `N${k + 1}`, text: `Signed note on ${day(n.createdAt)}. Assessment: ${n.assessment || "none"}. Plan: ${n.plan || "none"}`.slice(0, 700) })),
+    ...chartFacts(chart),
+  ];
+  await audit(actor, { type: "ai", action: "inpatient.summary.ai-draft", resourceType: "Admission", resourceId: id, patientId: stay.patientId });
+  return draftLetter({ userId: actor.id, patientId: stay.patientId, identity: identityOf(chart) }, "discharge", facts);
+}
+
+/** The stay as an HL7 v2 message for another system: discharge (A03) once discharged, otherwise the last bed move (A02) or the admission (A01). */
+export async function adtMessage(actor: Actor, id: string) {
+  const stay = await getStay(actor, id);
+  const move = stay.status === "ADMITTED" ? stay.transfers.at(-1) : undefined;
+  const event = stay.status === "DISCHARGED" ? "A03" : move ? "A02" : "A01";
+  const at = stay.dischargedAt ?? move?.movedAt ?? stay.admittedAt;
+  const [priorWard, priorBed] = move?.fromLabel.split(/ bed (?=[^ ]+$)/) ?? []; // written by transfer() as "<ward> bed <label>"
+  await audit(actor, { type: "export", action: "hl7.adt.export", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: event });
+  return {
+    filename: `${stay.patient.mrn}-${event}.hl7`,
+    body: buildAdt({
+      event, at, controlId: `${event}${at.getTime().toString(36)}${id.slice(-8)}`, sender: { app: BRAND.short, facility: BRAND.name },
+      patient: { mrn: stay.patient.mrn, familyName: stay.patient.lastName, givenName: stay.patient.firstName, dateOfBirth: stay.patient.dateOfBirth, gender: stay.patient.gender },
+      visit: { number: stay.id, ward: stay.bed.ward.name, bed: stay.bed.label, priorWard, priorBed, attending: stay.attendingName, reason: stay.reason, admittedAt: stay.admittedAt, dischargedAt: stay.dischargedAt, disposition: stay.disposition },
+    }),
+  };
+}

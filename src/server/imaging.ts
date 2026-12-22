@@ -10,6 +10,7 @@ import { AppError, notFound } from "@/lib/errors";
 import { imagingDraft } from "@/lib/ai/tasks";
 import { imageType } from "@/lib/image";
 import { pastDate } from "./clinical";
+import { assertChartAccess } from "./access";
 
 export const MODALITIES = { XR: "X-ray", CT: "CT", MR: "MRI", US: "Ultrasound", OTHER: "Other" } as const;
 // shortcut: pictures are kept in the database (3 per study, 5 MB each), fine for a clinic; move to object storage with DICOM when a PACS is connected
@@ -43,6 +44,7 @@ export async function uploadStudy(actor: Actor, patientId: string, raw: unknown,
 
 export async function listStudies(actor: Actor, patientId: string) {
   authorize(actor, "imaging:read");
+  await assertChartAccess(actor, patientId);
   await audit(actor, { type: "read", action: "imaging.view", resourceType: "ImagingStudy", patientId });
   return db.imagingStudy.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { performedAt: "desc" }, take: 30, include: { images: { select: { id: true }, orderBy: { createdAt: "asc" } } } });
 }
@@ -52,6 +54,7 @@ export async function imageBytes(actor: Actor, imageId: string) {
   authorize(actor, "imaging:read");
   const img = await db.imagingImage.findFirst({ where: { id: imageId, study: { patient: { deletedAt: null } } }, select: { mime: true, bytes: true, study: { select: { id: true, patientId: true } } } });
   if (!img) throw notFound("Image not found.");
+  await assertChartAccess(actor, img.study.patientId);
   await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: img.study.id, patientId: img.study.patientId });
   return { mime: img.mime, bytes: img.bytes };
 }

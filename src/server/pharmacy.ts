@@ -6,6 +6,7 @@ import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { blocking, checkPrescription } from "@/lib/clinical/medSafety";
+import { toPaise } from "@/lib/money";
 import { safetyContext } from "./clinical";
 
 const WAITING_DAYS = 30; // an order not collected within a month drops off the counter list; it stays on the chart
@@ -26,15 +27,23 @@ export async function dispenseQueue(actor: Actor) {
     take: 100,
     select: { id: true, patientId: true, medicationDisplay: true, dosageInstruction: true, duration: true, authoredOn: true, note: true, patient: { select: { firstName: true, lastName: true, mrn: true, dateOfBirth: true } } },
   });
-  return Promise.all(orders.map(async (o) => ({ ...o, ...(await alertsFor(o)) })));
+  const shelf = await db.stockItem.findMany({ where: { quantity: { gt: 0 }, expiresOn: { gt: new Date() } }, orderBy: { expiresOn: "asc" }, select: { id: true, name: true, batchNumber: true, expiresOn: true, quantity: true } });
+  // Batches of the same medicine, earliest expiry first, so the oldest stock goes out first
+  return Promise.all(orders.map(async (o) => ({ ...o, ...(await alertsFor(o)), batches: shelf.filter((s) => sameMedicine(s.name, o.medicationDisplay)) })));
 }
+
+/** True when a shelf item is the prescribed medicine: same first word (the drug name), compared without case. */
+export const sameMedicine = (stockName: string, prescribed: string) => stockName.trim().split(/\s+/)[0].toLowerCase() === prescribed.trim().split(/\s+/)[0].toLowerCase();
 
 const dispenseInput = z.object({
   quantity: z.string().trim().min(1, "Enter the quantity handed over").max(60),
   batchNumber: z.string().trim().max(40).optional().transform((v) => v || undefined),
   note: z.string().trim().max(300).optional().transform((v) => v || undefined),
   reviewed: z.preprocess((v) => v === "on" || v === true, z.boolean()),
-});
+  // When the medicine is taken from tracked stock: which batch, and how many units leave the shelf
+  stockItemId: z.string().optional().transform((v) => v || undefined),
+  units: z.preprocess((v) => (v === "" || v == null ? undefined : Number(v)), z.number().int().min(1, "Units must be at least 1").max(10_000).optional()),
+}).refine((i) => !i.stockItemId || i.units, "Enter how many units are taken from the batch");
 
 export async function dispense(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "pharmacy:dispense");
@@ -44,9 +53,79 @@ export async function dispense(actor: Actor, id: string, raw: unknown) {
   if (order.status !== "ACTIVE") throw new AppError("This prescription has been stopped. Do not hand it over; check with the prescriber.", 409);
   const hard = blocking((await alertsFor(order)).alerts);
   if (hard.length && !i.reviewed) throw new AppError("This medicine has safety alerts. Tick the box to confirm you have reviewed them, or contact the prescriber.", 400);
-  const row = await db.dispense.create({ data: { medicationRequestId: id, patientId: order.patientId, quantity: i.quantity, batchNumber: i.batchNumber, note: i.note, dispensedById: actor.id, dispensedByName: actor.name } }).catch((e: { code?: string }) => {
-    if (e.code === "P2002") throw new AppError("This prescription has already been handed over.", 409);
+  const row = await db.$transaction(async (tx) => {
+    let batch = i.batchNumber;
+    if (i.stockItemId) {
+      const item = await tx.stockItem.findUnique({ where: { id: i.stockItemId } });
+      if (!item || !sameMedicine(item.name, order.medicationDisplay)) throw new AppError("That batch is not this medicine.", 400);
+      // Conditional: the shelf can never go below zero and an expired batch can never leave it, even with two counters open
+      const taken = await tx.stockItem.updateMany({ where: { id: item.id, quantity: { gte: i.units! }, expiresOn: { gt: new Date() } }, data: { quantity: { decrement: i.units! } } });
+      if (!taken.count) throw new AppError(item.expiresOn <= new Date() ? "That batch has expired. Do not hand it over." : `Only ${item.quantity} left in that batch.`, 409);
+      await tx.stockMovement.create({ data: { stockItemId: item.id, change: -i.units!, reason: "DISPENSED", byName: actor.name } });
+      batch = item.batchNumber;
+    }
+    return tx.dispense.create({ data: { medicationRequestId: id, patientId: order.patientId, quantity: i.quantity, batchNumber: batch, note: i.note, stockItemId: i.stockItemId, units: i.stockItemId ? i.units : undefined, dispensedById: actor.id, dispensedByName: actor.name } });
+  }).catch((e: { code?: string }) => {
+    if (e.code === "P2002") throw new AppError("This prescription has already been handed over.", 409); // the stock change is rolled back with it
     throw e;
   });
   await audit(actor, { type: "create", action: "pharmacy.dispense", resourceType: "Dispense", resourceId: row.id, patientId: order.patientId, detail: hard.length ? `${hard.length} safety alert(s) reviewed at the counter` : undefined });
+}
+
+// ─── Stock ────────────────────────────────────────────────────────────────────
+export const EXPIRY_WARNING_DAYS = 60;
+
+/** Every batch, with what needs attention first: expired, expiring soon, and medicines at or below their reorder level. */
+export async function stockList(actor: Actor) {
+  authorize(actor, "pharmacy:dispense");
+  const items = await db.stockItem.findMany({ orderBy: [{ name: "asc" }, { expiresOn: "asc" }] });
+  const now = Date.now();
+  const usable = new Map<string, number>();
+  for (const s of items) if (s.expiresOn.getTime() > now) usable.set(s.name, (usable.get(s.name) ?? 0) + s.quantity);
+  return items.map((s) => ({
+    ...s,
+    expired: s.expiresOn.getTime() <= now,
+    expiringSoon: s.expiresOn.getTime() > now && s.expiresOn.getTime() - now < EXPIRY_WARNING_DAYS * 86_400_000,
+    low: s.reorderLevel > 0 && (usable.get(s.name) ?? 0) <= s.reorderLevel,
+  }));
+}
+
+const receiveInput = z.object({
+  name: z.string().trim().min(3, "Give the medicine, strength and form").max(120),
+  batchNumber: z.string().trim().min(1, "Enter the batch number from the pack").max(40),
+  expiresOn: z.coerce.date().refine((d) => d.getTime() > Date.now(), "This batch has already expired and cannot be put on the shelf"),
+  quantity: z.coerce.number().int().min(1, "Quantity must be at least 1").max(1_000_000),
+  reorderLevel: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  unitPrice: z.preprocess((v) => (v === "" || v == null ? 0 : toPaise(v)), z.number({ error: "Enter a price such as 2 or 2.50" }).int().min(0)),
+  supplier: z.string().trim().max(120).optional().transform((v) => v || undefined),
+});
+
+/** Put a delivery on the shelf. A second delivery of the same batch adds to it. */
+export async function receiveStock(actor: Actor, raw: unknown) {
+  authorize(actor, "stock:manage");
+  const i = receiveInput.parse(raw);
+  const item = await db.$transaction(async (tx) => {
+    const row = await tx.stockItem.upsert({
+      where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } },
+      create: { name: i.name, batchNumber: i.batchNumber, expiresOn: i.expiresOn, quantity: i.quantity, reorderLevel: i.reorderLevel, unitPricePaise: i.unitPrice, supplier: i.supplier },
+      update: { quantity: { increment: i.quantity }, reorderLevel: i.reorderLevel, unitPricePaise: i.unitPrice, supplier: i.supplier },
+    });
+    await tx.stockMovement.create({ data: { stockItemId: row.id, change: i.quantity, reason: "RECEIVED", note: i.supplier, byName: actor.name } });
+    return row;
+  });
+  await audit(actor, { type: "create", action: "stock.receive", resourceType: "StockItem", resourceId: item.id, detail: `${i.name}, batch ${i.batchNumber}: +${i.quantity}` });
+}
+
+const adjustInput = z.object({ change: z.coerce.number().int().refine((n) => n !== 0, "Enter how many units to add or remove"), reason: z.enum(["ADJUSTED", "EXPIRED"]), note: z.string().trim().min(3, "Say why the count is being changed").max(200) });
+
+/** Correct a count after a stock-take, or write off damaged or expired units. The shelf cannot go below zero. */
+export async function adjustStock(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "stock:manage");
+  const i = adjustInput.parse(raw);
+  await db.$transaction(async (tx) => {
+    const { count } = await tx.stockItem.updateMany({ where: { id, quantity: { gte: -i.change } }, data: { quantity: { increment: i.change } } });
+    if (!count) throw new AppError("That would take the count below zero, or the batch no longer exists.", 409);
+    await tx.stockMovement.create({ data: { stockItemId: id, change: i.change, reason: i.reason, note: i.note, byName: actor.name } });
+  });
+  await audit(actor, { type: "update", action: "stock.adjust", resourceType: "StockItem", resourceId: id, detail: `${i.change > 0 ? "+" : ""}${i.change} (${i.reason.toLowerCase()}): ${i.note}` });
 }

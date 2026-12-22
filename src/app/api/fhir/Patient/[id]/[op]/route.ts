@@ -1,8 +1,6 @@
 import { api } from "@/lib/api";
 import { notFound } from "@/lib/errors";
-import { fhirEverything } from "@/server/fhir";
-
-const TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "Immunization"];
+import { FHIR_TYPES as TYPES, fhirEverything } from "@/server/fhir";
 
 /** GET /api/fhir/Patient/:id/$everything, or /api/fhir/Patient/:id/Observation for one resource type. */
 export async function GET(_: Request, { params }: { params: Promise<{ id: string; op: string }> }) {

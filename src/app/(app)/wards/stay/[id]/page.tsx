@@ -1,0 +1,86 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { can, requireUser } from "@/lib/auth/session";
+import { AppError } from "@/lib/errors";
+import { BRAND } from "@/lib/brand";
+import { formatDate, formatDateTime } from "@/lib/utils";
+import { ActionForm } from "@/components/action-form";
+import { Callout, Pill } from "@/components/tone";
+import { PrintButton } from "@/components/rate-ai";
+import { LetterEditor } from "@/components/chart/letter-editor";
+import { dischargeAction, draftDischargeAction, rateAiAction, transferAction } from "@/app/actions";
+import { DISPOSITIONS, freeBeds, getStay } from "@/server/inpatient";
+
+export const metadata = { title: "Hospital stay" };
+
+export default async function StayPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const actor = await requireUser();
+  const stay = await getStay(actor, id).catch((e) => {
+    if (e instanceof AppError && e.status === 404) notFound();
+    throw e;
+  });
+  const open = stay.status === "ADMITTED";
+  const beds = open && can(actor, "inpatient:manage") ? await freeBeds(actor) : [];
+  const p = stay.patient;
+  return (
+    <div className="mx-auto max-w-4xl space-y-4">
+      <Link href="/wards" className="no-print text-sm font-medium text-primary hover:underline">← Wards</Link>
+      <header className="panel space-y-1">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h1>{p.firstName} {p.lastName}</h1>
+          {open ? <Pill tone="blue">in hospital · day {stay.days}</Pill> : <Pill tone="slate">discharged {formatDate(stay.dischargedAt)}</Pill>}
+        </div>
+        <p className="text-sm">MRN {p.mrn} · born {formatDate(p.dateOfBirth)} · {p.gender.toLowerCase()}</p>
+        <p className="text-sm">{stay.bed.ward.name}, bed {stay.bed.label} · admitted {formatDateTime(stay.admittedAt)} by {stay.admittedByName} · attending {stay.attendingName}</p>
+        <p className="text-sm"><span className="font-medium">Reason:</span> {stay.reason}{stay.diagnosis ? ` · working diagnosis: ${stay.diagnosis}` : ""}</p>
+        <p className="no-print flex flex-wrap gap-4 pt-1 text-sm">
+          {can(actor, "clinical:read") && <Link href={`/patients/${p.id}`} className="font-medium text-primary hover:underline">Open chart</Link>}
+          <a href={`/api/hl7/adt/${stay.id}`} download className="font-medium text-primary hover:underline">Download HL7 {open ? "admission" : "discharge"} message</a>
+        </p>
+      </header>
+
+      {stay.transfers.length > 0 && (
+        <section className="panel" aria-labelledby="moves">
+          <h2 id="moves" className="mb-2">Bed moves</h2>
+          <ul className="space-y-1 text-sm">{stay.transfers.map((t) => <li key={t.id}>{formatDateTime(t.movedAt)}: {t.fromLabel} → {t.toLabel}{t.reason ? ` (${t.reason})` : ""} · {t.movedByName}</li>)}</ul>
+        </section>
+      )}
+
+      {!open && (
+        <section className="panel space-y-3" aria-labelledby="summary">
+          <div className="flex items-center justify-between gap-2"><h2 id="summary">Discharge summary</h2><PrintButton /></div>
+          <p className="text-sm">Discharged {formatDateTime(stay.dischargedAt)} by {stay.dischargedByName} · {DISPOSITIONS[stay.disposition as keyof typeof DISPOSITIONS] ?? stay.disposition} · {stay.days} day{stay.days === 1 ? "" : "s"} in hospital</p>
+          <p className="whitespace-pre-wrap text-sm">{stay.dischargeSummary}</p>
+          {stay.followUp && <p className="text-sm"><span className="font-medium">Follow-up:</span> {stay.followUp}</p>}
+          {stay.summaryAiDrafted && <p className="hint">Started from an AI draft, then reviewed and signed by {stay.dischargedByName}.</p>}
+        </section>
+      )}
+
+      {open && beds.length > 0 && (
+        <section className="panel space-y-3" aria-labelledby="move">
+          <h2 id="move">Move to another bed</h2>
+          <ActionForm action={transferAction.bind(null, stay.id)} submit="Move patient" variant="outline">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div><label className="label" htmlFor="bedId">New bed</label><select id="bedId" name="bedId" required className="field">{beds.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select></div>
+              <div><label className="label" htmlFor="move-reason">Reason <span className="hint">(optional)</span></label><input id="move-reason" name="reason" maxLength={200} className="field" /></div>
+            </div>
+          </ActionForm>
+        </section>
+      )}
+
+      {open && (can(actor, "inpatient:discharge") ? (
+        <section className="panel space-y-3" aria-labelledby="dc">
+          <h2 id="dc">Discharge</h2>
+          <p className="hint">Discharging signs the summary in your name, frees the bed for cleaning and cannot be undone.</p>
+          <LetterEditor save={dischargeAction.bind(null, stay.id)} draft={can(actor, "ai:use") ? draftDischargeAction.bind(null, stay.id) : undefined} rate={rateAiAction} name="dischargeSummary" label="Discharge summary" submit="Sign summary and discharge" assistant={BRAND.assistant}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div><label className="label" htmlFor="disposition">Leaving to</label><select id="disposition" name="disposition" required className="field">{Object.entries(DISPOSITIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+              <div><label className="label" htmlFor="followUp">Follow-up <span className="hint">(optional)</span></label><input id="followUp" name="followUp" maxLength={600} className="field" placeholder="Clinic review in 2 weeks" /></div>
+            </div>
+          </LetterEditor>
+        </section>
+      ) : <Callout tone="slate">A physician writes the discharge summary and ends the stay.</Callout>)}
+    </div>
+  );
+}

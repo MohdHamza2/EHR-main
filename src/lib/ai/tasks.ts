@@ -20,7 +20,7 @@ interface Who {
   identity?: Identity;
 }
 interface Call<T> extends Who {
-  task: "scribe" | "brief" | "explain" | "triage" | "reply" | "knowledge" | "imaging";
+  task: "scribe" | "brief" | "explain" | "triage" | "reply" | "knowledge" | "imaging" | "letter";
   /** Pictures as data URLs. They cannot be de-identified, so they are only ever sent to a local model unless the clinic has allowed otherwise. */
   images?: string[];
   model?: string;
@@ -32,6 +32,8 @@ interface Call<T> extends Who {
   check: (text: string) => { value: T; ungrounded: number };
 }
 export interface AiAnswer<T> {
+  /** The record of this run, so the clinician's verdict on the draft can be stored against it. */
+  id: string;
   value: T;
   model: string;
   ungrounded: number;
@@ -55,8 +57,8 @@ async function run<T>(c: Call<T>): Promise<AiAnswer<T> | null> {
     const user = c.images?.length ? [{ type: "text" as const, text: prompt }, ...c.images.map((url) => ({ type: "image_url" as const, image_url: { url } }))] : prompt;
     const r = await chat([{ role: "system", content: c.system }, { role: "user", content: user }], { json: c.json, maxTokens: c.maxTokens, model: c.model });
     const { value, ungrounded } = c.check(masked ? masked.restore(r.text) : r.text);
-    await record("ok", r.model, r.text.length, ungrounded);
-    return { value, model: r.model, ungrounded };
+    const { id } = await record("ok", r.model, r.text.length, ungrounded);
+    return { id, value, model: r.model, ungrounded };
   } catch (e) {
     if (!(e instanceof AiUnavailable)) throw e;
     await record("fallback", c.model || env().AI_MODEL);
@@ -190,6 +192,55 @@ If the passages do not answer the question, return {"relevant":[],"statements":[
       });
       const dropped = parsed.data.statements.length - statements.length;
       return { value: { statements, dropped }, ungrounded: dropped };
+    },
+  });
+}
+
+// ─── Letters: discharge summary and referral ──────────────────────────────────
+const letterShape = z.object({ statements: z.array(z.object({ section: z.string().default(""), text: z.string().min(1), facts: z.array(z.string()).default([]) })).default([]) });
+export const LETTERS = {
+  discharge: { purpose: "a hospital discharge summary for the patient's own doctor", sections: ["Reason for admission", "Hospital course", "Condition and findings", "Medicines", "Follow-up"] },
+  referral: { purpose: "a referral letter to a specialist", sections: ["Reason for referral", "Relevant history", "Medicines and allergies", "Recent results", "Question for the specialist"] },
+} as const;
+export interface LetterDraft {
+  text: string;
+  /** Statements removed because they cited no fact or contained a number that is not in the facts. */
+  dropped: number;
+}
+
+/**
+ * Draft a letter from numbered facts. Like the brief, a statement is kept only when it cites real facts and every
+ * number in it comes from them, so the draft can leave things out but cannot add them. The physician edits and signs.
+ */
+export function draftLetter(who: Who, kind: keyof typeof LETTERS, facts: Fact[]) {
+  const byId = new Map(facts.map((f) => [f.id, f.text]));
+  const { purpose, sections } = LETTERS[kind];
+  return run<LetterDraft>({
+    ...who,
+    task: "letter",
+    json: true,
+    maxTokens: 1400,
+    system: `You draft ${purpose}. A physician will correct and sign it. ${GROUND}
+Write short factual sentences from the numbered FACTS, each under one of these sections, in this order: ${sections.join("; ")}.
+Return JSON: {"statements":[{"section":"${sections[0]}","text":"one sentence","facts":["H1","C2"]}]}
+Every statement must list the ids of the facts it is based on. Copy numbers, doses and dates exactly. Leave a section out when the facts say nothing for it.
+Do not recommend a new treatment, a new dose or a new test that is not in the facts.`,
+    user: `FACTS:\n${factSheet(facts)}`,
+    check: (text) => {
+      const parsed = letterShape.safeParse(parseJson(text));
+      if (!parsed.success) throw new AiUnavailable("AI answer did not match the letter format");
+      const kept = parsed.data.statements.filter((s) => {
+        const cited = s.facts.map((id) => byId.get(id));
+        return cited.length > 0 && cited.every(Boolean) && inventedNumbers(s.text, cited.join(" ")).length === 0;
+      });
+      const body = sections
+        .map((sec) => ({ sec, lines: kept.filter((s) => s.section.trim().toLowerCase() === sec.toLowerCase()).map((s) => s.text.trim()) }))
+        .filter((g) => g.lines.length)
+        .map((g) => `${g.sec}\n${g.lines.join(" ")}`);
+      const other = kept.filter((s) => !sections.some((sec) => sec.toLowerCase() === s.section.trim().toLowerCase())).map((s) => s.text.trim());
+      if (other.length) body.push(other.join(" "));
+      const dropped = parsed.data.statements.length - kept.length;
+      return { value: { text: body.join("\n\n"), dropped }, ungrounded: dropped };
     },
   });
 }

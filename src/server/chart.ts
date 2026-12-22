@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
+import { assertChartAccess } from "./access";
 import { ACVPU, CONSCIOUSNESS, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
 import { careGaps } from "@/lib/clinical/careGaps";
 import { findLabTest } from "@/lib/clinical/catalog";
@@ -58,6 +59,7 @@ async function readChart(patientId: string) {
       labResults: { orderBy: { collectedAt: "desc" }, take: 150 },
       immunizations: { orderBy: { occurredAt: "desc" } },
       notes: { orderBy: { createdAt: "desc" }, take: 25 },
+      admissions: { where: { status: "ADMITTED" }, take: 1, include: { bed: { include: { ward: { select: { name: true } } } } } },
       appointments: { where: { start: { gte: new Date(Date.now() - DAY) }, status: { in: ["REQUESTED", "BOOKED", "ARRIVED"] } }, orderBy: { start: "asc" }, take: 5 },
     },
   });
@@ -171,6 +173,7 @@ export function chartFacts(chart: Chart, now = new Date()): { id: string; text: 
 /** Clinician view of a chart. */
 export async function loadChart(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
+  await assertChartAccess(actor, patientId);
   const chart = await readChart(patientId);
   await audit(actor, { type: "read", action: "chart.view", resourceType: "Patient", resourceId: patientId, patientId });
   return chart;

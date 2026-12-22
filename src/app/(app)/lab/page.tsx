@@ -31,7 +31,7 @@ export default async function LabPage() {
                 {o.status === "ORDERED" && <ActionButton action={markCollectedAction.bind(null, o.id)}>Sample collected</ActionButton>}
               </div>
             </div>
-            <p className="hint">Order number for the outside lab: <code className="font-mono text-foreground">{o.id}</code></p>
+            <p className="hint">Order number for the outside lab: <code className="font-mono text-foreground">{o.id}</code> · <a href={`/api/hl7/order/${o.id}`} download className="font-medium text-primary hover:underline">Download as an HL7 order message</a></p>
             <ActionForm action={enterLabResultsAction.bind(null, o.id)} submit="Save results">
               <div className="grid gap-3 sm:grid-cols-3">
                 {o.pending.map((t) => (

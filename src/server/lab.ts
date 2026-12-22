@@ -6,7 +6,8 @@ import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { findLabTest } from "@/lib/clinical/catalog";
-import { parseOru, sameUnit } from "@/lib/hl7";
+import { BRAND } from "@/lib/brand";
+import { buildOml, parseOru, sameUnit } from "@/lib/hl7";
 import { knownTest, labResultData } from "./clinical";
 
 const orderInput = z.object({
@@ -136,3 +137,22 @@ export async function importHl7(actor: Actor, raw: unknown) {
   await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, detail: `message ${m.controlId.slice(0, 40)}: ${rows.length} imported, ${skipped.length} skipped, ${rows.filter((r) => r.isCritical).length} critical` });
   return { imported: rows.length, abnormal: rows.filter((r) => r.isAbnormal).length, critical: rows.filter((r) => r.isCritical).length, skipped, linkedToOrder: !!order, orderStillOpen: open };
 }
+
+/** A laboratory order as an HL7 v2 OML^O21 message, for sending to an outside laboratory. Its placer number is the order id, which importHl7 matches the result on. */
+export async function orderMessage(actor: Actor, id: string) {
+  authorize(actor, "labs:process");
+  const o = await db.labOrder.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { mrn: true, firstName: true, lastName: true, dateOfBirth: true, gender: true } } } });
+  if (!o) throw notFound("Order not found.");
+  await audit(actor, { type: "export", action: "hl7.order.export", resourceType: "LabOrder", resourceId: id, patientId: o.patientId });
+  return {
+    filename: `${o.patient.mrn}-order.hl7`,
+    body: buildOml({
+      controlId: `O${o.orderedAt.getTime().toString(36)}${id.slice(-8)}`, at: new Date(), sender: { app: BRAND.short, facility: BRAND.name },
+      patient: { mrn: o.patient.mrn, familyName: o.patient.lastName, givenName: o.patient.firstName, dateOfBirth: o.patient.dateOfBirth, gender: o.patient.gender },
+      order: { id: o.id, orderedAt: o.orderedAt, orderedBy: o.orderedByName, urgent: o.priority === "URGENT", reason: o.reason, tests: o.tests.map((name) => ({ name, loinc: findLabTest(name)?.loinc })) },
+    }),
+  };
+}
+
+/** The account results are filed under when a laboratory system sends them to POST /api/hl7. It can do what a lab technician can and nothing else. */
+export const HL7_INTERFACE: Actor = { id: "hl7-interface", name: "Laboratory interface (HL7)", role: "LAB_TECH" };

@@ -30,6 +30,22 @@ export interface News2Result {
   missing: string[];
 }
 
+/**
+ * How often observations are due after a NEWS2 result, in hours; 0 means continuous monitoring.
+ * Source: Royal College of Physicians, NEWS2 (2017), "Clinical response to the NEWS trigger thresholds":
+ * score 0 at least 12-hourly; 1 to 4 at least 4 to 6-hourly; 3 in one parameter or 5 to 6 at least hourly; 7 or more continuous.
+ */
+export const news2IntervalHours = (r: Pick<News2Result, "score" | "risk">) => (r.risk === "high" ? 0 : r.risk === "medium" || r.risk === "low-medium" ? 1 : r.score === 0 ? 12 : 6);
+
+/** True when the next set of observations is late. With no score (no vitals in the last day) an in-patient is always overdue. */
+export function observationsOverdue(last: { at: Date; news2: Pick<News2Result, "score" | "risk"> } | undefined, now = new Date()): boolean {
+  if (!last) return true;
+  return now.getTime() - last.at.getTime() > (news2IntervalHours(last.news2) || 1) * 3600_000;
+}
+
+/** Nights to bill for a stay: part of a day counts as a day, and the shortest stay is one day. */
+export const stayDays = (admittedAt: Date, until = new Date()) => Math.max(1, Math.ceil((until.getTime() - admittedAt.getTime()) / 86_400_000));
+
 /** NEWS2 — Royal College of Physicians, 2017. Missing vitals are reported, not guessed. */
 export function news2(v: Vitals): News2Result {
   const parts: Record<string, number> = {};

@@ -6,6 +6,7 @@ import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { chartBrief, draftSoapNote } from "@/lib/ai/tasks";
 import { identityOf } from "@/lib/ai/deidentify";
+import { assertChartAccess } from "./access";
 import { chartFacts, chartForTask } from "./chart";
 
 const section = z.string().trim().max(8000).default("");
@@ -22,6 +23,7 @@ export async function draftNote(actor: Actor, patientId: string, rawTranscript: 
   authorize(actor, "notes:write");
   authorize(actor, "ai:use");
   const transcript = z.string().trim().min(40, "The transcript is too short to draft a note from").max(30000).parse(rawTranscript);
+  await assertChartAccess(actor, patientId);
   const chart = await chartForTask(patientId);
   await audit(actor, { type: "ai", action: "note.draft", resourceType: "Patient", resourceId: patientId, patientId });
   return draftSoapNote({ userId: actor.id, patientId, identity: identityOf(chart) }, transcript, chartFacts(chart));
@@ -31,6 +33,7 @@ export async function draftNote(actor: Actor, patientId: string, rawTranscript: 
 export async function briefChart(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
   authorize(actor, "ai:use");
+  await assertChartAccess(actor, patientId);
   const chart = await chartForTask(patientId);
   const facts = chartFacts(chart);
   await audit(actor, { type: "ai", action: "chart.brief", resourceType: "Patient", resourceId: patientId, patientId });

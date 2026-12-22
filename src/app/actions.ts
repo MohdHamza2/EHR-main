@@ -20,6 +20,12 @@ import * as lab from "@/server/lab";
 import * as pharmacy from "@/server/pharmacy";
 import * as imaging from "@/server/imaging";
 import type { ImagingDraft } from "@/components/chart/ImagingReport";
+import type { LetterOutcome } from "@/components/chart/letter-editor";
+import * as inpatient from "@/server/inpatient";
+import * as referrals from "@/server/referrals";
+import * as access from "@/server/access";
+import * as ai from "@/server/ai";
+import * as billing from "@/server/billing";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -127,6 +133,49 @@ export async function draftImagingAction(studyId: string): Promise<S<ImagingDraf
   if (!r.data) return { error: "The image model did not answer (not running, too slow, or not allowed to receive images). Write the report directly." };
   return { ok: true, data: r.data };
 }
+
+// ─── Wards, stays and referrals ───────────────────────────────────────────────
+const care = (id: string) => `/patients/${id}`;
+const letter = (r: S<{ id: string; value: { text: string; dropped: number }; model: string } | null>): S<LetterOutcome> =>
+  !r.ok ? { error: r.error } : !r.data ? { error: "The AI model is not available right now. Write the letter directly." } : { ok: true, data: { ...r.data.value, model: r.data.model, aiId: r.data.id } };
+export const createWardAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => inpatient.createWard(a, fields(fd)), { revalidate: "/wards", message: "Ward added." });
+export const addBedsAction = async (wardId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.addBeds(a, wardId, fields(fd)), { revalidate: "/wards", message: "Beds added." });
+export const setBedStatusAction = async (bedId: string, status: string): Promise<S> => attempt((a) => inpatient.setBedStatus(a, bedId, status), { revalidate: "/wards" });
+export async function admitAction(id: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => inpatient.admit(a, id, fields(fd)), { revalidate: care(id) });
+  if (r.ok && r.data) redirect(`/wards/stay/${r.data.id}`);
+  return { error: r.error };
+}
+export const transferAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.transfer(a, stayId, fields(fd)), { revalidate: "/wards", message: "Patient moved. The old bed is marked for cleaning." });
+export const dischargeAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.discharge(a, stayId, fields(fd)), { revalidate: "/wards", message: "Discharged." });
+export const draftDischargeAction = async (stayId: string): Promise<S<LetterOutcome>> => letter(await attempt((a) => inpatient.draftDischargeSummary(a, stayId)));
+export const createReferralAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt(async (a) => void (await referrals.createReferral(a, id, fields(fd))), { revalidate: care(id), message: "Referral saved. Print the letter from the list below." });
+export const draftReferralAction = async (id: string, fd: FormData): Promise<S<LetterOutcome>> => letter(await attempt((a) => referrals.draftReferralLetter(a, id, fields(fd))));
+export const closeReferralAction = async (id: string, referralId: string, _: S, fd: FormData): Promise<S> => attempt((a) => referrals.closeReferral(a, referralId, fields(fd)), { revalidate: care(id), message: "Referral closed." });
+export const breakGlassAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => access.breakGlass(a, id, fields(fd)), { revalidate: care(id) });
+export const setRestrictedAction = async (id: string, restricted: boolean): Promise<S> => attempt((a) => access.setRestricted(a, id, restricted), { revalidate: care(id) });
+export const rateAiAction = async (id: string, rating: "useful" | "wrong"): Promise<S> => attempt((a) => ai.rateDraft(a, id, { rating }));
+
+// ─── Billing and pharmacy stock ───────────────────────────────────────────────
+const bill = (id: string) => `/billing/${id}`;
+export const savePriceAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => billing.savePrice(a, fields(fd)), { revalidate: "/billing", message: "Price saved." });
+export const retirePriceAction = async (code: string): Promise<S> => attempt((a) => billing.retirePrice(a, code), { revalidate: "/billing" });
+export async function createInvoiceAction(patientId: string): Promise<S> {
+  const r = await attempt((a) => billing.createInvoice(a, patientId), { revalidate: "/billing" });
+  if (r.ok && r.data) redirect(bill(r.data.id));
+  return { error: r.error };
+}
+export const addLineAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.addLine(a, id, fields(fd)), { revalidate: bill(id) });
+export const addSuggestedLineAction = async (id: string, sourceRef: string): Promise<S> => attempt((a) => billing.addLine(a, id, {}, sourceRef), { revalidate: bill(id) });
+export const removeLineAction = async (id: string, lineId: string): Promise<S> => attempt((a) => billing.removeLine(a, lineId), { revalidate: bill(id) });
+export const issueInvoiceAction = async (id: string): Promise<S> => attempt((a) => billing.issueInvoice(a, id), { revalidate: bill(id) });
+export async function recordPaymentAction(id: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => billing.recordPayment(a, id, fields(fd)), { revalidate: bill(id) });
+  return r.ok && r.data ? { ok: true, message: r.data.left ? "Payment recorded." : "Payment recorded. The invoice is paid in full." } : { error: r.error };
+}
+export const voidInvoiceAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.voidInvoice(a, id, fields(fd)), { revalidate: bill(id), message: "Invoice cancelled." });
+export const receiveStockAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.receiveStock(a, fields(fd)), { revalidate: "/pharmacy", message: "Stock added to the shelf." });
+export const adjustStockAction = async (itemId: string, _: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.adjustStock(a, itemId, fields(fd)), { revalidate: "/pharmacy", message: "Count updated." });
 
 // ─── Reference library ────────────────────────────────────────────────────────
 export const askKnowledgeAction = async (_: S, fd: FormData): Promise<S<knowledge.KnowledgeResult>> => attempt((a) => knowledge.ask(a, fields(fd)));
