@@ -56,6 +56,8 @@ const chart = await doc.text(`/patients/${ramesh}`);
 check("physician sees the clinical chart with NEWS2", chart.body.includes("NEWS2") && chart.body.includes("Warfarin"));
 const bundle = await (await doc.call(`/api/fhir/Patient/${ramesh}/$everything`)).json();
 check("physician exports a FHIR bundle", bundle.resourceType === "Bundle" && bundle.entry?.length > 5);
+check("physician's Today list shows the deteriorating patient", (await doc.text("/")).body.includes("Iyer"));
+await doc.text(`/patients/${asha}`); // gives the patient's access log an entry on a freshly seeded database
 check("physician cannot open administration", !(await doc.text("/admin")).body.includes("People and access"));
 check("physician is kept out of the patient portal", (await doc.text("/portal")).status === 307);
 check("unknown patient is a 404", (await doc.call("/api/fhir/Patient/nope/$everything")).status === 404);
