@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { can, requireUser } from "@/lib/auth/session";
+import { authorize, can, requireUser } from "@/lib/auth/session";
 import { formatDate } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, NEWS_TONE, Pill } from "@/components/tone";
@@ -11,6 +11,7 @@ const kind = (k: string) => WARD_KINDS[k as keyof typeof WARD_KINDS] ?? k;
 
 export default async function WardsPage() {
   const actor = await requireUser();
+  if (!can(actor, "inpatient:read") && !can(actor, "wards:manage")) authorize(actor, "inpatient:read"); // neither job: refuse, not an empty page
   const [board, setup] = await Promise.all([can(actor, "inpatient:read") ? bedBoard(actor) : null, can(actor, "wards:manage") ? wardSetup(actor) : null]);
   const manage = can(actor, "inpatient:manage");
   const stays = board?.flatMap((w) => w.beds.flatMap((b) => (b.stay ? [b.stay] : []))) ?? [];

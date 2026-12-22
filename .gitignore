@@ -33,3 +33,8 @@ val_err.txt
 
 # synthetic DICOM files written by scripts/make-sample-dicom.ts
 sample-dicom/
+
+# browser test sessions, reports and screenshots
+tests/e2e/.auth/
+test-results/
+playwright-report/
