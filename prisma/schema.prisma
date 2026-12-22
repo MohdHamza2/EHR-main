@@ -1085,7 +1085,7 @@ model ImagingStudy {
 
   // Set when the study arrived as DICOM files
   source           String  @default("PICTURE") // PICTURE | DICOM
-  studyInstanceUid String?
+  studyInstanceUid String? @unique
   accessionNumber  String?
 
   reportedById   String?

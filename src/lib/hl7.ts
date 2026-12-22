@@ -51,7 +51,7 @@ export function hl7Range(s: string): { low?: number; high?: number } {
 }
 
 export function parseOru(text: string): Hl7Result {
-  const lines = text.replace(/^[\s\u000b]+|[\s\u001c]+$/g, "").split(/\r\n|\r|\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = text.replace(/[\u000b\u001c]/g, "").trim().split(/\r\n|\r|\n/).map((l) => l.trim()).filter(Boolean);
   const msh = lines[0] ?? "";
   if (!msh.startsWith("MSH") || msh.length < 8) throw new Hl7Error("This is not an HL7 message: it must start with MSH.");
   const fs = msh[3], [cs, , esc] = [msh[4], msh[5], msh[6]];
@@ -65,6 +65,8 @@ export function parseOru(text: string): Hl7Result {
   if (!type.startsWith(`ORU${cs}R01`) && type !== "ORU") throw new Hl7Error(`Only result messages (ORU^R01) can be imported; this one is "${type || "unknown"}".`);
   const pid = seg("PID")[0];
   if (!pid) throw new Hl7Error("The message has no patient (PID) segment.");
+  // Every result in the message is filed under one patient, so a message for several patients would put results in the wrong chart
+  if (seg("PID").length > 1) throw new Hl7Error("The message holds results for more than one patient. Send one patient in each message.");
   const ids = (pid[3] ?? "").split("~");
   const mrn = comp(ids.find((r) => r.split(cs)[4] === "MR") ?? ids[0], 1);
   if (!mrn) throw new Hl7Error("The message has no patient identifier (PID-3).");
@@ -164,7 +166,7 @@ export function buildAck(i: { sender: Hl7Sender; controlId: string; at: Date; in
 
 /** Splits any v2 message into segments and fields, with field 0 the segment name. For reading a control number or checking what we built. */
 export function hl7Segments(text: string): string[][] {
-  const lines = text.replace(/^[\s\u000b]+|[\s\u001c]+$/g, "").split(/\r\n|\r|\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = text.replace(/[\u000b\u001c]/g, "").trim().split(/\r\n|\r|\n/).map((l) => l.trim()).filter(Boolean);
   const fs = lines[0]?.startsWith("MSH") ? lines[0][3] : "|";
   return lines.map((l) => l.split(fs));
 }

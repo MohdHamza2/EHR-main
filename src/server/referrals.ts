@@ -23,7 +23,7 @@ export async function createReferral(actor: Actor, patientId: string, raw: unkno
   const i = referralInput.parse(raw);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
   const r = await db.referral.create({ data: { patientId, ...i, referredById: actor.id, referredByName: actor.name } });
-  await audit(actor, { type: "create", action: "referral.create", resourceType: "Referral", resourceId: r.id, patientId, detail: `${i.specialty}, ${i.urgency.toLowerCase()}${i.aiDrafted ? ", letter started from an AI draft" : ""}` });
+  await audit(actor, { type: "create", action: "referral.create", resourceType: "Referral", resourceId: r.id, patientId, detail: `${i.urgency.toLowerCase()}${i.aiDrafted ? ", letter started from an AI draft" : ""}` });
   return r;
 }
 
@@ -40,6 +40,7 @@ export async function closeReferral(actor: Actor, id: string, raw: unknown) {
 
 export async function referralsOf(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
+  await assertChartAccess(actor, patientId);
   return db.referral.findMany({ where: { patientId }, orderBy: { createdAt: "desc" }, take: 30 });
 }
 

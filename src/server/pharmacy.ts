@@ -7,6 +7,7 @@ import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { blocking, checkPrescription } from "@/lib/clinical/medSafety";
 import { toPaise } from "@/lib/money";
+import { sameMedicine } from "@/lib/medicine";
 import { safetyContext } from "./clinical";
 
 const WAITING_DAYS = 30; // an order not collected within a month drops off the counter list; it stays on the chart
@@ -32,8 +33,6 @@ export async function dispenseQueue(actor: Actor) {
   return Promise.all(orders.map(async (o) => ({ ...o, ...(await alertsFor(o)), batches: shelf.filter((s) => sameMedicine(s.name, o.medicationDisplay)) })));
 }
 
-/** True when a shelf item is the prescribed medicine: same first word (the drug name), compared without case. */
-export const sameMedicine = (stockName: string, prescribed: string) => stockName.trim().split(/\s+/)[0].toLowerCase() === prescribed.trim().split(/\s+/)[0].toLowerCase();
 
 const dispenseInput = z.object({
   quantity: z.string().trim().min(1, "Enter the quantity handed over").max(60),
@@ -54,6 +53,9 @@ export async function dispense(actor: Actor, id: string, raw: unknown) {
   const hard = blocking((await alertsFor(order)).alerts);
   if (hard.length && !i.reviewed) throw new AppError("This medicine has safety alerts. Tick the box to confirm you have reviewed them, or contact the prescriber.", 400);
   const row = await db.$transaction(async (tx) => {
+    // Takes the prescription's row lock: a "stop" arriving now waits for this hand-over, and one that already landed is seen here
+    const live = await tx.medicationRequest.updateMany({ where: { id, status: "ACTIVE" }, data: { status: "ACTIVE" } });
+    if (!live.count) throw new AppError("This prescription has been stopped. Do not hand it over; check with the prescriber.", 409);
     let batch = i.batchNumber;
     if (i.stockItemId) {
       const item = await tx.stockItem.findUnique({ where: { id: i.stockItemId } });
@@ -104,7 +106,10 @@ const receiveInput = z.object({
 export async function receiveStock(actor: Actor, raw: unknown) {
   authorize(actor, "stock:manage");
   const i = receiveInput.parse(raw);
+  const day = (d: Date) => d.toISOString().slice(0, 10);
   const item = await db.$transaction(async (tx) => {
+    const on = await tx.stockItem.findUnique({ where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } }, select: { expiresOn: true } });
+    if (on && day(on.expiresOn) !== day(i.expiresOn)) throw new AppError(`This batch is already on the shelf with expiry ${day(on.expiresOn)}. Check the pack: one batch number has one expiry date.`, 409);
     const row = await tx.stockItem.upsert({
       where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } },
       create: { name: i.name, batchNumber: i.batchNumber, expiresOn: i.expiresOn, quantity: i.quantity, reorderLevel: i.reorderLevel, unitPricePaise: i.unitPrice, supplier: i.supplier },

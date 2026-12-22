@@ -15,8 +15,8 @@ export async function createFirstAdmin(): Promise<void> {
     const password = randomBytes(12).toString("base64url");
     // two servers starting together: the unique email lets only one of them create the account
     const user = await db.user.create({ data: { email, name: "Administrator", role: "ADMIN", mustChangePassword: true, password: await bcrypt.hash(password, 12) } });
+    console.log(`\nFirst administrator created: ${email}\nOne-time password: ${password}\nSign in and change it now. It is shown only this once.\n`); // printed before anything else can fail: it is the only copy
     await appendAudit({ type: "create", action: "user.create", userName: "server start-up (first administrator)", resourceType: "User", resourceId: user.id, outcome: "success", outcomeDescription: `First administrator ${email}` });
-    console.log(`\nFirst administrator created: ${email}\nOne-time password: ${password}\nSign in and change it now. It is shown only this once.\n`);
   } catch (e) {
     console.error("Could not create the first administrator:", (e as Error).message);
   }

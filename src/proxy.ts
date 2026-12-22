@@ -71,6 +71,7 @@ export async function proxy(req: NextRequest) {
 export const config = {
   matcher: [
     { source: "/((?!_next/static|_next/image|favicon.ico).*)", missing: [{ type: "header", key: "next-router-prefetch" }] },
+    { source: "/login" }, // so a request body can never reach the sign-in page by adding a prefetch header
     { source: "/api/:path*" }, // API and sign-in requests are always checked, whatever headers the caller adds
   ],
 };

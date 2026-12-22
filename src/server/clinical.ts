@@ -8,6 +8,7 @@ import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, LAB_TESTS, ON_OXYGEN, 
 import { blocking, checkPrescription, type SafetyAlert } from "@/lib/clinical/medSafety";
 import { sameUnit } from "@/lib/hl7";
 import { chartForTask, derive } from "./chart";
+import { assertChartAccess, closedRecords } from "./access";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
@@ -33,6 +34,7 @@ export async function recordVitals(actor: Actor, patientId: string, raw: unknown
   authorize(actor, "clinical:write");
   const v = vitalsInput.parse(raw);
   await ensurePatient(patientId);
+  await assertChartAccess(actor, patientId);
   const at = new Date();
   const base = { patientId, category: "vital-signs", effectiveDateTime: at, issued: at };
   const rows: Prisma.ObservationCreateManyInput[] = (Object.keys(VITALS) as VitalKey[])
@@ -56,12 +58,14 @@ export async function addCondition(actor: Actor, patientId: string, raw: unknown
   authorize(actor, "clinical:write");
   const i = conditionInput.parse(raw);
   await ensurePatient(patientId);
+  await assertChartAccess(actor, patientId);
   const c = await db.condition.create({ data: { patientId, code: i.code, codeDisplay: i.display, onsetDate: i.onsetDate, category: "problem-list-item", recordedById: actor.id } });
   await audit(actor, { type: "create", action: "condition.add", resourceType: "Condition", resourceId: c.id, patientId });
 }
 
 export async function resolveCondition(actor: Actor, id: string) {
   authorize(actor, "clinical:write");
+  await assertChartAccess(actor, (await db.condition.findUniqueOrThrow({ where: { id }, select: { patientId: true } })).patientId);
   const c = await db.condition.update({ where: { id }, data: { clinicalStatus: "RESOLVED", abatementDate: new Date() } });
   await audit(actor, { type: "update", action: "condition.resolve", resourceType: "Condition", resourceId: id, patientId: c.patientId });
 }
@@ -77,6 +81,7 @@ export async function addAllergy(actor: Actor, patientId: string, raw: unknown) 
   authorize(actor, "clinical:write");
   const i = allergyInput.parse(raw);
   await ensurePatient(patientId);
+  await assertChartAccess(actor, patientId);
   const a = await db.allergyIntolerance.create({
     data: { patientId, code: i.substance.toLowerCase(), codeDisplay: i.substance, reactionManifestation: i.reaction, reactionSeverity: i.severity, criticality: i.severity === "SEVERE" ? "HIGH" : "LOW", category: ["MEDICATION"] },
   });
@@ -86,6 +91,7 @@ export async function addAllergy(actor: Actor, patientId: string, raw: unknown) 
 /** Allergies are never deleted: a wrong entry is marked entered-in-error and drops off the list. */
 export async function removeAllergy(actor: Actor, id: string) {
   authorize(actor, "clinical:write");
+  await assertChartAccess(actor, (await db.allergyIntolerance.findUniqueOrThrow({ where: { id }, select: { patientId: true } })).patientId);
   const a = await db.allergyIntolerance.update({ where: { id }, data: { verificationStatus: "ENTERED_IN_ERROR", clinicalStatus: "INACTIVE" } });
   await audit(actor, { type: "update", action: "allergy.remove", resourceType: "AllergyIntolerance", resourceId: id, patientId: a.patientId });
 }
@@ -114,6 +120,7 @@ export async function safetyContext(patientId: string) {
 /** Preview the safety check without saving anything. */
 export async function checkMedication(actor: Actor, patientId: string, drug: string): Promise<SafetyAlert[]> {
   authorize(actor, "meds:prescribe");
+  await assertChartAccess(actor, patientId);
   return checkPrescription(drug.slice(0, 160), await safetyContext(patientId));
 }
 
@@ -122,6 +129,7 @@ export type PrescribeResult = { ok: true; alerts: SafetyAlert[] } | { ok: false;
 export async function prescribe(actor: Actor, patientId: string, raw: unknown): Promise<PrescribeResult> {
   authorize(actor, "meds:prescribe");
   const i = prescriptionInput.parse(raw);
+  await assertChartAccess(actor, patientId); // the alerts name the patient's allergies, medicines and conditions
   const alerts = checkPrescription(i.drug, await safetyContext(patientId));
   const hard = blocking(alerts);
   if (hard.length && (i.overrideReason?.length ?? 0) < 10)
@@ -142,6 +150,7 @@ export async function prescribe(actor: Actor, patientId: string, raw: unknown): 
 
 export async function stopMedication(actor: Actor, id: string) {
   authorize(actor, "meds:prescribe");
+  await assertChartAccess(actor, (await db.medicationRequest.findUniqueOrThrow({ where: { id }, select: { patientId: true } })).patientId);
   const m = await db.medicationRequest.update({ where: { id }, data: { status: "STOPPED", validityPeriodEnd: new Date() } });
   await audit(actor, { type: "update", action: "medication.stop", resourceType: "MedicationRequest", resourceId: id, patientId: m.patientId });
 }
@@ -183,6 +192,7 @@ export async function addLabResult(actor: Actor, patientId: string, raw: unknown
   const known = knownTest(i.testName);
   if (known && i.unit && !sameUnit(i.unit, known.unit)) throw new AppError(`${known.name} is recorded here in ${known.unit}. Convert the value and enter it in ${known.unit}, or leave the unit empty.`, 400);
   await ensurePatient(patientId);
+  await assertChartAccess(actor, patientId);
   const lab = await db.labResult.create({ data: labResultData(patientId, actor.id, i) });
   await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: lab.interpretation });
   return lab;
@@ -192,6 +202,7 @@ export async function acknowledgeLab(actor: Actor, id: string) {
   authorize(actor, "labs:acknowledge");
   const lab = await db.labResult.findUnique({ where: { id } });
   if (!lab) throw notFound("Result not found.");
+  await assertChartAccess(actor, lab.patientId);
   if (lab.acknowledgedAt) throw new AppError("This result has already been acknowledged.", 409);
   await db.labResult.update({ where: { id }, data: { acknowledgedAt: new Date(), acknowledgedById: actor.id, acknowledgedByName: actor.name } });
   await audit(actor, { type: "update", action: "lab.acknowledge", resourceType: "LabResult", resourceId: id, patientId: lab.patientId });
@@ -201,12 +212,15 @@ export async function acknowledgeLab(actor: Actor, id: string) {
 export async function unacknowledgedResults(actor: Actor) {
   authorize(actor, "clinical:read");
   await audit(actor, { type: "read", action: "results.worklist.view", resourceType: "LabResult" });
-  return db.labResult.findMany({
+  const rows = await db.labResult.findMany({
     where: { isAbnormal: true, acknowledgedAt: null, patient: { deletedAt: null } },
     orderBy: [{ isCritical: "desc" }, { reportedAt: "asc" }],
     take: 50,
     include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } },
   });
+  // A restricted record this person has not opened with a reason: the list still says whose result is waiting and how serious, not what it is
+  const closed = await closedRecords(actor, rows.map((r) => r.patientId));
+  return rows.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", value: 0, unit: "", referenceLow: null, referenceHigh: null } : { ...r, hidden: false }));
 }
 
 // ─── Immunizations ────────────────────────────────────────────────────────────
@@ -216,6 +230,7 @@ export async function addImmunization(actor: Actor, patientId: string, raw: unkn
   authorize(actor, "clinical:write");
   const i = immunizationInput.parse(raw);
   await ensurePatient(patientId);
+  await assertChartAccess(actor, patientId);
   const im = await db.immunization.create({ data: { patientId, ...i, recordedById: actor.id } });
   await audit(actor, { type: "create", action: "immunization.add", resourceType: "Immunization", resourceId: im.id, patientId });
 }

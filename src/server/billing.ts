@@ -132,7 +132,7 @@ export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?
     if (e.code === "P2025") throw new AppError("Only a draft invoice can be changed.", 409);
     throw e;
   });
-  await audit(actor, { type: "update", action: "billing.line.add", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: `${line.description}: ${rupees(amountPaise)}` });
+  await audit(actor, { type: "update", action: "billing.line.add", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: rupees(amountPaise) }); // not what the line is for: administrators read these details
 }
 
 export async function removeLine(actor: Actor, lineId: string) {
@@ -143,7 +143,7 @@ export async function removeLine(actor: Actor, lineId: string) {
     db.invoice.update({ where: { id: line.invoiceId, status: "DRAFT" }, data: { totalPaise: { decrement: line.amountPaise } } }),
     db.invoiceLine.delete({ where: { id: lineId } }),
   ]);
-  await audit(actor, { type: "update", action: "billing.line.remove", resourceType: "Invoice", resourceId: line.invoiceId, patientId: line.invoice.patientId, detail: line.description });
+  await audit(actor, { type: "update", action: "billing.line.remove", resourceType: "Invoice", resourceId: line.invoiceId, patientId: line.invoice.patientId });
 }
 
 export async function issueInvoice(actor: Actor, id: string) {
@@ -178,10 +178,14 @@ export async function recordPayment(actor: Actor, id: string, raw: unknown) {
 export async function voidInvoice(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "billing:manage");
   const { reason } = z.object({ reason: z.string().trim().min(5, "Say why the invoice is being cancelled").max(300) }).parse(raw);
-  const { count } = await db.invoice.updateMany({ where: { id, status: { in: ["DRAFT", "ISSUED"] }, paidPaise: 0 }, data: { status: "VOID", voidedAt: new Date(), voidReason: reason } });
+  // One step: the invoice is cancelled and its services become billable again together, or neither happens
+  const count = await db.$transaction(async (tx) => {
+    const done = await tx.invoice.updateMany({ where: { id, status: { in: ["DRAFT", "ISSUED"] }, paidPaise: 0 }, data: { status: "VOID", voidedAt: new Date(), voidReason: reason } });
+    if (done.count) await tx.invoiceLine.updateMany({ where: { invoiceId: id }, data: { sourceRef: null } });
+    return done.count;
+  });
   if (!count) throw new AppError("An invoice with a payment against it cannot be cancelled here.", 409);
   const inv = await db.invoice.findUniqueOrThrow({ where: { id }, select: { patientId: true } });
-  await db.invoiceLine.updateMany({ where: { invoiceId: id }, data: { sourceRef: null } }); // the services become billable again
   await audit(actor, { type: "update", action: "billing.invoice.void", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: reason });
 }
 

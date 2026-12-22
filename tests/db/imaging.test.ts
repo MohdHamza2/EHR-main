@@ -63,6 +63,15 @@ describe("DICOM upload", () => {
     expect((await db.imagingStudy.findUniqueOrThrow({ where: { id: r.id } })).modality).toBe("XR");
   });
 
+  it("files one study once under simultaneous uploads", async () => {
+    const twin = () => phantomStudy(ramesh.mrn, 3, 64, 777).map(file);
+    const both = await Promise.allSettled([uploadDicom(who["nurse.priya"], ramesh.id, {}, twin()), uploadDicom(who["nurse.priya"], ramesh.id, {}, twin())]);
+    expect(both.some((r) => r.status === "fulfilled")).toBe(true);
+    for (const r of both) if (r.status === "rejected") expect(r.reason).toEqual(status(409));
+    expect(await db.imagingStudy.count({ where: { studyInstanceUid: "2.25.9000000777" } })).toBe(1);
+    expect(await db.imagingImage.count({ where: { study: { studyInstanceUid: "2.25.9000000777" } } })).toBe(3);
+  });
+
   it("is reported by a physician, after which it is closed to new images and appears in the FHIR export", async () => {
     await expect(saveImagingReport(who["nurse.priya"], studyId, { findings: "x", impression: "y" }, true)).rejects.toEqual(status(403));
     await saveImagingReport(who["dr.rao"], studyId, { findings: "Synthetic phantom: two lucent regions and one dense region.", impression: "Test object, not a patient." }, true);

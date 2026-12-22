@@ -33,8 +33,10 @@ export function readDicom(bytes: Uint8Array): { meta: DicomMeta; pixels: Pixels 
   if (!isDicom(bytes)) throw new DicomError("This is not a DICOM file.");
   let d: dicomParser.DataSet;
   try {
-    d = dicomParser.parseDicom(bytes);
-  } catch {
+    // A "deflated" file would be unpacked in memory before anything else is checked, and a small upload can unpack to gigabytes. It is refused instead.
+    d = dicomParser.parseDicom(bytes, { inflater: () => { throw new DicomError("This DICOM file is compressed. Export the study as uncompressed (Explicit VR Little Endian) and upload it again."); } });
+  } catch (e) {
+    if (e instanceof DicomError) throw e;
     throw new DicomError("The DICOM file is damaged and could not be read.");
   }
   const text = (tag: string) => (d.string(tag) ?? "").trim();

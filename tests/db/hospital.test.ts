@@ -6,7 +6,8 @@ import type { Actor } from "@/lib/auth/session";
 import { breakGlass, RESTRICTED, setRestricted } from "@/server/access";
 import * as billing from "@/server/billing";
 import { loadChart } from "@/server/chart";
-import { prescribe } from "@/server/clinical";
+import { checkMedication, prescribe, unacknowledgedResults } from "@/server/clinical";
+import { suggestReply } from "@/server/messages";
 import * as ward from "@/server/inpatient";
 import * as pharmacy from "@/server/pharmacy";
 import * as referrals from "@/server/referrals";
@@ -85,7 +86,42 @@ describe("restricted records", () => {
     const row = await db.auditEvent.findFirst({ where: { action: "chart.restricted.open", patientId: pt.lakshmi }, orderBy: { occurredAt: "desc" } });
     expect(row?.outcomeDescription ?? "").toContain("insulin");
     await expect(loadChart(who.frontdesk, pt.lakshmi)).rejects.toEqual(status(403));
-    await setRestricted(who["dr.rao"], pt.lakshmi, false);
+  });
+
+  it("stays closed through every side door until a reason is given, including for the physician who restricted it", async () => {
+    const dr = who["dr.rao"]; // restricted the record above, has given no reason yet
+    await expect(checkMedication(dr, pt.lakshmi, "Ibuprofen 400 mg tablet")).rejects.toEqual(status(RESTRICTED));
+    await expect(prescribe(dr, pt.lakshmi, { drug: "Ibuprofen 400 mg tablet", instructions: "1 tablet three times a day" })).rejects.toEqual(status(RESTRICTED));
+    await expect(ward.staysOf(dr, pt.lakshmi)).rejects.toEqual(status(RESTRICTED));
+    await expect(referrals.referralsOf(dr, pt.lakshmi)).rejects.toEqual(status(RESTRICTED));
+    await expect(setRestricted(dr, pt.lakshmi, false), "lifting the restriction is not a way round it").rejects.toEqual(status(RESTRICTED));
+
+    // on the ward board the patient and the early-warning score stay visible, the reason for admission does not
+    const bed = (await ward.freeBeds(who["nurse.priya"]))[0].id;
+    const stay = await ward.admit(who["nurse.priya"], pt.lakshmi, { bedId: bed, reason: "Diabetic ketoacidosis" });
+    const seen = (await ward.bedBoard(dr)).flatMap((w) => w.beds).find((b) => b.id === bed)?.stay;
+    expect([seen?.patient.id, seen?.reason]).toEqual([pt.lakshmi, "Restricted record"]);
+    expect((await ward.bedBoard(who["nurse.priya"])).flatMap((w) => w.beds).find((b) => b.id === bed)?.stay?.reason).toBe("Diabetic ketoacidosis");
+
+    // waiting results: whose and how serious, not what
+    await db.labResult.create({ data: { patientId: pt.lakshmi, testName: "Potassium", value: 6.4, unit: "mmol/L", interpretation: "CRITICAL", isAbnormal: true, isCritical: true, collectedAt: new Date(), reportedAt: new Date() } });
+    const waiting = (await unacknowledgedResults(dr)).filter((r) => r.patientId === pt.lakshmi);
+    expect(waiting.length).toBeGreaterThan(0);
+    expect(waiting.every((r) => r.hidden && r.testName === "" && r.value === 0 && r.isCritical !== undefined)).toBe(true);
+    expect((await unacknowledgedResults(who["nurse.priya"])).some((r) => r.patientId === pt.lakshmi && r.testName === "Potassium" && !r.hidden)).toBe(true);
+
+    await breakGlass(dr, pt.lakshmi, { reason: "Discharging her and lifting the restriction" });
+    await ward.discharge(dr, stay.id, { disposition: "HOME", dischargeSummary: "Ketoacidosis treated with fluids and insulin. Eating and drinking. Sugars stable.", followUp: "Diabetes clinic in one week" });
+    await setRestricted(dr, pt.lakshmi, false);
+    expect((await ward.staysOf(dr, pt.lakshmi)).length).toBe(1);
+  });
+
+  it("does not draft a reply from a restricted chart", async () => {
+    const thread = await db.messageThread.findFirstOrThrow({ select: { id: true, patientId: true } });
+    await setRestricted(who["dr.rao"], thread.patientId, true);
+    await expect(suggestReply(who["dr.rao"], thread.id)).rejects.toEqual(status(RESTRICTED));
+    await breakGlass(who["dr.rao"], thread.patientId, { reason: "Lifting the restriction after the test" });
+    await setRestricted(who["dr.rao"], thread.patientId, false);
   });
 });
 
@@ -163,6 +199,8 @@ describe("pharmacy stock", () => {
     await expect(pharmacy.receiveStock(who.pharmacy, { ...delivery, expiresOn: "2020-01-01" })).rejects.toThrow();
     await pharmacy.receiveStock(who.pharmacy, delivery);
     await pharmacy.receiveStock(who.pharmacy, delivery); // the same batch again adds to it
+    // one batch number has one expiry date: a mismatch is a typing mistake or another batch, never silently merged
+    await expect(pharmacy.receiveStock(who.pharmacy, { ...delivery, expiresOn: new Date(Date.now() + 500 * 86_400_000).toISOString() })).rejects.toEqual(status(409));
     const item = (await pharmacy.stockList(who.pharmacy)).find((s) => s.batchNumber === "CT-TEST")!;
     expect([item.quantity, item.low, item.unitPricePaise]).toEqual([60, false, 150]);
     await expect(pharmacy.adjustStock(who.pharmacy, item.id, { change: -61, reason: "ADJUSTED", note: "Stock-take" })).rejects.toEqual(status(409));

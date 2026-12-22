@@ -11,7 +11,7 @@ import { BRAND } from "@/lib/brand";
 import { buildAdt } from "@/lib/hl7";
 import { identityOf } from "@/lib/ai/deidentify";
 import { draftLetter } from "@/lib/ai/tasks";
-import { assertChartAccess } from "./access";
+import { assertChartAccess, closedRecords } from "./access";
 import { chartFacts, chartForTask, toScoreInput, toVitalSets } from "./chart";
 
 export const WARD_KINDS = { GENERAL: "General", ICU: "Intensive care", MATERNITY: "Maternity", PAEDIATRIC: "Paediatric", ISOLATION: "Isolation" } as const;
@@ -64,13 +64,15 @@ export async function bedBoard(actor: Actor) {
     ? await db.observation.findMany({ where: { patientId: { in: patientIds }, category: "vital-signs", status: "FINAL", effectiveDateTime: { gte: new Date(Date.now() - DAY) } }, select: { patientId: true, code: true, effectiveDateTime: true, valueQuantity: true, valueString: true } })
     : [];
   const now = new Date();
+  // A restricted record this person has not opened with a reason: the board still shows who is in the bed and their early-warning score, not why they were admitted
+  const closed = await closedRecords(actor, patientIds);
   return wards.map((w) => ({
     id: w.id, name: w.name, kind: w.kind,
     beds: w.beds.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })).map((b) => {
       const stay = b.admissions[0];
       const latest = stay && toVitalSets(obs.filter((o) => o.patientId === stay.patientId))[0];
       const last = latest && { at: latest.at, news2: news2(toScoreInput(latest)) };
-      return { id: b.id, label: b.label, status: b.status, stay: stay && { id: stay.id, patient: stay.patient, reason: stay.reason, attendingName: stay.attendingName, admittedAt: stay.admittedAt, expectedDischarge: stay.expectedDischarge, day: stayDays(stay.admittedAt, now), last, overdue: observationsOverdue(last, now) } };
+      return { id: b.id, label: b.label, status: b.status, stay: stay && { id: stay.id, patient: stay.patient, reason: closed.has(stay.patientId) ? "Restricted record" : stay.reason, attendingName: stay.attendingName, admittedAt: stay.admittedAt, expectedDischarge: stay.expectedDischarge, day: stayDays(stay.admittedAt, now), last, overdue: observationsOverdue(last, now) } };
     }),
   }));
 }
@@ -152,12 +154,16 @@ export async function discharge(actor: Actor, id: string, raw: unknown) {
   const i = dischargeInput.parse(raw);
   const stay = await openStay(id);
   if (!stay) throw new AppError("This stay has already ended.", 409);
-  const { count } = await db.admission.updateMany({
-    where: { id, status: "ADMITTED" },
-    data: { status: "DISCHARGED", openPatientKey: null, openBedKey: null, dischargedAt: new Date(), dischargedByName: actor.name, disposition: i.disposition, dischargeSummary: i.dischargeSummary, followUp: i.followUp, summaryAiDrafted: i.aiDrafted },
+  // One step, and only if the patient is still in the bed we read: a move in between must not leave the wrong bed marked for cleaning
+  const count = await db.$transaction(async (tx) => {
+    const ended = await tx.admission.updateMany({
+      where: { id, status: "ADMITTED", openBedKey: stay.bedId },
+      data: { status: "DISCHARGED", openPatientKey: null, openBedKey: null, dischargedAt: new Date(), dischargedByName: actor.name, disposition: i.disposition, dischargeSummary: i.dischargeSummary, followUp: i.followUp, summaryAiDrafted: i.aiDrafted },
+    });
+    if (ended.count) await tx.bed.update({ where: { id: stay.bedId }, data: { status: "CLEANING" } });
+    return ended.count;
   });
-  if (!count) throw new AppError("This stay has already ended.", 409);
-  await db.bed.update({ where: { id: stay.bedId }, data: { status: "CLEANING" } });
+  if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);
   await audit(actor, { type: "update", action: "inpatient.discharge", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: `${i.disposition}${i.aiDrafted ? ", summary started from an AI draft" : ""}` });
 }
 
@@ -177,6 +183,7 @@ export async function getStay(actor: Actor, id: string) {
 /** A patient's stays, newest first, for the chart. */
 export async function staysOf(actor: Actor, patientId: string) {
   authorize(actor, "inpatient:read");
+  await assertChartAccess(actor, patientId);
   return db.admission.findMany({ where: { patientId }, orderBy: { admittedAt: "desc" }, take: 20, include: { bed: { include: { ward: { select: { name: true } } } } } });
 }
 

@@ -65,7 +65,7 @@ export default async function TodayPage() {
                   <li key={r.id} className="flex items-center justify-between gap-3 py-2">
                     <div>
                       <Link href={`/patients/${r.patient.id}?tab=results`} className="font-medium text-primary hover:underline">{r.patient.firstName} {r.patient.lastName}</Link>
-                      <p className="text-sm">{r.testName} <strong>{r.value} {r.unit}</strong> <Pill tone={RESULT_TONE[r.interpretation]}>{r.interpretation}</Pill></p>
+                      <p className="text-sm">{r.hidden ? <span className="hint">Restricted record: open the chart to see this result</span> : <>{r.testName} <strong>{r.value} {r.unit}</strong></>} <Pill tone={RESULT_TONE[r.interpretation]}>{r.interpretation}</Pill></p>
                     </div>
                     {can(actor, "labs:acknowledge") && <ActionButton action={acknowledgeLabAction.bind(null, r.id)}>Acknowledge</ActionButton>}
                   </li>

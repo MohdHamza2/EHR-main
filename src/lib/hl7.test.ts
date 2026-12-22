@@ -123,3 +123,17 @@ describe("HL7 v2 messages we send", () => {
     expect([field(ack, "MSH", 9), field(ack, "MSA", 1), field(ack, "MSA", 2), field(ack, "MSA", 3)]).toEqual(["ACK", "AA", "R77", "1 result imported"]);
   });
 });
+
+describe("messages built to cause harm", () => {
+  it("refuses a message that holds more than one patient, instead of filing every result under the first", () => {
+    const two = MESSAGE + "\rPID|2||MRN100002^^^CLINIC^MR||Other^Person||19700101|M\rOBX|9|NM|2160-0^Creatinine^LN||9.9|mg/dL|||||F";
+    expect(() => parseOru(two)).toThrow(/more than one patient/);
+  });
+  it("reads a message padded with 200,000 blanks without stalling the server", () => {
+    const padded = MESSAGE.replace("\r", " ".repeat(200_000) + "\r");
+    const start = Date.now();
+    expect(parseOru(padded).observations.length).toBeGreaterThan(0);
+    expect(hl7Segments(padded)[0][0]).toBe("MSH");
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+});

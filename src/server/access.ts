@@ -18,6 +18,15 @@ export async function assertChartAccess(actor: Actor, patientId: string): Promis
   if (!grant) throw new AppError("This record is restricted. State why you need to open it.", RESTRICTED);
 }
 
+/** Of these patients, those whose record is restricted and that this person has not opened with a reason. Lists show them by name with the safety flag only. */
+export async function closedRecords(actor: Actor, patientIds: string[]): Promise<Set<string>> {
+  const restricted = patientIds.length ? await db.patient.findMany({ where: { id: { in: patientIds }, restricted: true }, select: { id: true } }) : [];
+  if (!restricted.length) return new Set();
+  const grants = await db.chartAccessGrant.findMany({ where: { userId: actor.id, patientId: { in: restricted.map((p) => p.id) }, expiresAt: { gt: new Date() } }, select: { patientId: true } });
+  const open = new Set(grants.map((g) => g.patientId));
+  return new Set(restricted.map((p) => p.id).filter((id) => !open.has(id)));
+}
+
 export async function breakGlass(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "clinical:read");
   const { reason } = z.object({ reason: z.string().trim().min(10, "Say why you need this record, in a few words").max(300) }).parse(raw);
@@ -28,6 +37,7 @@ export async function breakGlass(actor: Actor, patientId: string, raw: unknown) 
 
 export async function setRestricted(actor: Actor, patientId: string, restricted: boolean) {
   authorize(actor, "patients:restrict");
+  if (!restricted) await assertChartAccess(actor, patientId); // lifting it needs a stated reason too, or lifting would be the way round it
   const { count } = await db.patient.updateMany({ where: { id: patientId, deletedAt: null }, data: { restricted } });
   if (!count) throw notFound("Patient not found.");
   if (!restricted) await db.chartAccessGrant.deleteMany({ where: { patientId } });

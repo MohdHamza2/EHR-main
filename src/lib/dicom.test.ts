@@ -29,6 +29,8 @@ describe("reading a DICOM file", () => {
     expect(() => readDicom(new Uint8Array(400))).toThrow("not a DICOM file");
     expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.70" }))).toThrow(/compressed/);
     expect(() => readDicom(writeDicom({ ...base, pixels: px, samplesPerPixel: 3 }))).toThrow(/colour/);
+    // a "deflated" file is refused before anything is unpacked: a small upload could otherwise expand to gigabytes
+    expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.1.99" }))).toThrow(/compressed/);
     expect(() => readDicom(writeDicom({ ...base, rows: 9, pixels: px }))).toThrow(/no complete image/);
     expect(() => readDicom(writeDicom({ ...base, sopUid: "not-a-uid", pixels: px }))).toThrow(DicomError);
     expect(() => readDicom(writeDicom({ ...base, pixels: px }).slice(0, 200))).toThrow(DicomError);
