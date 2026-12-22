@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Runs the database integration tests against a throwaway database that is created, migrated, seeded and dropped here.
-#   bash scripts/test-db.sh        (needs DATABASE_URL in .env and psql on the PATH or in a standard PostgreSQL folder)
+#   bash scripts/test-db.sh        (needs DATABASE_URL, from the environment or .env, and psql on the PATH or in a standard PostgreSQL folder)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-URL=$(grep '^DATABASE_URL=' .env | cut -d= -f2- | tr -d '"')
+URL=${DATABASE_URL:-$(grep '^DATABASE_URL=' .env | cut -d= -f2- | tr -d '"')}
 NAME="sanativa_$(date +%s)_test"
 export DATABASE_URL=$(echo "$URL" | sed -E "s#/[^/?]+(\?|\$)#/$NAME\1#")
 ADMIN=$(echo "$URL" | sed -E 's#/[^/?]+(\?.*)?$#/postgres#')

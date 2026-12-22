@@ -38,3 +38,6 @@ sample-dicom/
 tests/e2e/.auth/
 test-results/
 playwright-report/
+
+# database backups hold patient data
+backups/

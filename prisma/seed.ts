@@ -35,7 +35,12 @@ async function main() {
   if (process.env.NODE_ENV === "production") throw new Error("The demo seed must not run in production.");
   const password = process.env.SEED_PASSWORD;
   if (!password || password.length < 10) throw new Error("Set SEED_PASSWORD (10+ characters) in .env before seeding.");
-  if (await db.user.count()) return console.log("Database already has users; seed skipped.");
+  if (await db.user.count()) {
+    // a demo database made before version 1.2 has people but no wards, prices or stock: add only those
+    if ((await db.ward.count()) || (await db.chargeItem.count()) || (await db.stockItem.count())) return console.log("Database already has users; seed skipped.");
+    await hospitalDemo();
+    return console.log("Database already has users; added the demo wards, price list and pharmacy stock only.");
+  }
   const hash = await bcrypt.hash(password, 12);
 
   const [rao, priya] = await Promise.all([
@@ -175,6 +180,15 @@ async function main() {
     { email: "pharmacy@sanativa.health", name: "Deepa Pharmacy", role: "PHARMACIST", password: hash },
   ] });
 
+  await hospitalDemo();
+
+  console.log("Seeded 6 patients and 8 accounts. Sign in with any of these emails and SEED_PASSWORD from .env:");
+  console.log("  admin@sanativa.health · dr.rao@sanativa.health · nurse.priya@sanativa.health · frontdesk@sanativa.health");
+  console.log("  lab@sanativa.health · pharmacy@sanativa.health");
+  console.log("  asha.verma@example.com · farhan.khan@example.com (patient portal)");
+}
+
+async function hospitalDemo() {
   // Wards, a price list and pharmacy stock, so admissions, billing and dispensing work from the first sign-in
   for (const [name, kind, beds] of [["Medical Ward A", "GENERAL", 6], ["Intensive Care", "ICU", 2]] as const) {
     await db.ward.create({ data: { name, kind, beds: { create: Array.from({ length: beds }, (_, n) => ({ label: String(n + 1) })) } } });
@@ -194,11 +208,6 @@ async function main() {
     shelf("Telmisartan 40 mg tablet", "TL5512", 300, 240, 100, 420), shelf("Warfarin 5 mg tablet", "WF0098", 500, 60, 100, 310),
     shelf("Salbutamol 100 mcg inhaler", "SB7731", 250, 25, 10, 14500), shelf("Paracetamol 500 mg tablet", "PC1120", 600, 1000, 300, 90),
   ] });
-
-  console.log("Seeded 6 patients and 8 accounts. Sign in with any of these emails and SEED_PASSWORD from .env:");
-  console.log("  admin@sanativa.health · dr.rao@sanativa.health · nurse.priya@sanativa.health · frontdesk@sanativa.health");
-  console.log("  lab@sanativa.health · pharmacy@sanativa.health");
-  console.log("  asha.verma@example.com · farhan.khan@example.com (patient portal)");
 }
 
 main().catch((e) => { console.error(e); process.exit(1); }).finally(() => db.$disconnect());

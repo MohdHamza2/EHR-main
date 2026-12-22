@@ -1,7 +1,10 @@
 # The whole system on one machine: database, app and a local AI model. Nothing leaves the host.
-#   1. Put POSTGRES_PASSWORD, NEXTAUTH_SECRET and NEXTAUTH_URL in a .env file next to this one.
+#   1. Put POSTGRES_PASSWORD, NEXTAUTH_SECRET, DATA_KEY and NEXTAUTH_URL in a .env file next to this one.
+#      (openssl rand -base64 32 makes a good value for each of the first three. Never change DATA_KEY afterwards.)
 #   2. docker compose up -d --build
+#      A new installation also needs FIRST_ADMIN_EMAIL: the first administrator, whose one-time password appears once in "docker compose logs app".
 #   3. docker compose exec ollama ollama pull qwen3:8b      (once, about 5 GB)
+# Back up with:  docker compose exec -T db pg_dump -U postgres --format=custom sanativa_ehr > sanativa.dump   (see docs/DEPLOYMENT.md)
 # Put a TLS-terminating reverse proxy (Caddy, nginx) in front of port 3000 before real use.
 services:
   db:
@@ -21,11 +24,18 @@ services:
     restart: unless-stopped
     depends_on:
       db: { condition: service_healthy }
-    ports: ["127.0.0.1:3000:3000"] # reachable only from this host; the reverse proxy publishes it
+    ports: ["127.0.0.1:${APP_PORT:-3000}:3000"] # reachable only from this host; the reverse proxy publishes it
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/sanativa_ehr
       NEXTAUTH_URL: ${NEXTAUTH_URL:?set NEXTAUTH_URL in .env}
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?set NEXTAUTH_SECRET in .env}
+      DATA_KEY: ${DATA_KEY:?set DATA_KEY in .env}
+      REQUIRE_STAFF_2FA: ${REQUIRE_STAFF_2FA:-false}
+      FIRST_ADMIN_EMAIL: ${FIRST_ADMIN_EMAIL:-} # a new, empty installation creates this administrator and prints a one-time password in "docker compose logs app"
+      HL7_API_KEY: ${HL7_API_KEY:-} # empty = the inbound laboratory interface is off
+      AI_STT_URL: ${AI_STT_URL:-} # empty = dictation is off; any OpenAI-compatible speech service, e.g. a local whisper server
+      AI_STT_MODEL: ${AI_STT_MODEL:-whisper-1}
+      AI_VISION_MODEL: ${AI_VISION_MODEL:-}
       TZ: ${TZ:-Asia/Kolkata}
       AI_BASE_URL: http://ollama:11434/v1
       AI_MODEL: ${AI_MODEL:-qwen3:8b}

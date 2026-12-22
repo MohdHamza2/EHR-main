@@ -7,3 +7,7 @@ node_modules
 *.tsbuildinfo
 .claude
 docs
+test-results
+backups
+sample-dicom
+tests
