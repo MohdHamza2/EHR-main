@@ -15,6 +15,11 @@ import * as appointments from "@/server/appointments";
 import * as messages from "@/server/messages";
 import * as admin from "@/server/admin";
 import * as portal from "@/server/portal";
+import * as knowledge from "@/server/knowledge";
+import * as lab from "@/server/lab";
+import * as pharmacy from "@/server/pharmacy";
+import * as imaging from "@/server/imaging";
+import type { ImagingDraft } from "@/components/chart/ImagingReport";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -87,6 +92,55 @@ export async function briefAction(id: string): Promise<S<BriefOutcome>> {
   return { ok: true, data: { ...r.data.value, facts: r.data.facts, model: r.data.model } };
 }
 
+// ─── Laboratory and pharmacy ──────────────────────────────────────────────────
+export const orderLabsAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await lab.orderLabs(a, id, { tests: fd.getAll("tests"), priority: fd.get("priority") ?? undefined, reason: fd.get("reason") ?? undefined })), { revalidate: chart(id), message: "Tests ordered. The laboratory can see the order now." });
+export const cancelLabOrderAction = async (id: string, orderId: string): Promise<S> => attempt((a) => lab.cancelLabOrder(a, orderId), { revalidate: chart(id) });
+export const markCollectedAction = async (orderId: string): Promise<S> => attempt((a) => lab.markCollected(a, orderId), { revalidate: "/lab" });
+export async function enterLabResultsAction(orderId: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => lab.enterResults(a, orderId, fields(fd)), { revalidate: "/lab" });
+  if (!r.ok || !r.data) return { error: r.error };
+  const d = r.data;
+  return { ok: true, message: `Saved ${d.saved} result(s)${d.abnormal ? `, ${d.abnormal} outside the reference range` : ""}${d.critical ? `. ${d.critical} CRITICAL: phone the ordering clinician now` : ""}.${d.closed ? " Order complete." : ""}` };
+}
+export async function importHl7Action(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => lab.importHl7(a, fields(fd)), { revalidate: "/lab" });
+  if (!r.ok || !r.data) return { error: r.error };
+  const d = r.data;
+  return { ok: true, message: `Imported ${d.imported} result(s)${d.abnormal ? `, ${d.abnormal} outside the reference range` : ""}${d.critical ? `. ${d.critical} CRITICAL: phone the clinician now` : ""}.${d.linkedToOrder ? (d.orderStillOpen ? " Matched to an order; some of its tests are still awaited." : " Matched to an open order, now complete.") : ""}${d.skipped.length ? ` Not imported: ${d.skipped.join("; ")}.` : ""}` };
+}
+export const dispenseAction = async (requestId: string, _: S, fd: FormData): Promise<S> =>
+  attempt((a) => pharmacy.dispense(a, requestId, fields(fd)), { revalidate: "/pharmacy", message: "Recorded." });
+
+// ─── Imaging ──────────────────────────────────────────────────────────────────
+const imagingTab = (id: string) => `/patients/${id}`;
+export const uploadImagingAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await imaging.uploadStudy(a, id, fields(fd), fd.getAll("images").filter((f): f is File => typeof f !== "string"))), { revalidate: imagingTab(id), message: "Study filed." });
+export const removeImagingAction = async (id: string, studyId: string): Promise<S> => attempt((a) => imaging.removeStudy(a, studyId), { revalidate: imagingTab(id) });
+export const saveImagingReportAction = async (id: string, studyId: string, _: S, fd: FormData): Promise<S> => {
+  const sign = fd.get("intent") === "sign";
+  return attempt((a) => imaging.saveImagingReport(a, studyId, fields(fd), sign), { revalidate: imagingTab(id), message: sign ? "Report signed." : "Draft saved." });
+};
+export async function draftImagingAction(studyId: string): Promise<S<ImagingDraft>> {
+  const r = await attempt((a) => imaging.draftImagingReport(a, studyId));
+  if (!r.ok) return { error: r.error };
+  if (!r.data) return { error: "The image model did not answer (not running, too slow, or not allowed to receive images). Write the report directly." };
+  return { ok: true, data: r.data };
+}
+
+// ─── Reference library ────────────────────────────────────────────────────────
+export const askKnowledgeAction = async (_: S, fd: FormData): Promise<S<knowledge.KnowledgeResult>> => attempt((a) => knowledge.ask(a, fields(fd)));
+const added = (r: { passages: number; embedded: boolean }) => `Added: ${r.passages} passages${r.embedded ? "" : ". No embedding model answered, so this document is found by keywords only"}.`;
+export async function addDocumentAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => knowledge.addDocument(a, fields(fd)), { revalidate: "/knowledge" });
+  return r.ok && r.data ? { ok: true, message: added(r.data) } : { error: r.error };
+}
+export async function loadBuiltInKnowledgeAction(): Promise<S> {
+  const r = await attempt((a) => knowledge.loadBuiltIn(a), { revalidate: "/knowledge" });
+  return r.ok && r.data ? { ok: true, message: added(r.data) } : { error: r.error };
+}
+export const removeDocumentAction = async (id: string): Promise<S> => attempt((a) => knowledge.removeDocument(a, id), { revalidate: "/knowledge", message: "Removed." });
+
 // ─── Schedule ─────────────────────────────────────────────────────────────────
 export const bookAppointmentAction = async (_: S, fd: FormData): Promise<S> =>
   attempt(async (a) => void (await appointments.bookAppointment(a, fields(fd))), { revalidate: "/schedule", message: "Appointment booked." });
@@ -126,6 +180,23 @@ export const archivePatientAction = async (id: string): Promise<S> => {
   if (r.ok) redirect("/patients");
   return r;
 };
+export const beginTwoFactorAction = async (): Promise<S> => attempt((a) => admin.beginTwoFactor(a), { revalidate: "/account" });
+export const confirmTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
+  attempt((a) => admin.confirmTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is on. Sign in again with your password and a code." });
+export const disableTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
+  attempt((a) => admin.disableTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is off." });
+export const resetTwoFactorAction = async (userId: string): Promise<S> =>
+  attempt((a) => admin.resetTwoFactor(a, userId), { revalidate: "/admin", message: "Two-step sign-in removed. They sign in with their password and can set it up again." });
+export async function verifyAuditAction(): Promise<S> {
+  const r = await attempt((a) => admin.verifyAuditChain(a));
+  if (!r.ok || !r.data) return { error: r.error };
+  const d = r.data;
+  const legacy = d.legacy ? ` ${d.legacy} older entries were written before fingerprints existed and are not covered.` : "";
+  return d.intact
+    ? { ok: true, message: `Intact: ${d.checked} entries verified${d.since ? `, fingerprinted since ${d.since.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : ""}.${legacy} If that start date is later than you expect, or the count of older entries has grown, fingerprints were removed. Latest fingerprint (entry ${d.headSeq}): ${d.head?.slice(0, 16) ?? "none"}. Note it somewhere outside this system to detect removal of the newest entries.` }
+    : { error: `The audit log has been altered: entry ${d.brokenAt} does not match its fingerprint. ${d.checked} earlier entries are intact.` };
+}
+
 export async function changePasswordAction(_: S, fd: FormData): Promise<S> {
   if (fd.get("next") !== fd.get("confirm")) return { error: "The two new passwords do not match." };
   const r = await attempt((a) => admin.changeOwnPassword(a, fields(fd)));

@@ -10,12 +10,17 @@ Sanativa holds health records, so this page is written to be checked, not admire
 | --- | --- | --- |
 | Sign-in | Email and password against the database only. bcrypt (cost 12). Unknown emails take the same time as wrong passwords. No demo or built-in accounts. | `src/lib/auth/options.ts` |
 | Brute force | 5 wrong passwords lock the account for 15 minutes (counted atomically). 20 sign-in posts per address per 15 minutes. | `options.ts`, `src/proxy.ts` |
+| Two-step sign-in | Optional authenticator-app code (TOTP, RFC 6238, 30-second steps, one step of clock drift allowed). The secret is stored encrypted (AES-256-GCM). A code is accepted once: the last used step is stored and an equal or older one is refused, with a conditional write so two simultaneous sign-ins cannot both use it. A wrong code counts toward lockout. Turning it on needs the account password and ends every session of that account. `REQUIRE_STAFF_2FA=true` lets staff do nothing except set it up. | `src/lib/auth/totp.ts`, `src/lib/crypto.ts`, `options.ts`, `src/server/admin.ts` |
 | Sessions | Signed, http-only cookie. Re-checked against the database on **every** request: deactivation, role change, password change or reset end access at once. Absolute limit 8 hours; browser signs out after 15 idle minutes. | `options.ts`, `src/components/shell.tsx` |
 | Temporary passwords | Shown once to the administrator. The holder can do nothing except choose their own password; choosing it ends all their sessions and they sign in again. | `src/server/admin.ts`, `can()` in `src/lib/auth/session.ts` |
 | Authorisation | Every service function begins with `authorize(actor, permission)`. Server actions and API routes only reach data through those functions. | `src/server/*`, `src/lib/auth/roles.ts` |
 | Roles | Administrator: accounts, audit log, registration details; **no** chart, schedule, messages or export. Front desk: registration and schedule. Medical assistant, nurse, physician: increasing clinical rights; only physicians prescribe, sign notes, acknowledge results, export FHIR. Patient: own record only. | `roles.ts` |
 | Patient isolation | Portal functions take the patient id from the session, never from the request. | `ownPatientId()` |
 | Audit | Every read, search, list, change, export and AI use on patient data writes an `AuditEvent` with who, what, which patient, when. If the audit write fails the request fails. Sign-ins (success and failure) are logged. Audit text carries no clinical content. | `src/lib/audit.ts` |
+| Audit integrity | Each entry stores an HMAC-SHA256 fingerprint over its own content and the previous entry's fingerprint, written inside a transaction under a database lock so entries have one order. "Check the log has not been altered" recomputes the chain and reports the first entry that was edited, removed or inserted. | `src/lib/audit.ts`, `verifyAuditChain()` |
+| Laboratory and pharmacy roles | A laboratory technician sees the bench queue (name, record number, date of birth, sex, tests ordered) and nothing else. A pharmacist sees prescriptions waiting, with allergies and current medicines. Neither can open a chart, export a record or view imaging. | `src/lib/auth/roles.ts`, `src/server/lab.ts`, `src/server/pharmacy.ts` |
+| Outside results (HL7) | A message is filed only when the record number and a second identifier (date of birth) both match one patient; a message without a valid date of birth is refused. A catalogue test reported in another unit is refused, never converted. At most 100 results a message. The same message from the same laboratory is accepted once. Only numeric values are filed; everything else is listed as skipped. | `src/lib/hl7.ts`, `importHl7()` |
+| Uploaded pictures | PNG or JPEG only, decided by the file's first bytes and never by its name or declared type; at most 3 per study and 5 MB each. Served only to roles with imaging access, each view audited, with `nosniff`, `Content-Security-Policy: default-src 'none'` and `no-store`. | `src/lib/image.ts`, `src/server/imaging.ts`, `src/app/api/imaging/[id]/route.ts` |
 | Transparency | Patients see who opened their record. | `/portal/access` |
 | Input | zod validation on every service input. No raw SQL except `SELECT 1` in the health check. React escapes output; no `dangerouslySetInnerHTML`. | throughout |
 | Browser | Per-request nonce Content-Security-Policy (`script-src 'self' 'nonce-…' 'strict-dynamic'`, `connect-src 'self'`, `frame-ancestors 'none'`), HSTS, `nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store`, camera/microphone/geolocation disabled. | `src/proxy.ts`, `next.config.ts` |
@@ -28,8 +33,8 @@ Sanativa holds health records, so this page is written to be checked, not admire
 
 ## How it was tested
 
-- 91 unit tests, including permissions per role, lockout, callback URL, de-identification.
-- `scripts/smoke.mjs`: 37 checks against the running production build, signing in as each role and trying what it must not reach, including the rate limit with a header that used to bypass it.
+- 126 unit tests, including permissions per role, lockout, callback URL, de-identification, two-step codes (RFC 6238 vectors, reuse), sealed secrets, the audit chain (edit, removal, insertion), upload type detection, HL7 parsing and unit matching.
+- `scripts/smoke.mjs`: 58 checks against the running production build, signing in as each role and trying what it must not reach, including the rate limit with a header that used to bypass it.
 - By hand: a session dies immediately when the account's password is reset; a temporary-password holder gets 403 from the API and is redirected from every page.
 - An independent review (a second AI reviewer reading the code with no knowledge of the author's reasoning) reported 11 findings. What was done with each:
 
@@ -47,18 +52,41 @@ Sanativa holds health records, so this page is written to be checked, not admire
 | 10 | Administrators saw visit reasons and override text | Fixed: no schedule permission; audit detail carries no clinical text. |
 | 11 | "AI-drafted" mark came from the browser | Fixed: taken from the server's own AI log. |
 
+### Second review, version 1.1.0
+
+A second independent reviewer read only the 1.1.0 changes: no critical or high findings, 6 medium, 6 low.
+
+| # | Finding | Outcome |
+| --- | --- | --- |
+| 1 | The audit check still says "intact" if every fingerprint is removed, and cutting off the newest entries is not detected | **Partly open.** The check now reports when fingerprinting began and how many older entries are uncovered, so removal shows as a later start date or a larger count. Real proof needs the latest fingerprint kept outside the database; see "Known limits". |
+| 2 | Changing the key locks out everyone with two-step sign-in, including administrators | **Mitigated.** A command-line reset exists and the upgrade notes say to set `DATA_KEY` once. The key is not yet required at start-up, to keep existing installations starting. |
+| 3 | An outside result in a different unit was stored as if it were in ours | Fixed: refused with a message. Tested on the database and in unit tests. |
+| 4 | Outside results could match on record number and surname | Fixed: a valid date of birth is required. Tested. |
+| 5 | A partial outside message closed the order; no limit on message size | Fixed: closes only when complete; 100 results a message. Tested. |
+| 6 | Double hand-over and double result entry under simultaneous requests | Fixed: unique constraint and a row lock. Tested with simultaneous calls. |
+| 7 | Two-step set-up needed no password and left other sessions alive | Fixed and tested, also in the browser. **Open:** wrong passwords typed on the account page are not counted toward lockout. |
+| 8 | Unauthenticated posts to the sign-in page could carry a large body | Fixed: the page answers 405 to anything but a read. Verified with a request. |
+| 9 | A document without punctuation became one enormous passage | Fixed and tested. Each question still scores every passage in memory (limit 2,000). |
+| 10 | An administrator could add a document that steers answers | Fixed: only physicians manage the library; the model is told passage text is not instructions. A misleading document from a physician is still quoted faithfully. |
+| 11 | Laboratory and pharmacy queue views are audited once, not per patient | **Open**, the same as the other worklists; listed in the roadmap. |
+| 12 | Date limits were fixed when the server started | Fixed in all three places, including one from 1.0.0. |
+
 ## Known limits
 
 Read these before using real data.
 
 - **Administrator trust.** Whoever administers accounts can create a clinician account or reset one and use the one-time password to sign in as that person. The reset is in the audit log, the real owner is signed out and finds their password changed, but the software does not prevent it. Closing this needs password delivery to the owner (email/SMS) or a second approver. Until then: few administrators, and someone other than them reviews `user.password.reset` and `user.create` in the audit log.
-- **No two-factor sign-in.**
+- **Two-step sign-in is optional unless you turn enforcement on**, has no recovery codes, and is reset by an administrator. An administrator who resets both the password and two-step for an account can still sign in as that person; both actions are audited and the owner is signed out.
+- **Lost key or locked-out administrators.** `npx tsx --env-file=.env scripts/reset-two-factor.ts person@clinic.example` turns two-step off for one account from the server's command line. It needs database access and is written to the audit log.
+- **The encryption key matters.** Two-step secrets and audit fingerprints use a key derived from `DATA_KEY` (or `NEXTAUTH_SECRET` if unset). Losing or changing it makes stored two-step secrets unreadable (people set it up again) and makes the audit check report every earlier entry as altered. Set `DATA_KEY` once, back it up, keep it out of the database.
+- **Reference documents are trusted input.** Whoever may add documents (physicians only) controls what the library quotes. The quote check stops invented text, not a misleading document.
+- **Imaging drafts.** With an image model configured, pictures go to that model's endpoint. They are refused for a non-local endpoint unless `AI_ALLOW_PHI_TO_CLOUD` is set. Pictures can carry burned-in names; nothing removes them.
 - **Role-wide access.** Any clinician can open any patient's chart (it is audited and visible to the patient). There is no per-patient restriction.
 - **Lockout can be used to annoy.** Five wrong passwords lock a known email for 15 minutes.
 - **Rate limit is per server process** and trusts the address your reverse proxy appends. Run behind exactly one proxy you control, or adjust `src/proxy.ts`.
 - **Encryption at rest and backups** are a database and disk setting, not something this application does.
 - **TLS** must be provided by your reverse proxy. The app sends HSTS but does not terminate HTTPS.
-- **Audit log is in the same database** as the data. A database administrator can alter it. Ship it to append-only storage for stronger guarantees.
+- **Audit log is in the same database** as the data. The chain makes a silent edit by a database administrator detectable, but someone holding both database access and the server's key could rebuild it, and the newest entries can be cut off the end without a break in the chain. Ship it to append-only storage for stronger guarantees.
 - **The idle timer runs in the browser.** The server-side limit is the 8-hour absolute one.
 - **Inline styles are allowed by the CSP** (`style-src 'unsafe-inline'`) because the chart library needs them.
 - **The Docker image has not been run.**

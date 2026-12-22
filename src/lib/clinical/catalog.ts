@@ -42,6 +42,7 @@ export const LAB_TESTS: LabTest[] = [
   { name: "Total cholesterol", loinc: "2093-3", unit: "mg/dL", high: 199 },
   { name: "TSH", loinc: "3016-3", unit: "mIU/L", low: 0.4, high: 4.0 },
   { name: "ALT", loinc: "1742-6", unit: "U/L", low: 7, high: 56 },
+  { name: "AST", loinc: "1920-8", unit: "U/L", low: 8, high: 40 },
   { name: "INR", loinc: "6301-6", unit: "", low: 0.8, high: 1.2, criticalHigh: 5 },
   { name: "Urine ACR", loinc: "9318-7", unit: "mg/g", high: 29 },
 ];

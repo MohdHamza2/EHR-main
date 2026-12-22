@@ -1,3 +1,5 @@
+import { listStudies, MODALITIES, visionModel } from "@/server/imaging";
+import { ImagingReport } from "@/components/chart/ImagingReport";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { can, requireUser, type Actor } from "@/lib/auth/session";
@@ -19,7 +21,7 @@ import * as act from "@/app/actions";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
 
-const TABS = [["summary", "Summary"], ["vitals", "Vitals"], ["medications", "Medications"], ["results", "Results"], ["notes", "Notes"], ["record", "Record"]] as const;
+const TABS = [["summary", "Summary"], ["vitals", "Vitals"], ["medications", "Medications"], ["results", "Results"], ["imaging", "Imaging"], ["notes", "Notes"], ["record", "Record"]] as const;
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
 const phoneOf = (p: { telecoms: { system: string; value: string }[] }, system: string) => p.telecoms.find((t) => t.system === system)?.value;
 
@@ -64,7 +66,8 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
 
   const chart = await load(() => loadChart(actor, id));
   const d = derive(chart);
-  const current = TABS.some(([t]) => t === tab) ? tab : "summary";
+  const tabs = TABS.filter(([t]) => t !== "imaging" || can(actor, "imaging:read"));
+  const current = tabs.some(([t]) => t === tab) ? tab : "summary";
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
@@ -86,7 +89,7 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
       </header>
 
       <nav aria-label="Chart sections" className="no-print flex gap-1 overflow-x-auto border-b">
-        {TABS.map(([t, label]) => (
+        {tabs.map(([t, label]) => (
           <Link key={t} href={`/patients/${id}?tab=${t}`} aria-current={current === t ? "page" : undefined}
             className={cn("shrink-0 border-b-2 px-3 py-2 text-sm font-medium", current === t ? "border-primary text-primary" : "border-transparent text-foreground/70 hover:text-foreground")}>{label}</Link>
         ))}
@@ -96,6 +99,7 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
       {current === "vitals" && <VitalsTab chart={chart} actor={actor} />}
       {current === "medications" && <MedicationsTab chart={chart} actor={actor} />}
       {current === "results" && <ResultsTab chart={chart} actor={actor} />}
+      {current === "imaging" && <ImagingTab chart={chart} actor={actor} />}
       {current === "notes" && <NotesTab chart={chart} actor={actor} />}
       {current === "record" && <RecordTab chart={chart} actor={actor} />}
     </div>
@@ -112,13 +116,17 @@ function Summary({ chart, d, actor }: TabProps & { d: ReturnType<typeof derive> 
       <section className="panel space-y-3" aria-labelledby="scores">
         <h2 id="scores">Calculated from this chart</h2>
         {d.news2 ? (
-          <Callout tone={NEWS_TONE[d.news2.risk]} title={`NEWS2 ${d.news2.score} · ${d.news2.risk} risk`}>
+          <Callout tone={NEWS_TONE[d.news2.risk]} title={`NEWS2 ${d.news2.score} · ${d.news2.risk} risk${d.news2Before ? (d.news2.score > d.news2Before.score ? ` · rising, was ${d.news2Before.score}` : d.news2.score < d.news2Before.score ? ` · falling, was ${d.news2Before.score}` : " · unchanged") : ""}`}>
             <p>{d.news2.action}</p>
             <p className="mt-1 text-xs opacity-80">From vitals at {formatDateTime(d.vitalsAt)}{d.news2.missing.length ? `. Not recorded, so not scored: ${d.news2.missing.join(", ")}` : ""}. Royal College of Physicians, 2017.</p>
           </Callout>
         ) : <p className="hint">No vitals in the last 24 hours, so no early-warning score.</p>}
         {d.qsofa?.positive && <Callout tone="red" title={`qSOFA ${d.qsofa.score} of 3: consider sepsis`}>Sepsis-3 bedside criteria met. Assess for infection and organ dysfunction.</Callout>}
+        {d.kidneyTrend?.rapid && <Callout tone="amber" title={`Kidney function is falling fast: ${d.kidneyTrend.perYear} per year`}>A sustained fall of more than 5 mL/min/1.73 m² a year is rapid progression (KDIGO 2012). From {d.kidneyTrend.results} results over {d.kidneyTrend.days} days. Check for a reversible cause and consider referral.</Callout>}
         <dl className="grid grid-cols-2 gap-3 text-sm">
+          {d.kidneyTrend && !d.kidneyTrend.rapid && <div><dt className="hint">Kidney trend</dt><dd>{d.kidneyTrend.perYear > 0 ? "+" : ""}{d.kidneyTrend.perYear} per year <span className="hint">({d.kidneyTrend.results} results, {d.kidneyTrend.days} days)</span></dd></div>}
+          {d.kidneyFailure && <div><dt className="hint">Risk of kidney failure</dt><dd>{d.kidneyFailure.twoYear}% in 2 years · {d.kidneyFailure.fiveYear}% in 5 years <span className="hint">(KFRE, Tangri 2016, from eGFR and urine ACR of {formatDate(d.kidneyFailure.acrAt)}; a population estimate, not a certainty)</span></dd></div>}
+          {d.liver && <div><dt className="hint">Liver fibrosis index (FIB-4)</dt><dd>{d.liver.value} · {d.liver.band === "low" ? "advanced fibrosis unlikely" : d.liver.band === "high" ? "advanced fibrosis likely: assess further" : "indeterminate: consider a second test"} <span className="hint">(Sterling 2006, cut-offs 1.3 and 2.67{d.age >= 65 ? "; less specific over 65" : ""}, {formatDate(d.liver.at)})</span></dd></div>}
           <div><dt className="hint">Body mass index</dt><dd>{d.bmi ? <>{d.bmi.value} kg/m² · {d.bmi.category} <span className="hint">(Asia-Pacific cut-offs)</span></> : "Needs weight and height"}</dd></div>
           <div><dt className="hint">Kidney function (eGFR)</dt><dd>{d.egfr ? <>{d.egfr.value} · stage {ckdStage(d.egfr.value)} <span className="hint">({d.egfr.computed ? "CKD-EPI 2021 from creatinine" : "lab-reported"}, {formatDate(d.egfr.at)})</span></> : "No creatinine on file"}</dd></div>
         </dl>
@@ -262,7 +270,7 @@ function MedicationsTab({ chart, actor }: TabProps) {
                 <div>
                   <p className="font-medium">{m.medicationDisplay}</p>
                   <p>{m.dosageInstruction}{m.duration ? ` · ${m.duration}` : ""}</p>
-                  <p className="hint">Started {formatDate(m.authoredOn)}</p>
+                  <p className="hint">Started {formatDate(m.authoredOn)} · {m.dispenses[0] ? `handed over by the pharmacy ${formatDate(m.dispenses[0].dispensedAt)} (${m.dispenses[0].quantity})` : "not yet collected from the pharmacy"}</p>
                   {m.note && <p className="mt-1 text-xs text-amber-900">{m.note}</p>}
                 </div>
                 {prescriber && <ActionButton action={act.stopMedicationAction.bind(null, chart.id, m.id)} confirm={`Stop ${m.medicationDisplay}?`}>Stop</ActionButton>}
@@ -278,6 +286,42 @@ function MedicationsTab({ chart, actor }: TabProps) {
 function ResultsTab({ chart, actor }: TabProps) {
   return (
     <div className="space-y-4">
+      {(can(actor, "labs:order") || chart.labOrders.length > 0) && (
+        <section className="panel space-y-3" aria-labelledby="lab-orders">
+          <h2 id="lab-orders">Tests ordered</h2>
+          {chart.labOrders.length === 0 ? <Empty>None.</Empty> : (
+            <ul className="divide-y text-sm">
+              {chart.labOrders.map((o) => (
+                <li key={o.id} className="flex items-start justify-between gap-3 py-2">
+                  <div>
+                    <p className="font-medium">{o.tests.join(", ")}</p>
+                    <p className="hint">{o.orderedByName}, {formatDate(o.orderedAt)}{o.reason ? ` · ${o.reason}` : ""}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {o.priority === "URGENT" && <Pill tone="red">urgent</Pill>}
+                    <Pill tone={o.status === "RESULTED" ? "green" : o.status === "COLLECTED" ? "blue" : "slate"}>{o.status === "RESULTED" ? "results in" : o.status === "COLLECTED" ? "sample collected" : "awaiting sample"}</Pill>
+                    {can(actor, "labs:order") && o.status !== "RESULTED" && <ActionButton action={act.cancelLabOrderAction.bind(null, chart.id, o.id)} confirm="Cancel this order?">Cancel</ActionButton>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {can(actor, "labs:order") && (
+            <ActionForm action={act.orderLabsAction.bind(null, chart.id)} submit="Order tests">
+              <fieldset>
+                <legend className="label">Order tests</legend>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
+                  {LAB_TESTS.map((t) => <label key={t.name} className="flex items-center gap-2"><input type="checkbox" name="tests" value={t.name} /> {t.name}</label>)}
+                </div>
+              </fieldset>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div><label className="label" htmlFor="priority">Priority</label><select id="priority" name="priority" className="field" defaultValue="ROUTINE"><option value="ROUTINE">Routine</option><option value="URGENT">Urgent</option></select></div>
+                <div className="sm:col-span-2"><label className="label" htmlFor="reason">Reason <span className="hint">(optional)</span></label><input id="reason" name="reason" maxLength={300} className="field" /></div>
+              </div>
+            </ActionForm>
+          )}
+        </section>
+      )}
       {can(actor, "labs:write") && (
         <section className="panel" aria-labelledby="add-result">
           <h2 id="add-result" className="mb-3">Add a result</h2>
@@ -315,6 +359,64 @@ function ResultsTab({ chart, actor }: TabProps) {
           </table>
         )}
       </section>
+    </div>
+  );
+}
+
+async function ImagingTab({ chart, actor }: TabProps) {
+  const studies = await listStudies(actor, chart.id);
+  const model = visionModel();
+  const draftable = !!model && can(actor, "ai:use");
+  return (
+    <div className="space-y-4">
+      {studies.length === 0 && <div className="panel"><Empty>No imaging on file.</Empty></div>}
+      {studies.map((s) => (
+        <article key={s.id} className="panel space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2>{MODALITIES[s.modality as keyof typeof MODALITIES] ?? s.modality}: {s.bodyPart}</h2>
+              <p className="hint">{formatDate(s.performedAt)}{s.indication ? ` · ${s.indication}` : ""}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Pill tone={s.status === "REPORTED" ? "green" : "amber"}>{s.status === "REPORTED" ? "reported" : "awaiting report"}</Pill>
+              {s.status !== "REPORTED" && can(actor, "imaging:write") && <ActionButton action={act.removeImagingAction.bind(null, chart.id, s.id)} confirm="Remove this study and its pictures? Use this only when it was filed against the wrong patient.">Remove</ActionButton>}
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            {s.images.map((im, i) => (
+              <a key={im.id} href={`/api/imaging/${im.id}`} target="_blank" rel="noreferrer" className="block rounded border bg-black">
+                {/* eslint-disable-next-line @next/next/no-img-element -- patient images are served by an authorized, audited route, not the public image pipeline */}
+                <img src={`/api/imaging/${im.id}`} alt={`${MODALITIES[s.modality as keyof typeof MODALITIES] ?? s.modality} of ${s.bodyPart}, picture ${i + 1} of ${s.images.length}`} className="max-h-80 w-auto" />
+              </a>
+            ))}
+          </div>
+          <p className="hint">These are pictures, not diagnostic-quality originals. Report from the original study where one exists.</p>
+          {s.status === "REPORTED" ? (
+            <div className="space-y-2 text-sm">
+              <div><h3 className="label">Findings</h3><p className="whitespace-pre-line">{s.findings}</p></div>
+              <div><h3 className="label">Impression</h3><p className="whitespace-pre-line">{s.impression}</p></div>
+              <p className="hint">Reported and signed by {s.reportedByName}, {formatDateTime(s.reportedAt)}.{s.aiDrafted ? " An AI draft was generated for this study; the physician reviewed and signed the final text." : ""}</p>
+            </div>
+          ) : can(actor, "imaging:report") ? (
+            <ImagingReport save={act.saveImagingReportAction.bind(null, chart.id, s.id)} draft={draftable ? act.draftImagingAction.bind(null, s.id) : undefined} initial={{ findings: s.findings ?? "", impression: s.impression ?? "" }} assistant={BRAND.assistant} />
+          ) : <p className="hint">Waiting for a physician&apos;s report.</p>}
+        </article>
+      ))}
+      {can(actor, "imaging:report") && !model && <p className="hint">AI drafting is off: no image model is configured for this clinic.</p>}
+      {can(actor, "imaging:write") && (
+        <section className="panel" aria-labelledby="add-imaging">
+          <h2 id="add-imaging" className="mb-3">File a study</h2>
+          <ActionForm action={act.uploadImagingAction.bind(null, chart.id)} submit="File study">
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div><label className="label" htmlFor="modality">Type</label><select id="modality" name="modality" className="field" defaultValue="XR">{Object.entries(MODALITIES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+              <div><label className="label" htmlFor="bodyPart">Body part</label><input id="bodyPart" name="bodyPart" required minLength={2} maxLength={80} className="field" placeholder="Chest PA" /></div>
+              <div><label className="label" htmlFor="performedAt">Done on</label><input id="performedAt" name="performedAt" type="date" required defaultValue={isoDay(new Date())} max={isoDay(new Date())} className="field" /></div>
+              <div><label className="label" htmlFor="indication">Reason <span className="hint">(optional)</span></label><input id="indication" name="indication" maxLength={300} className="field" /></div>
+            </div>
+            <div><label className="label" htmlFor="images">Pictures</label><input id="images" name="images" type="file" accept="image/png,image/jpeg" multiple required className="field" aria-describedby="images-hint" /><p id="images-hint" className="hint mt-1">Up to 3 PNG or JPEG pictures, 5 MB each: an export from the viewer or a photograph of the film. Check the name on the film matches this patient.</p></div>
+          </ActionForm>
+        </section>
+      )}
     </div>
   );
 }

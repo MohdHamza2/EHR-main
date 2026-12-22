@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.1.0 (22 December 2026): clinical and AI expansion
+
+Branch `feat/clinical-ai-expansion`, on top of 1.0.0. Nothing from 1.0.0 was removed.
+
+### Added
+
+- **Two-step sign-in (TOTP, RFC 6238)** with any authenticator app. The secret is stored encrypted, a code cannot be reused, wrong codes count toward lockout, and an administrator can reset it. `REQUIRE_STAFF_2FA=true` makes it mandatory for staff.
+- **Tamper-evident audit log.** Every entry carries a keyed fingerprint chained to the previous entry; administrators can verify the whole chain from the audit tab.
+- **Reference library**: load the clinic's own documents, ask questions, get answers where every sentence quotes its passage. Keyword and meaning-based search combined. Ships with the 30 built-in drug-interaction rules as a first document.
+- **Trajectory and risk on the chart**: NEWS2 direction since the previous vitals, eGFR slope per year with the KDIGO rapid-progression flag, 4-variable Kidney Failure Risk Equation (2 and 5 years), FIB-4 liver fibrosis index. AST added to the test catalogue.
+- **Laboratory**: test orders from the chart, a bench queue, sample collection, result entry, and import of HL7 v2.5 result messages (ORU^R01) with two-identifier patient matching and duplicate refusal. New role: laboratory technician.
+- **Pharmacy**: a hand-over list with a repeat safety check at the counter and a recorded confirmation for serious alerts. New role: pharmacist.
+- **Imaging**: pictures of studies filed against a patient, an authorized and audited image route, physician reports that are final once signed, and an optional AI draft (off unless `AI_VISION_MODEL` is set).
+- `docs/BENCHMARK.md` (other record systems and open models) and `docs/STATUS.md` (what is done, tested and open).
+- Tests: 91 → 126 unit tests; access check 37 → 58 checks across eight roles; `scripts/eval-ai.ts library`.
+
+### Fixed after the security review of this version
+
+- **Dates were checked against the moment the server started.** After a day of uptime, a result, a study or a vaccination dated today was refused as "in the future", and a baby born after start-up could not be registered. The limit is now checked on every request. This also affected 1.0.0.
+- **An outside result in another unit was filed as if it were ours** (creatinine 88 µmol/L as 88 mg/dL), which would have driven kidney function, risk and dose alerts from a wrong number. Such results are now refused with a plain message; nothing is converted.
+- **An outside result could be matched on record number and surname** when the message had no date of birth. A valid date of birth is now required.
+- **A partial outside message closed the whole order.** The order now stays on the bench queue until every test is in. Messages are limited to 100 results.
+- **Two saves at once could file a test twice, and a double click could record two hand-overs.** The order is locked while saving; one hand-over per prescription is enforced by the database.
+- **Two-step set-up did not ask for the password**, so someone at an unattended screen could bind their own phone. It now does, and turning it on ends every session of the account.
+- The sign-in page refuses posts; a passage in the reference library can no longer be enormous; only physicians can change what the library quotes; the audit check reports when fingerprinting began; `scripts/reset-two-factor.ts` resets two-step from the command line when no administrator can sign in.
+
+### Changed
+
+- Results typed on the chart, entered at the bench and imported from HL7 share one code path, so flags and the review list behave the same.
+- Laboratory and pharmacy staff land on their own queue and have no "Today" page.
+- Server actions accept request bodies up to 16 MB so study pictures can be uploaded.
+
+### Upgrade notes
+
+- Run `npm run db:deploy` (four new migrations). Existing audit entries stay valid and are reported as "written before chaining".
+- New optional settings in `.env.example`: `DATA_KEY`, `REQUIRE_STAFF_2FA`, `AI_EMBED_MODEL`, `AI_VISION_MODEL`. If `DATA_KEY` is not set the key is derived from `NEXTAUTH_SECRET`; changing either afterwards invalidates stored two-step secrets and the audit chain check, so set `DATA_KEY` once and keep it.
+- `ollama pull nomic-embed-text` enables meaning-based search in the library; without it search uses keywords only.
+- `npm run db:seed` now creates eight demo accounts.
+
 ## 1.0.0 (22 December 2026): rebuilt as Sanativa Health
 
 The original project ("Metapharsic Life Sciences EHR") looked complete but almost nothing behind the screens was real. An audit found hard-coded patient lists, timers standing in for processing, no real AI calls, plaintext built-in accounts including an administrator, 17 API handlers with no permission check, and Next.js 14.0.0 with a known authentication-bypass vulnerability. The original is preserved at git tag `legacy-mock-ui`.

@@ -33,6 +33,15 @@ describe("role permissions", () => {
       expect(hasPermission(role, "meds:prescribe")).toBe(false);
     }
   });
+  it("keeps the laboratory and the pharmacy out of charts, schedules and each other's work", () => {
+    expect(ROLE_PERMISSIONS.LAB_TECH).toEqual(["labs:process", "knowledge:read"]);
+    expect(ROLE_PERMISSIONS.PHARMACIST).toEqual(["pharmacy:dispense", "knowledge:read"]);
+    for (const role of Object.keys(ROLE_PERMISSIONS) as (keyof typeof ROLE_PERMISSIONS)[]) {
+      expect(hasPermission(role, "labs:process")).toBe(role === "LAB_TECH");
+      expect(hasPermission(role, "pharmacy:dispense")).toBe(role === "PHARMACIST");
+      expect(hasPermission(role, "imaging:report")).toBe(role === "PHYSICIAN");
+    }
+  });
   it("lets only physicians prescribe, sign notes and acknowledge results", () => {
     for (const p of ["meds:prescribe", "notes:sign", "labs:acknowledge"] as const) {
       expect(hasPermission("PHYSICIAN", p)).toBe(true);

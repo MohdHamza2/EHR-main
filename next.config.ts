@@ -14,6 +14,8 @@ const config: NextConfig = {
   output: "standalone", // small Docker image
   poweredByHeader: false,
   images: { unoptimized: true }, // no remote images, and no image-optimizer attack surface
+  // Imaging uploads: up to 3 pictures of 5 MB each. Everything else stays far below this.
+  experimental: { serverActions: { bodySizeLimit: "16mb" }, proxyClientMaxBodySize: "16mb" },
   async headers() {
     return [{ source: "/((?!_next/static).*)", headers: securityHeaders }];
   },

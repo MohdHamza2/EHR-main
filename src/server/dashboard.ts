@@ -25,13 +25,24 @@ export async function deterioratingPatients(actor: Actor) {
   });
   const byPatient = new Map<string, typeof rows>();
   for (const r of rows) byPatient.set(r.patientId, [...(byPatient.get(r.patientId) ?? []), r]);
-  return [...byPatient.entries()]
+  const flagged = [...byPatient.entries()]
     .map(([patientId, obs]) => {
       const latest = toVitalSets(obs)[0];
       return { patientId, patient: obs[0].patient, at: latest.at, news2: news2(toScoreInput(latest)) };
     })
     .filter((p) => p.news2.risk === "medium" || p.news2.risk === "high" || p.news2.risk === "low-medium")
     .sort((a, b) => b.news2.score - a.news2.score);
+  if (flagged.length === 0) return [];
+  // Was the score lower before? Compared only with an earlier set today that measured the same things.
+  const earlier = await db.observation.findMany({
+    where: { ...vitals, patientId: { in: flagged.map((p) => p.patientId) }, effectiveDateTime: { gte: new Date(Date.now() - DAY) } },
+    select: { patientId: true, code: true, effectiveDateTime: true, valueQuantity: true, valueString: true },
+  });
+  return flagged.map((p) => {
+    const before = toVitalSets(earlier.filter((o) => o.patientId === p.patientId))[1];
+    const was = before && news2(toScoreInput(before));
+    return { ...p, was: was && was.missing.join() === p.news2.missing.join() ? was.score : undefined };
+  });
 }
 
 /** Counts for the home screen. Each number is only computed for people allowed to act on it. */

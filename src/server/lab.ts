@@ -1,0 +1,134 @@
+// Laboratory: clinicians order tests, the bench collects and enters results, and results from an
+// outside lab arrive as HL7 messages. The bench role sees who the sample belongs to and nothing else of the chart.
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, type Actor } from "@/lib/auth/session";
+import { AppError, notFound } from "@/lib/errors";
+import { findLabTest } from "@/lib/clinical/catalog";
+import { parseOru, sameUnit } from "@/lib/hl7";
+import { knownTest, labResultData } from "./clinical";
+
+const orderInput = z.object({
+  tests: z.array(z.string()).min(1, "Choose at least one test").max(15).transform((names, ctx) => {
+    const known = [...new Set(names.map((n) => findLabTest(n)?.name))];
+    if (known.includes(undefined)) ctx.addIssue({ code: "custom", message: "Choose tests from the list" });
+    return known as string[];
+  }),
+  priority: z.enum(["ROUTINE", "URGENT"]).default("ROUTINE"),
+  reason: z.string().trim().max(300).optional().transform((v) => v || undefined),
+});
+
+export async function orderLabs(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "labs:order");
+  const i = orderInput.parse(raw);
+  if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  const order = await db.labOrder.create({ data: { patientId, ...i, orderedById: actor.id, orderedByName: actor.name } });
+  await audit(actor, { type: "create", action: "lab.order", resourceType: "LabOrder", resourceId: order.id, patientId, detail: `${i.tests.length} test(s), ${i.priority.toLowerCase()}` });
+  return order;
+}
+
+export async function cancelLabOrder(actor: Actor, id: string) {
+  authorize(actor, "labs:order");
+  const { count } = await db.labOrder.updateMany({ where: { id, status: { in: ["ORDERED", "COLLECTED"] } }, data: { status: "CANCELLED" } });
+  if (!count) throw new AppError("This order is already resulted or cancelled.", 409);
+  const order = await db.labOrder.findUniqueOrThrow({ where: { id } });
+  await audit(actor, { type: "update", action: "lab.order.cancel", resourceType: "LabOrder", resourceId: id, patientId: order.patientId });
+}
+
+const benchPatient = { select: { firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true } } as const;
+
+/** Open orders for the bench, urgent first then oldest. */
+export async function labQueue(actor: Actor) {
+  authorize(actor, "labs:process");
+  await audit(actor, { type: "read", action: "lab.queue.view", resourceType: "LabOrder" });
+  const orders = await db.labOrder.findMany({ where: { status: { in: ["ORDERED", "COLLECTED"] }, patient: { deletedAt: null } }, orderBy: [{ priority: "desc" }, { orderedAt: "asc" }], take: 200, include: { patient: benchPatient } });
+  const done = await db.labResult.findMany({ where: { orderId: { in: orders.map((o) => o.id) } }, select: { orderId: true, testName: true } });
+  return orders.map((o) => ({ ...o, pending: o.tests.filter((t) => !done.some((d) => d.orderId === o.id && d.testName === t)) }));
+}
+
+export async function markCollected(actor: Actor, id: string) {
+  authorize(actor, "labs:process");
+  const { count } = await db.labOrder.updateMany({ where: { id, status: "ORDERED" }, data: { status: "COLLECTED", collectedAt: new Date(), collectedByName: actor.name } });
+  if (!count) throw new AppError("This sample is already collected, resulted or cancelled.", 409);
+  const order = await db.labOrder.findUniqueOrThrow({ where: { id } });
+  await audit(actor, { type: "update", action: "lab.order.collect", resourceType: "LabOrder", resourceId: id, patientId: order.patientId });
+}
+
+const number = z.preprocess((v) => (v === "" || v === undefined || v === null ? undefined : Number(v)), z.number().finite().optional());
+
+/** Enter values for some or all tests of an order. The order closes when every test has a result. */
+export async function enterResults(actor: Actor, id: string, raw: Record<string, unknown>) {
+  authorize(actor, "labs:process");
+  const r = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "LabOrder" WHERE id = ${id} FOR UPDATE`; // two people saving the same order take turns, so a test cannot be filed twice
+    const order = await tx.labOrder.findUnique({ where: { id } });
+    if (!order) throw notFound("Order not found.");
+    if (order.status === "RESULTED" || order.status === "CANCELLED") throw new AppError("This order is closed.", 409);
+    const already = (await tx.labResult.findMany({ where: { orderId: id }, select: { testName: true } })).map((x) => x.testName);
+    const entries = order.tests.filter((t) => !already.includes(t)).flatMap((t) => {
+      const value = number.parse(raw[`value:${t}`]);
+      return value === undefined ? [] : [{ testName: t, value }];
+    });
+    if (entries.length === 0) throw new AppError("Enter at least one value.", 400);
+    const collectedAt = order.collectedAt ?? new Date();
+    const closes = already.length + entries.length === order.tests.length;
+    const saved = await Promise.all(entries.map((e) => tx.labResult.create({ data: labResultData(order.patientId, actor.id, { ...e, collectedAt, orderId: id }) })));
+    await tx.labOrder.update({ where: { id }, data: { collectedAt, collectedByName: order.collectedByName ?? actor.name, ...(closes ? { status: "RESULTED", resultedAt: new Date() } : { status: "COLLECTED" }) } });
+    return { patientId: order.patientId, saved: saved.length, abnormal: saved.filter((x) => x.isAbnormal).length, critical: saved.filter((x) => x.isCritical).length, closed: closes };
+  });
+  await audit(actor, { type: "create", action: "lab.order.result", resourceType: "LabOrder", resourceId: id, patientId: r.patientId, detail: `${r.saved} result(s), ${r.abnormal} abnormal, ${r.critical} critical` });
+  return { saved: r.saved, abnormal: r.abnormal, critical: r.critical, closed: r.closed };
+}
+
+/**
+ * Import one HL7 v2 result message (ORU^R01) from an outside laboratory or analyser.
+ * The patient must match on record number AND date of birth: two identifiers, so a mistyped number cannot file
+ * results in the wrong chart. A message without a valid date of birth is refused.
+ * A catalogue test reported in another unit is refused, never converted: creatinine in µmol/L read as mg/dL would
+ * drive kidney function and drug-dose alerts from a wrong number.
+ */
+export async function importHl7(actor: Actor, raw: unknown) {
+  authorize(actor, "labs:process");
+  const { message } = z.object({ message: z.string().min(20, "Paste the whole message").max(200_000) }).parse(raw);
+  let m;
+  try {
+    m = parseOru(message);
+  } catch (e) {
+    throw new AppError((e as Error).message, 400);
+  }
+  if (!m.controlId) throw new AppError("The message has no control number (MSH-10), so a repeat could not be recognised. Not imported.", 400);
+  if (await db.labResult.count({ where: { sourceMessageId: m.controlId, performingLab: m.facility || null } })) throw new AppError(`Message ${m.controlId} was already imported. Nothing was added.`, 409);
+  if (m.observations.length === 0) throw new AppError(`The message has no numeric results to import. ${m.skipped.join("; ")}`.trim(), 400);
+  if (!m.patient.dateOfBirth) throw new AppError("The message has no valid date of birth (PID-7), so the patient cannot be confirmed by two identifiers. Nothing was imported.", 400);
+  const patient = await db.patient.findFirst({ where: { mrn: m.patient.mrn, deletedAt: null }, select: { id: true, dateOfBirth: true } });
+  if (!patient || m.patient.dateOfBirth !== patient.dateOfBirth.toISOString().slice(0, 10)) {
+    await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", outcome: "failure", detail: `message ${m.controlId.slice(0, 40)}: patient not matched` });
+    throw new AppError("No patient matches both the record number and the date of birth in this message. Nothing was imported; check the identifiers with the laboratory.", 400);
+  }
+  const skipped = [...m.skipped];
+  const usable = m.observations.filter((o) => {
+    const known = knownTest(o.name, o.system === "LN" ? o.code : undefined);
+    if (!known || sameUnit(o.unit, known.unit)) return true;
+    skipped.push(`${o.name}: reported in "${o.unit || "no unit"}", this record uses ${known.unit}; convert it and enter it by hand`);
+    return false;
+  });
+  if (usable.length === 0) throw new AppError(`Nothing could be imported. ${skipped.join("; ")}`, 400);
+  const order = m.placerOrder ? await db.labOrder.findFirst({ where: { id: m.placerOrder, patientId: patient.id, status: { in: ["ORDERED", "COLLECTED"] } } }) : null;
+  const now = new Date();
+  let open = false;
+  const rows = await db.$transaction(async (tx) => {
+    const saved = await Promise.all(usable.map((o) => tx.labResult.create({
+      data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: order?.id, performingLab: m.facility || undefined, sourceMessageId: m.controlId }),
+    })));
+    if (order) {
+      // The order closes only when every test it asked for has a result; a partial message leaves the rest on the bench queue.
+      const have = new Set((await tx.labResult.findMany({ where: { orderId: order.id }, select: { testName: true } })).map((x) => x.testName));
+      open = !order.tests.every((t) => have.has(t));
+      await tx.labOrder.update({ where: { id: order.id }, data: { collectedAt: order.collectedAt ?? saved[0].collectedAt, ...(open ? { status: "COLLECTED" } : { status: "RESULTED", resultedAt: now }) } });
+    }
+    return saved;
+  });
+  await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, detail: `message ${m.controlId.slice(0, 40)}: ${rows.length} imported, ${skipped.length} skipped, ${rows.filter((r) => r.isCritical).length} critical` });
+  return { imported: rows.length, abnormal: rows.filter((r) => r.isAbnormal).length, critical: rows.filter((r) => r.isCritical).length, skipped, linkedToOrder: !!order, orderStillOpen: open };
+}

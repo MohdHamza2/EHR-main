@@ -11,15 +11,18 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const actor = await requireUser();
   if (actor.role === "PATIENT") redirect("/portal");
   const [me, counts] = await Promise.all([db.user.findUnique({ where: { id: actor.id }, select: { mustChangePassword: true } }), workCounts(actor)]);
-  if (me?.mustChangePassword) redirect("/account");
+  if (me?.mustChangePassword || actor.mustEnrolTwoFactor) redirect("/account");
 
   const items = [
-    { href: "/", label: "Today" },
+    !can(actor, "labs:process") && !can(actor, "pharmacy:dispense") && { href: "/", label: "Today" }, // the bench and the counter open on their own queue
     can(actor, "patients:read") && { href: "/patients", label: "Patients" },
     can(actor, "schedule:read") && { href: "/schedule", label: "Schedule", count: counts.requests },
     can(actor, "messages:staff") && { href: "/inbox", label: "Inbox", count: counts.openThreads, urgent: !!counts.urgentThreads },
     can(actor, "clinical:read") && { href: "/results", label: "Results to review", count: counts.unackResults, urgent: true },
     can(actor, "clinical:read") && { href: "/diagnosis", label: "Diagnosis aid" },
+    can(actor, "labs:process") && { href: "/lab", label: "Laboratory" },
+    can(actor, "pharmacy:dispense") && { href: "/pharmacy", label: "Pharmacy" },
+    can(actor, "knowledge:read") && { href: "/knowledge", label: "Reference library" },
     can(actor, "users:manage") && { href: "/admin", label: "Administration" },
   ].filter(Boolean) as NavItem[];
 
@@ -33,7 +36,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <p className="font-medium">{actor.name}</p>
           <p className="hint">{ROLE_LABEL[actor.role]}</p>
           <div className="mt-2 flex gap-4">
-            <Link href="/account" className="font-medium text-primary underline-offset-4 hover:underline">Password</Link>
+            <Link href="/account" className="font-medium text-primary underline-offset-4 hover:underline">Account</Link>
             <SignOutButton />
           </div>
         </div>

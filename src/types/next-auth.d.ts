@@ -1,6 +1,6 @@
 import type { UserRole } from "./index";
 
-type Identity = { id: string; role: UserRole; patientId?: string | null; practitionerId?: string | null; mustChangePassword?: boolean };
+type Identity = { id: string; role: UserRole; patientId?: string | null; practitionerId?: string | null; mustChangePassword?: boolean; mustEnrolTwoFactor?: boolean };
 
 declare module "next-auth" {
   interface Session {

@@ -127,3 +127,54 @@ describe("gaps found by the evaluation and the security review", () => {
     expect(isLocalUrl("http://[2001:db8::1]:11434/v1")).toBe(false);
   });
 });
+
+import { bm25, chunkText, cosine, rank } from "./retrieval";
+
+describe("library search", () => {
+  it("splits a document into passages that keep their heading", () => {
+    const doc = "# Hypertension\n\nTreat when the reading stays above 140/90.\n\nAnticoagulation\n\nWarfarin needs INR checks.\n\nAvoid NSAIDs with warfarin.";
+    expect(chunkText(doc)).toEqual([
+      { heading: "Hypertension", text: "Treat when the reading stays above 140/90." },
+      { heading: "Anticoagulation", text: "Warfarin needs INR checks.\n\nAvoid NSAIDs with warfarin." },
+    ]);
+  });
+  it("breaks a long paragraph at sentence ends and loses no words", () => {
+    const sentence = "The patient should be reviewed again in two weeks. ";
+    const parts = chunkText(sentence.repeat(60), 50);
+    expect(parts.length).toBeGreaterThan(5);
+    expect(parts.every((p) => p.text.split(/\s+/).length <= 50)).toBe(true);
+    expect(parts.map((p) => p.text).join(" ").split(/\s+/).length).toBe(sentence.trim().split(/\s+/).length * 60);
+  });
+  it("scores by keywords: a rare word counts for more, no shared word scores zero", () => {
+    const docs = ["warfarin and ibuprofen raise the risk of bleeding", "metformin is the first medicine for diabetes", "ibuprofen is a medicine for pain and a medicine for fever"];
+    const s = bm25("warfarin medicine", docs);
+    expect(s[0]).toBeGreaterThan(s[1]);
+    expect(bm25("asthma inhaler", docs)).toEqual([0, 0, 0]);
+  });
+  it("measures similarity of meaning", () => {
+    expect(cosine([1, 0], [1, 0])).toBeCloseTo(1);
+    expect(cosine([1, 0], [0, 1])).toBe(0);
+    expect(cosine([1, 0], [1, 0, 0])).toBe(0); // vectors from different models are never compared
+  });
+  it("returns nothing when no passage shares a word and there are no embeddings", () => {
+    expect(rank("asthma inhaler", [{ text: "warfarin and bleeding" }], null)).toEqual([]);
+  });
+  it("combines keywords and meaning, so a passage found by either is returned", () => {
+    const passages = [{ text: "blood thinner and painkiller together cause bleeding", embedding: [1, 0] }, { text: "warfarin dose", embedding: [0, 1] }, { text: "unrelated", embedding: [-1, 0] }];
+    expect(rank("warfarin ibuprofen", passages, [0.9, 0.1])).toEqual([1, 0]); // 1: keyword hit and some similarity; 0: meaning only
+    expect(rank("warfarin ibuprofen", passages, null)).toEqual([1]);
+  });
+});
+
+describe("oversized text", () => {
+  it("cuts a paragraph with no sentence ends, and a single endless word, into bounded passages", () => {
+    const noStops = Array.from({ length: 1000 }, (_, i) => `word${i}`).join(" ");
+    const endless = "x".repeat(50_000);
+    for (const text of [noStops, endless]) {
+      const parts = chunkText(text, 160);
+      expect(parts.length).toBeGreaterThan(1);
+      expect(Math.max(...parts.map((p) => p.text.length))).toBeLessThanOrEqual(160 * 61);
+    }
+    expect(chunkText(noStops, 160).map((p) => p.text).join(" ")).toBe(noStops); // nothing is lost
+  });
+});

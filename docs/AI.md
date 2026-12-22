@@ -16,8 +16,10 @@
 | Result explanation (patient) | one result, its range, the patient's language | no number outside the result and range | fixed wording is shown instead |
 | Message triage | patient message | may only raise the priority the rules gave | rules' answer stands |
 | Reply draft (staff) | conversation + chart facts | numbers not in the source are listed to the sender | staff write it themselves |
+| Reference library answer | the question and the six best-matching passages from the clinic's own documents | the model must first list which passages are relevant; each sentence must cite one of those and quote it; the quote and its numbers must be found in that passage | sentence is removed; if none survive, the screen says the library has no answer and shows the passages |
+| Imaging report draft | the pictures, body part, reason for the study | the physician reads the pictures: the draft only pre-fills an editable form, every number in it is listed for checking, and the model's own doubts are shown. Nothing is saved until the physician signs | the physician writes the report unaided |
 
-One function, `run()` in `src/lib/ai/tasks.ts`, carries all five. It decides whether identifiers must be masked, applies the check, records an `AiInteraction` row (task, model, local or not, masked or not, sizes, time, how many statements failed the check; **never the text**), and returns "no answer" if the model is unavailable.
+One function, `run()` in `src/lib/ai/tasks.ts`, carries all seven. It decides whether identifiers must be masked, applies the check, records an `AiInteraction` row (task, model, local or not, masked or not, sizes, time, how many statements failed the check; **never the text**), and returns "no answer" if the model is unavailable.
 
 ## What the check can and cannot do
 
@@ -41,6 +43,27 @@ It catches **inventions**: a finding, medicine or number that is not in the conv
 
 **Read these honestly.** The set is 22 messages and 4 short fictional visits written by the developer. The first run scored worse: rules alone caught 7 of 10 emergencies (a Telugu message, an overdose phrased without the word "overdose", and "an elephant sitting on his chest" were missed) and the scribe captured 10 of 18 facts. The rules and the prompt were then improved **using those same cases**, so the table shows that the known gaps are closed, not how the system performs on new messages. It is a regression check to run whenever the model or a prompt changes. It is not clinical validation, and it says nothing about long, noisy, mixed-language real conversations.
 
+### Reference library
+
+`npx tsx --env-file=.env scripts/eval-ai.ts library`, `qwen3:8b` with `nomic-embed-text`, 22 Dec 2026, on the 30 built-in drug-interaction passages:
+
+| Measure | Result |
+| --- | --- |
+| Right passage among the six retrieved | 8 of 8 |
+| Answered and cited the right passage | 8 of 8 |
+| No answer given when the library has none | 4 of 4 |
+| Sentences removed by the quote check | 0 |
+| Sentences that cited a neighbouring rule instead of the right one | 1 of 10 |
+| Time per question | about 1.3 seconds |
+
+**Read these honestly.** Twelve questions written by the developer against one small document. The one wrong citation was a real quote from a real rule about a related drug pair, so the quote check passed it: the check proves the words are in the source, not that the source answers the question. That is why the passage title is printed beside every quote. The first version did much worse (2 of 23 sentences cited a different rule) until the model was made to name the relevant passages first; that fix was developed on these same questions.
+
+Search combines keyword ranking (BM25) with meaning (embeddings) by reciprocal rank fusion. Without an embedding model it falls back to keywords alone and says so on screen.
+
+### Imaging draft
+
+Not measured. The path was run once end to end on this machine with `gemma3:27b` (64 seconds) on a synthetic picture of a grey disc filed as a chest X-ray; the model returned no findings and said the picture was not a diagnostic image. That shows the plumbing and one sensible refusal. It says nothing about accuracy on real radiographs, and published work on general vision models reports frequent invented and missed findings. Treat any draft as a typing aid.
+
 ## Choosing a model
 
 Anything that speaks the OpenAI chat API works. Set `AI_BASE_URL` and `AI_MODEL` in `.env`, run the evaluation, compare.
@@ -51,6 +74,15 @@ Anything that speaks the OpenAI chat API works. Set `AI_BASE_URL` and `AI_MODEL`
 | `gemma3` family on Ollama | free | Google's open model; larger sizes are stronger if the hardware allows. |
 | **MedGemma** (Google, medical) | free | Trained on medical text, so likely better at clinical language. You must accept Google's Health AI Developer Foundations terms yourself before downloading; nobody can accept them for you. Then `ollama pull` the MedGemma build you choose, set `AI_MODEL` to it, and run the evaluation. Not tested here. |
 | A hosted free tier (for example Groq, OpenRouter, Google AI Studio) | free within limits | Faster on weak hardware, but data leaves your network. Sanativa then masks names, dates of birth, phone numbers, emails, addresses and ID numbers before sending and restores them after. Free tiers change and often allow the provider to use your data; read their terms. Set `AI_ALLOW_PHI_TO_CLOUD=true` only if the provider has signed a data-processing agreement with you. |
+
+Two further settings:
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `AI_EMBED_MODEL` | `nomic-embed-text` | Used for meaning-based search in the reference library. English-centred; `bge-m3` is the multilingual choice if documents are in Hindi or other languages. |
+| `AI_VISION_MODEL` | empty (imaging drafts off) | Any image-capable model on the same endpoint. Pictures are never sent to a non-local endpoint unless `AI_ALLOW_PHI_TO_CLOUD` is set. Medical image models such as MedGemma carry their own terms that the clinic must accept itself; research-only models (MAIRA-2, LLaVA-Med, CheXagent) must not be used for care. |
+
+The wider comparison of open text, vision, speech and embedding models, with licences and hardware needs, is in [BENCHMARK.md](BENCHMARK.md).
 
 "Local" means the endpoint is this machine, a private network address, or a bare host name such as `ollama` (`isLocalUrl()` in `src/lib/ai/gateway.ts`).
 

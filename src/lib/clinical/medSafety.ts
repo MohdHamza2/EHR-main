@@ -137,7 +137,7 @@ interface PairRule {
   basis: string;
 }
 
-const PAIRS: PairRule[] = [
+export const PAIRS: PairRule[] = [
   { a: "@nitrate", b: "@pde5", severity: "contraindicated", title: "Nitrate with PDE5 inhibitor", detail: "Can cause profound, life-threatening hypotension. Do not co-prescribe.", basis: "FDA labels: sildenafil, tadalafil (contraindication)" },
   { a: "@ssri", b: "@maoi", severity: "contraindicated", title: "Serotonergic antidepressant with MAO inhibitor", detail: "Risk of serotonin syndrome. Allow a 14-day washout (5 weeks after fluoxetine).", basis: "FDA labels: SSRIs/SNRIs (contraindication)" },
   { a: "methotrexate", b: "trimethoprim", severity: "contraindicated", title: "Methotrexate with trimethoprim", detail: "Additive antifolate effect: severe bone-marrow suppression and deaths reported.", basis: "BNF; FDA label: methotrexate" },

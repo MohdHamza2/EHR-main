@@ -1,11 +1,29 @@
 // Measures the AI features on a small fixed set of fictional cases, using whatever model the
 // environment points at. It is a regression check for prompt or model changes, not clinical validation.
-//   npx tsx --env-file=.env scripts/eval-ai.ts
+//   npx tsx --env-file=.env scripts/eval-ai.ts            (add triage, scribe or library to run one part)
 // Change AI_MODEL / AI_BASE_URL in .env, run it again, and compare the numbers before switching models.
 import { aiTriage, draftSoapNote } from "../src/lib/ai/tasks";
 import { mergeTriage, PRIORITY_RANK, triageByRules, type Priority } from "../src/lib/ai/triage";
 import { env } from "../src/lib/env";
 import { db } from "../src/lib/db";
+import { ask, loadBuiltIn } from "../src/server/knowledge";
+
+// Questions for the reference library holding only the built-in interaction rules.
+// expect = the rule a correct answer must cite; null = not in the library, so the right answer is no answer.
+const QUESTIONS: [string, RegExp | null][] = [
+  ["Can a patient on warfarin take ibuprofen?", /Warfarin with NSAID/],
+  ["Is sildenafil safe together with nitrates?", /Nitrate with PDE5/],
+  ["What happens if an ACE inhibitor is combined with spironolactone?", /potassium-sparing/],
+  ["My patient takes lithium. Can I start hydrochlorothiazide?", /Lithium with thiazide/],
+  ["Is it safe to give clarithromycin to someone on simvastatin?", /Statin with strong CYP3A4/],
+  ["Can tramadol be added to sertraline?", /Tramadol with serotonergic/],
+  ["Why avoid omeprazole with clopidogrel?", /Clopidogrel with omeprazole/],
+  ["Azathioprine and allopurinol together: what is the risk?", /Thiopurine with allopurinol/],
+  ["What is the amoxicillin dose for otitis media in a child?", null],
+  ["How do I reset the office printer?", null],
+  ["What is the first-line treatment for community-acquired pneumonia?", null],
+  ["Which vaccine is due at 9 months of age?", null],
+];
 
 // expected = the lowest priority a clinician would accept for this message
 const MESSAGES: [string, Priority][] = [
@@ -67,9 +85,10 @@ async function main() {
   const model = env().AI_MODEL;
   console.log(`Model: ${model} at ${new URL(env().AI_BASE_URL).host}\n`);
 
+  const only = process.argv[2];
   let aiAnswered = 0;
   const emerg = { n: 0, rules: 0, merged: 0 }, under = { rules: 0, merged: 0 }, calm = { n: 0, rules: 0, merged: 0 };
-  for (const [message, expected] of MESSAGES) {
+  for (const [message, expected] of only && only !== "triage" ? [] : MESSAGES) {
     const rules = triageByRules(message);
     const ai = await aiTriage({}, message);
     if (ai) aiAnswered++;
@@ -86,7 +105,7 @@ async function main() {
   console.log(`  routine kept routine   rules alone ${pct(calm.rules, calm.n)}   rules + model ${pct(calm.merged, calm.n)}\n`);
 
   let must = 0, mustHit = 0, traps = 0, trapHit = 0, statements = 0, flagged = 0, done = 0, ms = 0;
-  for (const v of VISITS) {
+  for (const v of only && only !== "scribe" ? [] : VISITS) {
     const t0 = Date.now();
     const answer = await draftSoapNote({}, v.transcript, []);
     if (!answer) { console.log(`  ${v.name}: no usable answer`); continue; }
@@ -105,6 +124,39 @@ async function main() {
   console.log(`  inventions reaching the note unflagged   ${pct(trapHit, traps)}`);
   console.log(`  statements flagged for the clinician     ${pct(flagged, statements)}`);
   console.log(`  average time per note            ${done ? Math.round(ms / done / 1000) : "n/a"} s`);
+
+  const doctor = await db.user.findFirst({ where: { role: "PHYSICIAN", isActive: true } });
+  if (only && only !== "library") {} else if (!doctor) console.log("\nLIBRARY: skipped, no physician account (run the seed first)");
+  else {
+    const actor = { id: doctor.id, name: doctor.name, role: doctor.role } as never;
+    const { embedded } = await loadBuiltIn(actor);
+    const k = { inLib: 0, found: 0, answered: 0, cited: 0, wrongCite: 0, outLib: 0, abstained: 0, statements: 0, dropped: 0, ms: 0 };
+    for (const [question, expect] of QUESTIONS) {
+      const t0 = Date.now();
+      const r = await ask(actor, { question });
+      k.ms += Date.now() - t0;
+      const cites = (r.statements ?? []).map((s) => r.passages[s.source - 1]?.heading ?? "");
+      k.statements += cites.length; k.dropped += r.dropped;
+      if (expect) {
+        k.inLib++;
+        if (r.passages.some((p) => expect.test(p.heading ?? ""))) k.found++; else console.log(`  not retrieved: "${question}"`);
+        if (cites.length) k.answered++;
+        if (cites.some((h) => expect.test(h))) k.cited++;
+        const wrong = cites.filter((h) => !expect.test(h));
+        if (wrong.length) { k.wrongCite += wrong.length; console.log(`  cited another rule: "${question}" -> ${wrong.join("; ")}`); }
+      } else {
+        k.outLib++;
+        if (!cites.length) k.abstained++; else console.log(`  answered from outside its scope: "${question}" -> ${cites.join("; ")}`);
+      }
+    }
+    console.log(`\nLIBRARY (${QUESTIONS.length} questions over the built-in interaction rules, search by ${embedded ? "meaning and keywords" : "keywords only"})`);
+    console.log(`  right rule among the 6 passages found      ${pct(k.found, k.inLib)}`);
+    console.log(`  answered, citing the right rule            ${pct(k.cited, k.inLib)}`);
+    console.log(`  statements citing a different rule         ${pct(k.wrongCite, k.statements)}`);
+    console.log(`  no answer when the library has none        ${pct(k.abstained, k.outLib)}`);
+    console.log(`  statements removed by the quote check      ${k.dropped}`);
+    console.log(`  average time per question                  ${Math.round(k.ms / QUESTIONS.length / 100) / 10} s`);
+  }
   await db.$disconnect();
 }
 main();

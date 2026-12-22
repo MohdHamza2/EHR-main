@@ -134,3 +134,45 @@ export function bmi(weightKg: number, heightCm: number, asian = false) {
 
 /** Mean arterial pressure (mmHg). */
 export const meanArterialPressure = (sbp: number, dbp: number) => Math.round((sbp + 2 * dbp) / 3);
+
+// ─── Prediction and trends ────────────────────────────────────────────────────
+
+/**
+ * Kidney Failure Risk Equation, 4 variables: chance (%) of needing dialysis or a transplant within 2 and 5 years.
+ * Tangri et al., JAMA 2011; baseline recalibrated for populations outside North America in Tangri et al., JAMA 2016.
+ * For adults with eGFR below 60. ACR in mg/g.
+ */
+export function kfre(age: number, sex: Sex, egfr: number, acrMgG: number): { twoYear: number; fiveYear: number } {
+  if (!(age >= 18) || !(egfr > 0 && egfr < 60) || !(acrMgG > 0)) throw new RangeError("KFRE applies to adults with eGFR below 60 and a measured ACR");
+  const x = -0.2201 * (age / 10 - 7.036) + 0.2467 * ((sex === "male" ? 1 : 0) - 0.5642) - 0.5567 * (egfr / 5 - 7.222) + 0.451 * (Math.log(acrMgG) - 5.137);
+  const risk = (baselineSurvival: number) => Math.round((1 - baselineSurvival ** Math.exp(x)) * 1000) / 10;
+  return { twoYear: risk(0.9832), fiveYear: risk(0.9365) };
+}
+
+/**
+ * Yearly change in eGFR, by least squares over all results. KDIGO 2012 CKD guideline: a sustained fall of
+ * more than 5 mL/min/1.73 m² per year is rapid progression. Returns null with fewer than 3 results or less
+ * than 90 days between first and last (our minimum for calling a fall "sustained").
+ */
+export function egfrTrend(points: { at: Date; value: number }[]): { perYear: number; rapid: boolean; results: number; days: number } | null {
+  if (points.length < 3) return null;
+  const t = points.map((p) => p.at.getTime() / 86_400_000);
+  const days = Math.max(...t) - Math.min(...t);
+  if (days < 90) return null;
+  const mt = t.reduce((a, b) => a + b, 0) / t.length;
+  const mv = points.reduce((a, p) => a + p.value, 0) / points.length;
+  const slope = t.reduce((a, ti, i) => a + (ti - mt) * (points[i].value - mv), 0) / t.reduce((a, ti) => a + (ti - mt) ** 2, 0);
+  const perYear = Math.round(slope * 365.25 * 10) / 10;
+  return { perYear, rapid: perYear < -5, results: points.length, days: Math.round(days) };
+}
+
+/**
+ * FIB-4 index for advanced liver fibrosis: age × AST / (platelets × √ALT). Sterling et al., Hepatology 2006.
+ * Cut-offs 1.3 and 2.67 as used for fatty liver disease (AASLD practice guidance, 2023). Not validated under 35 years;
+ * above 65 a result over 1.3 is less specific. Platelets in 10^9/L, enzymes in U/L.
+ */
+export function fib4(age: number, astUL: number, altUL: number, plateletsE9L: number): { value: number; band: "low" | "indeterminate" | "high" } {
+  if (!(age >= 35) || !(astUL > 0) || !(altUL > 0) || !(plateletsE9L > 0)) throw new RangeError("FIB-4 needs age 35 or over and positive AST, ALT and platelets");
+  const value = Math.round(((age * astUL) / (plateletsE9L * Math.sqrt(altUL))) * 100) / 100;
+  return { value, band: value < 1.3 ? "low" : value > 2.67 ? "high" : "indeterminate" };
+}

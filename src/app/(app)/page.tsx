@@ -16,6 +16,8 @@ const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in the
 export default async function TodayPage() {
   const actor = await requireUser();
   if (!can(actor, "schedule:read") && can(actor, "users:manage")) redirect("/admin"); // administrators have no clinical worklist
+  if (can(actor, "labs:process")) redirect("/lab"); // the bench and the counter work from their own queues
+  if (can(actor, "pharmacy:dispense")) redirect("/pharmacy");
   const clinical = can(actor, "clinical:read");
   const [appointments, sick, results, threads] = await Promise.all([
     can(actor, "schedule:read") ? listAppointments(actor, today()) : [],
@@ -45,7 +47,7 @@ export default async function TodayPage() {
                     <div>
                       <Link href={`/patients/${p.patientId}`} className="font-medium text-primary hover:underline">{p.patient.firstName} {p.patient.lastName}</Link>
                       <p className="text-sm">{p.news2.action}</p>
-                      <p className="hint">Recorded {formatTime(p.at)}{p.news2.missing.length ? ` · not recorded: ${p.news2.missing.length} of 7 values` : ""}</p>
+                      <p className="hint">Recorded {formatTime(p.at)}{p.was !== undefined && p.was !== p.news2.score ? ` · ${p.news2.score > p.was ? "rising" : "falling"}, was ${p.was}` : ""}{p.news2.missing.length ? ` · not recorded: ${p.news2.missing.length} of 7 values` : ""}</p>
                     </div>
                     <Pill tone={NEWS_TONE[p.news2.risk]}>NEWS2 {p.news2.score} · {p.news2.risk} risk</Pill>
                   </li>

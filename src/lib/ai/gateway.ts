@@ -5,7 +5,8 @@ import { env } from "@/lib/env";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
-  content: string;
+  /** Text, or text with pictures (data URLs) for an image-capable model. */
+  content: string | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[];
 }
 
 export interface AiResult {
@@ -28,8 +29,9 @@ export function isLocalUrl(url: string): boolean {
 
 export const aiIsLocal = () => isLocalUrl(env().AI_BASE_URL);
 
-export async function chat(messages: ChatMessage[], opts: { json?: boolean; maxTokens?: number } = {}): Promise<AiResult> {
-  const { AI_BASE_URL, AI_MODEL, AI_API_KEY, AI_TIMEOUT_MS } = env();
+export async function chat(messages: ChatMessage[], opts: { json?: boolean; maxTokens?: number; model?: string } = {}): Promise<AiResult> {
+  const { AI_BASE_URL, AI_API_KEY, AI_TIMEOUT_MS } = env();
+  const AI_MODEL = opts.model || env().AI_MODEL;
   const started = Date.now();
   let res: Response;
   try {
@@ -54,6 +56,30 @@ export async function chat(messages: ChatMessage[], opts: { json?: boolean; maxT
   const text = (body.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
   if (!text) throw new AiUnavailable("AI endpoint returned an empty answer");
   return { text, model: AI_MODEL, latencyMs: Date.now() - started };
+}
+
+/**
+ * Embeddings for library search. Returns null when there is no embedding model, or when the endpoint is not
+ * local and sending text to it has not been allowed: callers then fall back to keyword search.
+ */
+export async function embed(texts: string[], kind: "document" | "query"): Promise<number[][] | null> {
+  const { AI_BASE_URL, AI_EMBED_MODEL, AI_API_KEY, AI_TIMEOUT_MS, AI_ALLOW_PHI_TO_CLOUD } = env();
+  if (!AI_EMBED_MODEL || texts.length === 0 || (!isLocalUrl(AI_BASE_URL) && !AI_ALLOW_PHI_TO_CLOUD)) return null;
+  // nomic models are trained with a task prefix; others take the text as it is
+  const prefix = AI_EMBED_MODEL.includes("nomic") ? (kind === "query" ? "search_query: " : "search_document: ") : "";
+  try {
+    const res = await fetch(`${AI_BASE_URL.replace(/\/$/, "")}/embeddings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(AI_API_KEY ? { Authorization: `Bearer ${AI_API_KEY}` } : {}) },
+      body: JSON.stringify({ model: AI_EMBED_MODEL, input: texts.map((t) => prefix + t) }),
+      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const vectors = ((await res.json()) as { data?: { embedding?: number[] }[] }).data?.map((d) => d.embedding ?? []);
+    return vectors?.length === texts.length && vectors.every((v) => v.length > 0) ? vectors : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Parse a model's JSON answer, tolerating a Markdown code fence around it. */

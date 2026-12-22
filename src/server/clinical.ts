@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
-import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
+import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, LAB_TESTS, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
 import { blocking, checkPrescription, type SafetyAlert } from "@/lib/clinical/medSafety";
 import { chartForTask, derive } from "./chart";
 
@@ -12,7 +12,8 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
 const optionalNumber = (min: number, max: number) =>
   z.preprocess((v) => (v === "" || v === null || v === undefined ? undefined : Number(v)), z.number().min(min).max(max).optional());
-const pastDate = z.coerce.date().max(new Date(Date.now() + 24 * 3600 * 1000), "Date cannot be in the future");
+// Checked on every call: a limit fixed when the server started would refuse today's date once it has run for a day.
+export const pastDate = z.coerce.date().refine((d) => d.getTime() <= Date.now() + 24 * 3600 * 1000, "Date cannot be in the future");
 
 async function ensurePatient(id: string) {
   if (!(await db.patient.findFirst({ where: { id, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
@@ -96,7 +97,7 @@ const prescriptionInput = z.object({
   overrideReason: optionalText(500),
 });
 
-async function safetyContext(patientId: string) {
+export async function safetyContext(patientId: string) {
   const chart = await chartForTask(patientId);
   const d = derive(chart);
   return {
@@ -154,21 +155,33 @@ const labInput = z.object({
   collectedAt: pastDate,
 });
 
+/** The catalogue entry for a result, by name or LOINC code. */
+export const knownTest = (name: string, loinc?: string) => findLabTest(name) ?? (loinc ? LAB_TESTS.find((t) => t.loinc === loinc) : undefined);
+
+export interface LabEntry { testName: string; loinc?: string; value: number; unit?: string; low?: number; high?: number; collectedAt: Date; orderId?: string; performingLab?: string; sourceMessageId?: string }
+
+/**
+ * The one place a result row is built: the catalogue supplies the name, unit, reference range and critical limits,
+ * and an abnormal result lands on the "results to review" list until a physician acknowledges it.
+ * Callers authorize first.
+ */
+export function labResultData(patientId: string, recordedById: string, i: LabEntry): Prisma.LabResultUncheckedCreateInput {
+  const known = knownTest(i.testName, i.loinc);
+  const range = { low: i.low ?? known?.low, high: i.high ?? known?.high, criticalLow: known?.criticalLow, criticalHigh: known?.criticalHigh };
+  const interpretation = interpretLab(i.value, range);
+  return {
+    patientId, testName: known?.name ?? i.testName, loincCode: known?.loinc ?? i.loinc, value: i.value, unit: i.unit || known?.unit || "",
+    referenceLow: range.low, referenceHigh: range.high, interpretation, isAbnormal: interpretation !== "normal", isCritical: interpretation === "critical",
+    collectedAt: i.collectedAt, recordedById, orderId: i.orderId, performingLab: i.performingLab, sourceMessageId: i.sourceMessageId,
+  };
+}
+
 export async function addLabResult(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "labs:write");
   const i = labInput.parse(raw);
   await ensurePatient(patientId);
-  const known = findLabTest(i.testName);
-  const range = { low: i.low ?? known?.low, high: i.high ?? known?.high, criticalLow: known?.criticalLow, criticalHigh: known?.criticalHigh };
-  const interpretation = interpretLab(i.value, range);
-  const lab = await db.labResult.create({
-    data: {
-      patientId, testName: known?.name ?? i.testName, loincCode: known?.loinc, value: i.value, unit: i.unit ?? known?.unit ?? "",
-      referenceLow: range.low, referenceHigh: range.high, interpretation, isAbnormal: interpretation !== "normal", isCritical: interpretation === "critical",
-      collectedAt: i.collectedAt, recordedById: actor.id,
-    },
-  });
-  await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: interpretation });
+  const lab = await db.labResult.create({ data: labResultData(patientId, actor.id, i) });
+  await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: lab.interpretation });
   return lab;
 }
 
