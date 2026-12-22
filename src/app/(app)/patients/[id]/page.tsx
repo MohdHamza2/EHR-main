@@ -19,6 +19,7 @@ import { ScribePanel } from "@/components/chart/scribe-panel";
 import { TrendChart } from "@/components/chart/trend-chart";
 import * as act from "@/app/actions";
 import { LetterEditor } from "@/components/chart/letter-editor";
+import { DicomViewer } from "@/components/chart/dicom-viewer";
 import { RESTRICTED } from "@/server/access";
 import { freeBeds, staysOf } from "@/server/inpatient";
 import { referralsOf } from "@/server/referrals";
@@ -406,6 +407,7 @@ async function ImagingTab({ chart, actor }: TabProps) {
               {s.status !== "REPORTED" && can(actor, "imaging:write") && <ActionButton action={act.removeImagingAction.bind(null, chart.id, s.id)} confirm="Remove this study and its pictures? Use this only when it was filed against the wrong patient.">Remove</ActionButton>}
             </div>
           </div>
+          {s.source === "DICOM" ? <DicomViewer imageIds={s.images.map((im) => im.id)} label={`${MODALITIES[s.modality as keyof typeof MODALITIES] ?? s.modality} of ${s.bodyPart}`} ct={s.modality === "CT"} /> : <>
           <div className="flex flex-wrap gap-3">
             {s.images.map((im, i) => (
               <a key={im.id} href={`/api/imaging/${im.id}`} target="_blank" rel="noreferrer" className="block rounded border bg-black">
@@ -415,6 +417,8 @@ async function ImagingTab({ chart, actor }: TabProps) {
             ))}
           </div>
           <p className="hint">These are pictures, not diagnostic-quality originals. Report from the original study where one exists.</p>
+          </>}
+          {s.source === "DICOM" && <p className="hint">DICOM study, {s.images.length} image{s.images.length === 1 ? "" : "s"}{s.accessionNumber ? ` · accession ${s.accessionNumber}` : ""}.</p>}
           {s.status === "REPORTED" ? (
             <div className="space-y-2 text-sm">
               <div><h3 className="label">Findings</h3><p className="whitespace-pre-line">{s.findings}</p></div>
@@ -438,6 +442,11 @@ async function ImagingTab({ chart, actor }: TabProps) {
               <div><label className="label" htmlFor="indication">Reason <span className="hint">(optional)</span></label><input id="indication" name="indication" maxLength={300} className="field" /></div>
             </div>
             <div><label className="label" htmlFor="images">Pictures</label><input id="images" name="images" type="file" accept="image/png,image/jpeg" multiple required className="field" aria-describedby="images-hint" /><p id="images-hint" className="hint mt-1">Up to 3 PNG or JPEG pictures, 5 MB each: an export from the viewer or a photograph of the film. Check the name on the film matches this patient.</p></div>
+          </ActionForm>
+          <h3 className="label mb-2 mt-6">Or upload the original DICOM files</h3>
+          <ActionForm action={act.uploadDicomAction.bind(null, chart.id)} submit="Upload DICOM study" variant="outline">
+            <div><label className="label" htmlFor="dicom-files">DICOM files of one study</label><input id="dicom-files" name="files" type="file" accept=".dcm,.dicom,application/dicom" multiple required className="field" aria-describedby="dicom-hint" /><p id="dicom-hint" className="hint mt-1">Uncompressed greyscale DICOM (X-ray, CT, MRI), up to 8 MB a file and about 16 MB at a time; add the rest of a large series with further uploads. The type, body part and date are read from the files, and the patient number inside them must match this record ({chart.mrn}).</p></div>
+            <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="confirmed" className="mt-1" /><span>If these files have had the patient number removed: I have checked that they belong to this patient.</span></label>
           </ActionForm>
         </section>
       )}

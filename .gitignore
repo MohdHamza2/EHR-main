@@ -30,3 +30,6 @@ yarn-error.log*
 *.log
 logs.txt
 val_err.txt
+
+# synthetic DICOM files written by scripts/make-sample-dicom.ts
+sample-dicom/
