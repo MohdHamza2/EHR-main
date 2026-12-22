@@ -88,3 +88,16 @@ describe("audit chain", () => {
     expect(checkChain([{ ...rows[0], hash: null, prevHash: null }, rows[1], rows[2]], fresh())).toBe(2);
   });
 });
+
+import { imageType } from "./image";
+
+describe("uploaded picture type", () => {
+  it("is decided by the file's first bytes, not its name", () => {
+    expect(imageType(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]))).toBe("image/png");
+    expect(imageType(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]))).toBe("image/jpeg");
+    expect(imageType(new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"))).toBeNull();
+    expect(imageType(new TextEncoder().encode("<html><script>alert(1)</script></html>"))).toBeNull();
+    expect(imageType(Uint8Array.from([0x25, 0x50, 0x44, 0x46]))).toBeNull(); // PDF
+    expect(imageType(new Uint8Array(0))).toBeNull();
+  });
+});

@@ -18,6 +18,8 @@ import * as portal from "@/server/portal";
 import * as knowledge from "@/server/knowledge";
 import * as lab from "@/server/lab";
 import * as pharmacy from "@/server/pharmacy";
+import * as imaging from "@/server/imaging";
+import type { ImagingDraft } from "@/components/chart/ImagingReport";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -109,6 +111,22 @@ export async function importHl7Action(_: S, fd: FormData): Promise<S> {
 }
 export const dispenseAction = async (requestId: string, _: S, fd: FormData): Promise<S> =>
   attempt((a) => pharmacy.dispense(a, requestId, fields(fd)), { revalidate: "/pharmacy", message: "Recorded." });
+
+// ─── Imaging ──────────────────────────────────────────────────────────────────
+const imagingTab = (id: string) => `/patients/${id}`;
+export const uploadImagingAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await imaging.uploadStudy(a, id, fields(fd), fd.getAll("images").filter((f): f is File => typeof f !== "string"))), { revalidate: imagingTab(id), message: "Study filed." });
+export const removeImagingAction = async (id: string, studyId: string): Promise<S> => attempt((a) => imaging.removeStudy(a, studyId), { revalidate: imagingTab(id) });
+export const saveImagingReportAction = async (id: string, studyId: string, _: S, fd: FormData): Promise<S> => {
+  const sign = fd.get("intent") === "sign";
+  return attempt((a) => imaging.saveImagingReport(a, studyId, fields(fd), sign), { revalidate: imagingTab(id), message: sign ? "Report signed." : "Draft saved." });
+};
+export async function draftImagingAction(studyId: string): Promise<S<ImagingDraft>> {
+  const r = await attempt((a) => imaging.draftImagingReport(a, studyId));
+  if (!r.ok) return { error: r.error };
+  if (!r.data) return { error: "The image model did not answer (not running, too slow, or not allowed to receive images). Write the report directly." };
+  return { ok: true, data: r.data };
+}
 
 // ─── Reference library ────────────────────────────────────────────────────────
 export const askKnowledgeAction = async (_: S, fd: FormData): Promise<S<knowledge.KnowledgeResult>> => attempt((a) => knowledge.ask(a, fields(fd)));

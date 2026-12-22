@@ -13,6 +13,8 @@ const schema = z.object({
   AI_BASE_URL: z.string().url().default("http://127.0.0.1:11434/v1"),
   AI_MODEL: z.string().default("qwen3:8b"),
   AI_API_KEY: z.string().optional(),
+  // Image-capable model for imaging drafts. Empty (the default) turns the feature off.
+  AI_VISION_MODEL: z.string().default(""),
   // Embedding model for the reference library. Empty turns meaning-based search off (keywords still work).
   AI_EMBED_MODEL: z.string().default("nomic-embed-text"),
   AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),

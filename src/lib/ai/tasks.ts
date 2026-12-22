@@ -20,7 +20,10 @@ interface Who {
   identity?: Identity;
 }
 interface Call<T> extends Who {
-  task: "scribe" | "brief" | "explain" | "triage" | "reply" | "knowledge";
+  task: "scribe" | "brief" | "explain" | "triage" | "reply" | "knowledge" | "imaging";
+  /** Pictures as data URLs. They cannot be de-identified, so they are only ever sent to a local model unless the clinic has allowed otherwise. */
+  images?: string[];
+  model?: string;
   system: string;
   user: string;
   json?: boolean;
@@ -48,13 +51,15 @@ async function run<T>(c: Call<T>): Promise<AiAnswer<T> | null> {
       data: { userId: c.userId, patientId: c.patientId, task: c.task, model, local, deidentified: !!masked, promptChars: prompt.length, outputChars, latencyMs: Date.now() - started, ungrounded, outcome },
     });
   try {
-    const r = await chat([{ role: "system", content: c.system }, { role: "user", content: prompt }], { json: c.json, maxTokens: c.maxTokens });
+    if (c.images?.length && !local && !env().AI_ALLOW_PHI_TO_CLOUD) throw new AiUnavailable("Images are not sent to an AI service outside the clinic");
+    const user = c.images?.length ? [{ type: "text" as const, text: prompt }, ...c.images.map((url) => ({ type: "image_url" as const, image_url: { url } }))] : prompt;
+    const r = await chat([{ role: "system", content: c.system }, { role: "user", content: user }], { json: c.json, maxTokens: c.maxTokens, model: c.model });
     const { value, ungrounded } = c.check(masked ? masked.restore(r.text) : r.text);
     await record("ok", r.model, r.text.length, ungrounded);
     return { value, model: r.model, ungrounded };
   } catch (e) {
     if (!(e instanceof AiUnavailable)) throw e;
-    await record("fallback", env().AI_MODEL);
+    await record("fallback", c.model || env().AI_MODEL);
     return null;
   }
 }
@@ -110,6 +115,46 @@ Return JSON: {"subjective":[{"text":"","evidence":""}],"objective":[...],"assess
       if (invented.length) flags.push({ text: draft.patientSummary, grounded: false, reason: `Number not in the source: ${invented.join(", ")}.`, section: "summary" });
       const missed = missedNumbers([...SECTIONS.map((s) => draft[s]), draft.patientSummary].join("\n"), transcript);
       return { value: { ...draft, flags, missed }, ungrounded: flags.length };
+    },
+  });
+}
+
+// ─── Imaging draft ────────────────────────────────────────────────────────────
+const imagingShape = z.object({ quality: z.string().default(""), findings: z.array(z.string()).default([]), impression: z.string().default(""), uncertain: z.array(z.string()).default([]) });
+export interface ImagingDraftValue {
+  findings: string;
+  impression: string;
+  cautions: string[];
+}
+
+/**
+ * A first description of a study's pictures for the reporting physician. There is no source text to check an
+ * image description against, so nothing here is "verified": numbers are called out because models cannot
+ * measure, the model's own doubts are passed on, and the caller shows the result only as a draft to edit.
+ */
+export function imagingDraft(who: Who, study: { modality: string; bodyPart: string; indication?: string }, images: string[]) {
+  return run<ImagingDraftValue>({
+    ...who,
+    task: "imaging",
+    images,
+    model: env().AI_VISION_MODEL,
+    json: true,
+    maxTokens: 900,
+    system: `You help a physician who will write and sign the report for a medical image. Describe only what is visible in the picture. Never invent a finding, a measurement, a comparison with an earlier study, or clinical history.
+Return JSON: {"quality":"one sentence on image quality and what limits the assessment","findings":["one observation per item, in plain clinical language"],"impression":"one or two sentences","uncertain":["anything you could not assess or are unsure about"]}
+Do not give measurements in millimetres or centimetres. If the picture is not a medical image of the stated body part, or cannot be assessed, say so in "quality" and return empty findings and impression.`,
+    user: `Study: ${study.modality} of ${study.bodyPart}.${study.indication ? ` Reason for the study: ${study.indication}.` : ""} ${images.length} picture(s) attached.`,
+    check: (text) => {
+      const parsed = imagingShape.safeParse(parseJson(text));
+      if (!parsed.success) throw new AiUnavailable("AI answer did not match the imaging format");
+      const d = parsed.data;
+      const numbered = d.findings.filter((f) => /\d/.test(f));
+      const cautions = [
+        ...(d.quality ? [`Image quality: ${d.quality}`] : []),
+        ...d.uncertain.map((u) => `The model was unsure: ${u}`),
+        ...numbered.map((f) => `Contains a number the model cannot measure reliably: "${f}"`),
+      ];
+      return { value: { findings: d.findings.join("\n"), impression: d.impression, cautions }, ungrounded: numbered.length };
     },
   });
 }

@@ -5,7 +5,8 @@ import { env } from "@/lib/env";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
-  content: string;
+  /** Text, or text with pictures (data URLs) for an image-capable model. */
+  content: string | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[];
 }
 
 export interface AiResult {
@@ -28,8 +29,9 @@ export function isLocalUrl(url: string): boolean {
 
 export const aiIsLocal = () => isLocalUrl(env().AI_BASE_URL);
 
-export async function chat(messages: ChatMessage[], opts: { json?: boolean; maxTokens?: number } = {}): Promise<AiResult> {
-  const { AI_BASE_URL, AI_MODEL, AI_API_KEY, AI_TIMEOUT_MS } = env();
+export async function chat(messages: ChatMessage[], opts: { json?: boolean; maxTokens?: number; model?: string } = {}): Promise<AiResult> {
+  const { AI_BASE_URL, AI_API_KEY, AI_TIMEOUT_MS } = env();
+  const AI_MODEL = opts.model || env().AI_MODEL;
   const started = Date.now();
   let res: Response;
   try {
