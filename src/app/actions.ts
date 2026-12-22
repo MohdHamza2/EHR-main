@@ -16,6 +16,8 @@ import * as messages from "@/server/messages";
 import * as admin from "@/server/admin";
 import * as portal from "@/server/portal";
 import * as knowledge from "@/server/knowledge";
+import * as lab from "@/server/lab";
+import * as pharmacy from "@/server/pharmacy";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -87,6 +89,26 @@ export async function briefAction(id: string): Promise<S<BriefOutcome>> {
   if (!r.data) return { error: "The AI model is not available right now. The chart below is complete without it." };
   return { ok: true, data: { ...r.data.value, facts: r.data.facts, model: r.data.model } };
 }
+
+// ─── Laboratory and pharmacy ──────────────────────────────────────────────────
+export const orderLabsAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await lab.orderLabs(a, id, { tests: fd.getAll("tests"), priority: fd.get("priority") ?? undefined, reason: fd.get("reason") ?? undefined })), { revalidate: chart(id), message: "Tests ordered. The laboratory can see the order now." });
+export const cancelLabOrderAction = async (id: string, orderId: string): Promise<S> => attempt((a) => lab.cancelLabOrder(a, orderId), { revalidate: chart(id) });
+export const markCollectedAction = async (orderId: string): Promise<S> => attempt((a) => lab.markCollected(a, orderId), { revalidate: "/lab" });
+export async function enterLabResultsAction(orderId: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => lab.enterResults(a, orderId, fields(fd)), { revalidate: "/lab" });
+  if (!r.ok || !r.data) return { error: r.error };
+  const d = r.data;
+  return { ok: true, message: `Saved ${d.saved} result(s)${d.abnormal ? `, ${d.abnormal} outside the reference range` : ""}${d.critical ? `. ${d.critical} CRITICAL: phone the ordering clinician now` : ""}.${d.closed ? " Order complete." : ""}` };
+}
+export async function importHl7Action(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => lab.importHl7(a, fields(fd)), { revalidate: "/lab" });
+  if (!r.ok || !r.data) return { error: r.error };
+  const d = r.data;
+  return { ok: true, message: `Imported ${d.imported} result(s)${d.abnormal ? `, ${d.abnormal} outside the reference range` : ""}${d.critical ? `. ${d.critical} CRITICAL: phone the clinician now` : ""}.${d.linkedToOrder ? " Matched to an open order." : ""}${d.skipped.length ? ` Not imported: ${d.skipped.join("; ")}.` : ""}` };
+}
+export const dispenseAction = async (requestId: string, _: S, fd: FormData): Promise<S> =>
+  attempt((a) => pharmacy.dispense(a, requestId, fields(fd)), { revalidate: "/pharmacy", message: "Recorded." });
 
 // ─── Reference library ────────────────────────────────────────────────────────
 export const askKnowledgeAction = async (_: S, fd: FormData): Promise<S<knowledge.KnowledgeResult>> => attempt((a) => knowledge.ask(a, fields(fd)));

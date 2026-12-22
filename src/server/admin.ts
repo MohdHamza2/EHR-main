@@ -27,7 +27,7 @@ export async function listUsers(actor: Actor) {
 const userInput = z.object({
   name: z.string().trim().min(2, "Enter the person's name").max(120),
   email: z.string().trim().toLowerCase().email("Enter a valid email").max(254),
-  role: z.enum(["ADMIN", "PHYSICIAN", "NURSE", "MEDICAL_ASSISTANT", "FRONT_DESK", "PATIENT"]),
+  role: z.enum(["ADMIN", "PHYSICIAN", "NURSE", "MEDICAL_ASSISTANT", "FRONT_DESK", "PATIENT", "LAB_TECH", "PHARMACIST"]),
   mrn: z.string().trim().max(20).optional().transform((v) => v || undefined),
 });
 

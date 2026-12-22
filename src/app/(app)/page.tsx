@@ -16,6 +16,8 @@ const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in the
 export default async function TodayPage() {
   const actor = await requireUser();
   if (!can(actor, "schedule:read") && can(actor, "users:manage")) redirect("/admin"); // administrators have no clinical worklist
+  if (can(actor, "labs:process")) redirect("/lab"); // the bench and the counter work from their own queues
+  if (can(actor, "pharmacy:dispense")) redirect("/pharmacy");
   const clinical = can(actor, "clinical:read");
   const [appointments, sick, results, threads] = await Promise.all([
     can(actor, "schedule:read") ? listAppointments(actor, today()) : [],

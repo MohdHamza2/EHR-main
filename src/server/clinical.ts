@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
-import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
+import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, LAB_TESTS, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
 import { blocking, checkPrescription, type SafetyAlert } from "@/lib/clinical/medSafety";
 import { chartForTask, derive } from "./chart";
 
@@ -96,7 +96,7 @@ const prescriptionInput = z.object({
   overrideReason: optionalText(500),
 });
 
-async function safetyContext(patientId: string) {
+export async function safetyContext(patientId: string) {
   const chart = await chartForTask(patientId);
   const d = derive(chart);
   return {
@@ -154,21 +154,30 @@ const labInput = z.object({
   collectedAt: pastDate,
 });
 
+export interface LabEntry { testName: string; loinc?: string; value: number; unit?: string; low?: number; high?: number; collectedAt: Date; orderId?: string; performingLab?: string; sourceMessageId?: string }
+
+/**
+ * The one place a result row is built: the catalogue supplies the name, unit, reference range and critical limits,
+ * and an abnormal result lands on the "results to review" list until a physician acknowledges it.
+ * Callers authorize first.
+ */
+export function labResultData(patientId: string, recordedById: string, i: LabEntry): Prisma.LabResultUncheckedCreateInput {
+  const known = findLabTest(i.testName) ?? (i.loinc ? LAB_TESTS.find((t) => t.loinc === i.loinc) : undefined);
+  const range = { low: i.low ?? known?.low, high: i.high ?? known?.high, criticalLow: known?.criticalLow, criticalHigh: known?.criticalHigh };
+  const interpretation = interpretLab(i.value, range);
+  return {
+    patientId, testName: known?.name ?? i.testName, loincCode: known?.loinc ?? i.loinc, value: i.value, unit: i.unit || known?.unit || "",
+    referenceLow: range.low, referenceHigh: range.high, interpretation, isAbnormal: interpretation !== "normal", isCritical: interpretation === "critical",
+    collectedAt: i.collectedAt, recordedById, orderId: i.orderId, performingLab: i.performingLab, sourceMessageId: i.sourceMessageId,
+  };
+}
+
 export async function addLabResult(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "labs:write");
   const i = labInput.parse(raw);
   await ensurePatient(patientId);
-  const known = findLabTest(i.testName);
-  const range = { low: i.low ?? known?.low, high: i.high ?? known?.high, criticalLow: known?.criticalLow, criticalHigh: known?.criticalHigh };
-  const interpretation = interpretLab(i.value, range);
-  const lab = await db.labResult.create({
-    data: {
-      patientId, testName: known?.name ?? i.testName, loincCode: known?.loinc, value: i.value, unit: i.unit ?? known?.unit ?? "",
-      referenceLow: range.low, referenceHigh: range.high, interpretation, isAbnormal: interpretation !== "normal", isCritical: interpretation === "critical",
-      collectedAt: i.collectedAt, recordedById: actor.id,
-    },
-  });
-  await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: interpretation });
+  const lab = await db.labResult.create({ data: labResultData(patientId, actor.id, i) });
+  await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: lab.interpretation });
   return lab;
 }
 

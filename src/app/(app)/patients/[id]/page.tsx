@@ -266,7 +266,7 @@ function MedicationsTab({ chart, actor }: TabProps) {
                 <div>
                   <p className="font-medium">{m.medicationDisplay}</p>
                   <p>{m.dosageInstruction}{m.duration ? ` · ${m.duration}` : ""}</p>
-                  <p className="hint">Started {formatDate(m.authoredOn)}</p>
+                  <p className="hint">Started {formatDate(m.authoredOn)} · {m.dispenses[0] ? `handed over by the pharmacy ${formatDate(m.dispenses[0].dispensedAt)} (${m.dispenses[0].quantity})` : "not yet collected from the pharmacy"}</p>
                   {m.note && <p className="mt-1 text-xs text-amber-900">{m.note}</p>}
                 </div>
                 {prescriber && <ActionButton action={act.stopMedicationAction.bind(null, chart.id, m.id)} confirm={`Stop ${m.medicationDisplay}?`}>Stop</ActionButton>}
@@ -282,6 +282,42 @@ function MedicationsTab({ chart, actor }: TabProps) {
 function ResultsTab({ chart, actor }: TabProps) {
   return (
     <div className="space-y-4">
+      {(can(actor, "labs:order") || chart.labOrders.length > 0) && (
+        <section className="panel space-y-3" aria-labelledby="lab-orders">
+          <h2 id="lab-orders">Tests ordered</h2>
+          {chart.labOrders.length === 0 ? <Empty>None.</Empty> : (
+            <ul className="divide-y text-sm">
+              {chart.labOrders.map((o) => (
+                <li key={o.id} className="flex items-start justify-between gap-3 py-2">
+                  <div>
+                    <p className="font-medium">{o.tests.join(", ")}</p>
+                    <p className="hint">{o.orderedByName}, {formatDate(o.orderedAt)}{o.reason ? ` · ${o.reason}` : ""}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {o.priority === "URGENT" && <Pill tone="red">urgent</Pill>}
+                    <Pill tone={o.status === "RESULTED" ? "green" : o.status === "COLLECTED" ? "blue" : "slate"}>{o.status === "RESULTED" ? "results in" : o.status === "COLLECTED" ? "sample collected" : "awaiting sample"}</Pill>
+                    {can(actor, "labs:order") && o.status !== "RESULTED" && <ActionButton action={act.cancelLabOrderAction.bind(null, chart.id, o.id)} confirm="Cancel this order?">Cancel</ActionButton>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {can(actor, "labs:order") && (
+            <ActionForm action={act.orderLabsAction.bind(null, chart.id)} submit="Order tests">
+              <fieldset>
+                <legend className="label">Order tests</legend>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
+                  {LAB_TESTS.map((t) => <label key={t.name} className="flex items-center gap-2"><input type="checkbox" name="tests" value={t.name} /> {t.name}</label>)}
+                </div>
+              </fieldset>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div><label className="label" htmlFor="priority">Priority</label><select id="priority" name="priority" className="field" defaultValue="ROUTINE"><option value="ROUTINE">Routine</option><option value="URGENT">Urgent</option></select></div>
+                <div className="sm:col-span-2"><label className="label" htmlFor="reason">Reason <span className="hint">(optional)</span></label><input id="reason" name="reason" maxLength={300} className="field" /></div>
+              </div>
+            </ActionForm>
+          )}
+        </section>
+      )}
       {can(actor, "labs:write") && (
         <section className="panel" aria-labelledby="add-result">
           <h2 id="add-result" className="mb-3">Add a result</h2>

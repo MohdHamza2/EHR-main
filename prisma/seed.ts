@@ -169,8 +169,15 @@ async function main() {
     },
   });
 
-  console.log("Seeded 6 patients and 6 accounts. Sign in with any of these emails and SEED_PASSWORD from .env:");
+  // The laboratory bench and the pharmacy counter: no chart access, each works from its own queue
+  await db.user.createMany({ data: [
+    { email: "lab@sanativa.health", name: "Kiran Lab", role: "LAB_TECH", password: hash },
+    { email: "pharmacy@sanativa.health", name: "Deepa Pharmacy", role: "PHARMACIST", password: hash },
+  ] });
+
+  console.log("Seeded 6 patients and 8 accounts. Sign in with any of these emails and SEED_PASSWORD from .env:");
   console.log("  admin@sanativa.health · dr.rao@sanativa.health · nurse.priya@sanativa.health · frontdesk@sanativa.health");
+  console.log("  lab@sanativa.health · pharmacy@sanativa.health");
   console.log("  asha.verma@example.com · farhan.khan@example.com (patient portal)");
 }
 

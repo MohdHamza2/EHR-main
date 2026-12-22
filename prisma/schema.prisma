@@ -60,6 +60,8 @@ enum UserRole {
   MEDICAL_ASSISTANT
   FRONT_DESK
   PATIENT
+  LAB_TECH
+  PHARMACIST
 }
 
 // Organization/Practice Model
@@ -223,6 +225,8 @@ model Patient {
   documents     DocumentReference[]
   appointments  Appointment[]
   labResults    LabResult[]
+  labOrders     LabOrder[]
+  imagingStudies ImagingStudy[]
   notes         ClinicalNote[]
   threads       MessageThread[]
   immunizations Immunization[]
@@ -763,6 +767,7 @@ model MedicationRequest {
 
   // Dispensing
   numberOfRepeatsAllowed Int?
+  dispenses              Dispense[]
 
   // Notes
   note String?
@@ -1002,8 +1007,95 @@ model LabResult {
   recordedById String?
   createdAt    DateTime @default(now())
 
+  // Where the result came from: the order it answers, and the lab message that delivered it (never imported twice)
+  orderId         String?
+  sourceMessageId String?
+
   @@index([patientId, collectedAt])
   @@index([isAbnormal, acknowledgedAt])
+  @@index([sourceMessageId])
+}
+
+model LabOrder {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+
+  tests    String[] // names from the lab catalogue
+  priority String   @default("ROUTINE") // ROUTINE | URGENT
+  status   String   @default("ORDERED") // ORDERED | COLLECTED | RESULTED | CANCELLED
+  reason   String?
+
+  orderedById     String?
+  orderedByName   String
+  orderedAt       DateTime  @default(now())
+  collectedAt     DateTime?
+  collectedByName String?
+  resultedAt      DateTime?
+
+  @@index([status, orderedAt])
+  @@index([patientId])
+}
+
+// One hand-over of a prescribed medicine by the pharmacy.
+model Dispense {
+  id String @id @default(cuid())
+
+  medicationRequestId String
+  medicationRequest   MedicationRequest @relation(fields: [medicationRequestId], references: [id])
+  patientId           String
+
+  quantity    String
+  batchNumber String?
+  note        String?
+
+  dispensedById   String?
+  dispensedByName String
+  dispensedAt     DateTime @default(now())
+
+  @@index([medicationRequestId])
+  @@index([patientId])
+}
+
+model ImagingStudy {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+
+  modality    String // XR | CT | MR | US | OTHER
+  bodyPart    String
+  indication  String?
+  performedAt DateTime
+
+  status     String  @default("AWAITING_REPORT") // AWAITING_REPORT | REPORTED
+  findings   String?
+  impression String?
+  aiDrafted  Boolean @default(false) // an AI draft was used while writing the report
+
+  reportedById   String?
+  reportedByName String?
+  reportedAt     DateTime?
+  uploadedById   String?
+  createdAt      DateTime  @default(now())
+
+  images ImagingImage[]
+
+  @@index([patientId, performedAt])
+  @@index([status])
+}
+
+model ImagingImage {
+  id        String       @id @default(cuid())
+  studyId   String
+  study     ImagingStudy @relation(fields: [studyId], references: [id], onDelete: Cascade)
+  mime      String // image/png | image/jpeg
+  bytes     Bytes
+  sizeBytes Int
+  createdAt DateTime     @default(now())
+
+  @@index([studyId])
 }
 
 model Immunization {
