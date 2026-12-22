@@ -8,12 +8,14 @@ import { explainResult, plainResult } from "@/lib/ai/tasks";
 /** Who opened my record: every staff access to this patient's data, newest first. */
 export async function accessLog(actor: Actor) {
   const patientId = ownPatientId(actor);
-  return db.auditEvent.findMany({
+  const events = await db.auditEvent.findMany({
     where: { patientId, userId: { not: actor.id } },
     orderBy: { occurredAt: "desc" },
     take: 100,
-    select: { id: true, occurredAt: true, userName: true, userRole: true, action: true, type: true },
+    select: { id: true, occurredAt: true, userName: true, userRole: true, action: true, type: true, outcomeDescription: true },
   });
+  // Only the reason a member of staff typed to open a restricted record is shown; other audit details are internal.
+  return events.map(({ outcomeDescription, ...e }) => ({ ...e, reason: e.action === "chart.restricted.open" ? outcomeDescription : null }));
 }
 
 /** Explain one of the patient's own results in their language. Always returns usable text. */

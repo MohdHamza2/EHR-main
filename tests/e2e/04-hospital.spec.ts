@@ -29,7 +29,7 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   await doctor.goto(stayUrl);
   await doctor.getByLabel("Discharge summary").fill("short");
   await doctor.getByRole("button", { name: "Sign summary and discharge" }).click();
-  await expect(doctor.getByRole("alert")).toBeVisible(); // a one-word summary is refused
+  await expect(doctor.locator('p[role="alert"]')).toBeVisible(); // a one-word summary is refused
   await doctor.getByLabel("Discharge summary").fill("Admitted for insulin start. Blood sugars settled on basal insulin. Taught to self-inject. No hypoglycaemia.");
   await doctor.getByLabel("Follow-up").fill("Diabetes clinic in two weeks");
   await doctor.getByRole("button", { name: "Sign summary and discharge" }).click();
@@ -52,7 +52,7 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   await expect(desk.getByText("awaiting payment")).toBeVisible();
   await desk.getByLabel("Amount (₹)").fill("99999");
   await desk.getByRole("button", { name: "Record payment" }).click();
-  await expect(desk.getByRole("alert")).toContainText("Only ₹9,500.00 is owed");
+  await expect(desk.getByText("Only ₹9,500.00 is owed")).toBeVisible();
   await desk.getByLabel("Amount (₹)").fill("4000");
   await desk.getByLabel("Paid by").selectOption("UPI");
   await desk.getByRole("button", { name: "Record payment" }).click();

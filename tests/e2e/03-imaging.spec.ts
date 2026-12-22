@@ -40,10 +40,13 @@ test("a DICOM study is uploaded and checked, scrolled and windowed in the viewer
   await expect(nurse.getByLabel("Level")).toHaveValue("-600");
   const lungWindow = await nurse.getByRole("img", { name: /image 3 of 5/ }).evaluate((c: HTMLCanvasElement) => c.getContext("2d")!.getImageData(64, 30, 1, 1).data[0]);
   expect(lungWindow).toBeGreaterThan(tissue); // soft tissue is brighter in a lung window
+  const corner = () => nurse.getByRole("img", { name: /image 3 of 5/ }).evaluate((c: HTMLCanvasElement) => c.getContext("2d")!.getImageData(2, 2, 1, 1).data[0]);
+  const air = await corner(); // air is dark grey, not black, in a lung window
   await nurse.getByRole("button", { name: "Invert" }).click();
-  expect(await nurse.getByRole("img", { name: /image 3 of 5/ }).evaluate((c: HTMLCanvasElement) => c.getContext("2d")!.getImageData(2, 2, 1, 1).data[0])).toBeGreaterThan(200);
+  expect(Math.abs((await corner()) - (255 - air))).toBeLessThanOrEqual(1);
   await nurse.getByRole("button", { name: "Window from file" }).click();
   await expect(nurse.getByLabel("Level")).toHaveValue("40");
+  await nurse.getByRole("button", { name: "Invert" }).click(); // back to the usual display for the picture kept as evidence
   await nurse.screenshot({ path: "test-results/evidence/dicom-viewer.png", fullPage: true });
 
   // uploading the same files again stores nothing twice; a nurse cannot sign a report
