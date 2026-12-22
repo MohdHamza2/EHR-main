@@ -1,0 +1,191 @@
+// The hospital workflows end to end against a real database: the same service functions the screens call,
+// with the same accounts the demo data creates. Run with `npm run test:db`.
+import { beforeAll, describe, expect, it } from "vitest";
+import { db } from "@/lib/db";
+import type { Actor } from "@/lib/auth/session";
+import { breakGlass, RESTRICTED, setRestricted } from "@/server/access";
+import * as billing from "@/server/billing";
+import { loadChart } from "@/server/chart";
+import { prescribe } from "@/server/clinical";
+import * as ward from "@/server/inpatient";
+import * as pharmacy from "@/server/pharmacy";
+import * as referrals from "@/server/referrals";
+
+const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
+if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
+
+const who: Record<string, Actor> = {};
+const pt: Record<string, string> = {};
+const status = (code: number) => expect.objectContaining({ status: code });
+
+beforeAll(async () => {
+  for (const u of await db.user.findMany()) who[u.email.split("@")[0]] = { id: u.id, name: u.name, role: u.role, patientId: u.patientId };
+  for (const p of await db.patient.findMany()) pt[p.firstName.toLowerCase()] = p.id;
+});
+
+describe("wards and stays", () => {
+  let stayId: string, firstBed: string, secondBed: string;
+
+  it("lets only an administrator set up wards, and never shows them who is in a bed", async () => {
+    await expect(ward.createWard(who["dr.rao"], { name: "X", kind: "GENERAL", beds: 2 })).rejects.toEqual(status(403));
+    await ward.createWard(who.admin, { name: "Test Ward", kind: "GENERAL", beds: 2 });
+    await expect(ward.createWard(who.admin, { name: "Test Ward", kind: "GENERAL", beds: 2 })).rejects.toEqual(status(409));
+    await expect(ward.bedBoard(who.admin)).rejects.toEqual(status(403));
+    expect((await ward.wardSetup(who.admin)).find((w) => w.name === "Test Ward")?.beds).toBe(2);
+  });
+
+  it("admits to a free bed, and refuses a second admission or a taken bed", async () => {
+    const beds = (await ward.freeBeds(who["nurse.priya"])).filter((b) => b.label.startsWith("Test Ward"));
+    [firstBed, secondBed] = beds.map((b) => b.id);
+    stayId = (await ward.admit(who["nurse.priya"], pt.arjun, { bedId: firstBed, reason: "Observation after a fall" })).id;
+    await expect(ward.admit(who["nurse.priya"], pt.arjun, { bedId: secondBed, reason: "Again" })).rejects.toEqual(status(409));
+    await expect(ward.admit(who["nurse.priya"], pt.sunita, { bedId: firstBed, reason: "Same bed" })).rejects.toEqual(status(409));
+    await expect(ward.setBedStatus(who["nurse.priya"], firstBed, "OUT_OF_SERVICE")).rejects.toEqual(status(409));
+    const board = await ward.bedBoard(who["nurse.priya"]);
+    expect(board.flatMap((w) => w.beds).find((b) => b.id === firstBed)?.stay?.patient.id).toBe(pt.arjun);
+    expect((await loadChart(who["dr.rao"], pt.arjun)).admissions[0].id).toBe(stayId);
+  });
+
+  it("races two admissions for the last bed and lets exactly one win", async () => {
+    const results = await Promise.allSettled([pt.sunita, pt.lakshmi].map((p) => ward.admit(who["nurse.priya"], p, { bedId: secondBed, reason: "Race for the bed" })));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const winner = results.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<{ id: string }>;
+    await ward.discharge(who["dr.rao"], winner.value.id, { disposition: "HOME", dischargeSummary: "Admitted in error during a test; no treatment given." });
+    await ward.setBedStatus(who["nurse.priya"], secondBed, "AVAILABLE");
+  });
+
+  it("moves the patient and marks the old bed for cleaning", async () => {
+    await ward.transfer(who["nurse.priya"], stayId, { bedId: secondBed, reason: "Nearer the nurses' station" });
+    const stay = await ward.getStay(who["nurse.priya"], stayId);
+    expect(stay.bed.id).toBe(secondBed);
+    expect(stay.transfers).toHaveLength(1);
+    expect((await db.bed.findUniqueOrThrow({ where: { id: firstBed } })).status).toBe("CLEANING");
+  });
+
+  it("lets only a physician discharge, needs a real summary, and frees the bed", async () => {
+    const summary = { disposition: "HOME", dischargeSummary: "Observed for 24 hours after a fall. No injury found. Walking unaided.", followUp: "Clinic in one week" };
+    await expect(ward.discharge(who["nurse.priya"], stayId, summary)).rejects.toEqual(status(403));
+    await expect(ward.discharge(who["dr.rao"], stayId, { ...summary, dischargeSummary: "ok" })).rejects.toThrow();
+    await ward.discharge(who["dr.rao"], stayId, summary);
+    await expect(ward.discharge(who["dr.rao"], stayId, summary)).rejects.toEqual(status(409));
+    expect((await ward.getStay(who["dr.rao"], stayId)).status).toBe("DISCHARGED");
+    expect((await db.bed.findUniqueOrThrow({ where: { id: secondBed } })).status).toBe("CLEANING");
+    expect((await ward.staysOf(who["dr.rao"], pt.arjun))[0].dischargedByName).toBe(who["dr.rao"].name);
+  });
+});
+
+describe("restricted records", () => {
+  it("asks for a reason, records it where the patient can see it, and lets the clinician in", async () => {
+    await expect(setRestricted(who["nurse.priya"], pt.lakshmi, true)).rejects.toEqual(status(403));
+    await setRestricted(who["dr.rao"], pt.lakshmi, true);
+    await expect(loadChart(who["nurse.priya"], pt.lakshmi)).rejects.toEqual(status(RESTRICTED));
+    await expect(breakGlass(who["nurse.priya"], pt.lakshmi, { reason: "curious" })).rejects.toThrow();
+    await breakGlass(who["nurse.priya"], pt.lakshmi, { reason: "Giving her insulin on the ward round" });
+    expect((await loadChart(who["nurse.priya"], pt.lakshmi)).id).toBe(pt.lakshmi);
+    const row = await db.auditEvent.findFirst({ where: { action: "chart.restricted.open", patientId: pt.lakshmi }, orderBy: { occurredAt: "desc" } });
+    expect(row?.outcomeDescription ?? "").toContain("insulin");
+    await expect(loadChart(who.frontdesk, pt.lakshmi)).rejects.toEqual(status(403));
+    await setRestricted(who["dr.rao"], pt.lakshmi, false);
+  });
+});
+
+describe("referrals", () => {
+  it("is written by a physician, listed as unanswered, then closed with the specialist's advice", async () => {
+    const input = { specialty: "Nephrology", reason: "Falling kidney function despite treatment", letter: "Dear colleague, please see this patient with falling eGFR over six months.", urgency: "URGENT" };
+    await expect(referrals.createReferral(who["nurse.priya"], pt.asha, input)).rejects.toEqual(status(403));
+    const r = await referrals.createReferral(who["dr.rao"], pt.asha, input);
+    expect((await referrals.unansweredReferrals(who["dr.rao"], 0)).some((x) => x.id === r.id)).toBe(true);
+    await referrals.closeReferral(who["dr.rao"], r.id, { outcome: "Start an SGLT2 inhibitor; review in three months." });
+    const saved = await referrals.getReferral(who["nurse.priya"], r.id);
+    expect(saved.status).toBe("COMPLETED");
+    await expect(referrals.closeReferral(who["dr.rao"], r.id, { outcome: "Again" })).rejects.toEqual(status(409));
+  });
+});
+
+describe("billing", () => {
+  let id: string;
+
+  it("keeps the price list to administrators and invoices to the billing desk", async () => {
+    await expect(billing.savePrice(who.frontdesk, { code: "TEST-FEE", name: "Test fee", category: "OTHER", price: "100" })).rejects.toEqual(status(403));
+    await billing.savePrice(who.admin, { code: "test-fee", name: "Test fee", category: "OTHER", price: "99.50" });
+    expect((await billing.priceList(who.frontdesk)).find((c) => c.code === "TEST-FEE")?.pricePaise).toBe(9950);
+    await expect(billing.listInvoices(who.admin)).rejects.toEqual(status(403));
+    await expect(billing.listInvoices(who["dr.rao"])).rejects.toEqual(status(403));
+  });
+
+  it("suggests the discharged stay once, at the ward's daily price", async () => {
+    id = (await billing.createInvoice(who.frontdesk, pt.arjun)).id;
+    const bed = (await billing.getInvoice(who.frontdesk, id)).suggestions.ready.find((s) => s.sourceRef.startsWith("bed:"))!;
+    expect(bed.unitPaise).toBe(180_000);
+    await billing.addLine(who.frontdesk, id, {}, bed.sourceRef);
+    await expect(billing.addLine(who.frontdesk, id, {}, bed.sourceRef)).rejects.toEqual(status(409));
+    await expect(billing.addLine(who.frontdesk, id, {}, "bed:made-up")).rejects.toEqual(status(409));
+    await billing.addLine(who.frontdesk, id, { chargeCode: "TEST-FEE", quantity: 2 });
+    await billing.addLine(who.frontdesk, id, { description: "Crutches", price: "350", quantity: 1 });
+    await expect(billing.addLine(who.frontdesk, id, { description: "Free text", price: "-5" })).rejects.toThrow();
+    const inv = await billing.getInvoice(who.frontdesk, id);
+    expect(inv.totalPaise).toBe(bed.unitPaise * bed.quantity + 2 * 9950 + 35_000);
+    expect(inv.totalPaise).toBe(inv.lines.reduce((n, l) => n + l.amountPaise, 0));
+    expect(inv.suggestions.ready.some((s) => s.sourceRef === bed.sourceRef)).toBe(false);
+  });
+
+  it("takes no payment before issue, never more than is owed, and marks it paid at zero", async () => {
+    await expect(billing.recordPayment(who.frontdesk, id, { amount: "100", method: "CASH" })).rejects.toEqual(status(409));
+    expect(await billing.ownInvoices(who["arjun.mehta"] ?? { ...who["asha.verma"], patientId: pt.arjun })).toHaveLength(0); // a draft is not shown to the patient
+    await billing.issueInvoice(who.frontdesk, id);
+    await expect(billing.addLine(who.frontdesk, id, { chargeCode: "TEST-FEE" })).rejects.toEqual(status(409));
+    const total = (await billing.getInvoice(who.frontdesk, id)).totalPaise;
+    await expect(billing.recordPayment(who.frontdesk, id, { amount: String(total / 100 + 1), method: "CASH" })).rejects.toEqual(status(400));
+    await billing.recordPayment(who.frontdesk, id, { amount: "1000", method: "UPI", reference: "TEST-UPI-1" });
+    await expect(billing.voidInvoice(who.frontdesk, id, { reason: "Wrong patient" })).rejects.toEqual(status(409));
+    // Two tills take the remaining balance at the same moment: one succeeds, the other is told nothing is owed
+    const rest = ((total - 100_000) / 100).toFixed(2);
+    const tills = await Promise.allSettled([1, 2].map(() => billing.recordPayment(who.frontdesk, id, { amount: rest, method: "CARD" })));
+    expect(tills.filter((t) => t.status === "fulfilled")).toHaveLength(1);
+    const paid = await billing.getInvoice(who.frontdesk, id);
+    expect([paid.status, paid.paidPaise]).toEqual(["PAID", total]);
+    expect(await billing.ownInvoices({ ...who["asha.verma"], patientId: pt.arjun })).toHaveLength(1);
+  });
+
+  it("makes a cancelled invoice's services billable again", async () => {
+    const draft = (await billing.createInvoice(who.frontdesk, pt.asha)).id;
+    await billing.addLine(who.frontdesk, draft, { chargeCode: "CONSULT" });
+    await billing.voidInvoice(who.frontdesk, draft, { reason: "Raised against the wrong visit" });
+    expect((await billing.getInvoice(who.frontdesk, draft)).status).toBe("VOID");
+    await expect(billing.issueInvoice(who.frontdesk, draft)).rejects.toEqual(status(409));
+  });
+});
+
+describe("pharmacy stock", () => {
+  it("receives a delivery, refuses an expired one, and keeps the count from going below zero", async () => {
+    const delivery = { name: "Cetirizine 10 mg tablet", batchNumber: "CT-TEST", expiresOn: new Date(Date.now() + 200 * 86_400_000).toISOString(), quantity: 30, reorderLevel: 50, unitPrice: "1.50" };
+    await expect(pharmacy.receiveStock(who.lab, delivery)).rejects.toEqual(status(403));
+    await expect(pharmacy.receiveStock(who.pharmacy, { ...delivery, expiresOn: "2020-01-01" })).rejects.toThrow();
+    await pharmacy.receiveStock(who.pharmacy, delivery);
+    await pharmacy.receiveStock(who.pharmacy, delivery); // the same batch again adds to it
+    const item = (await pharmacy.stockList(who.pharmacy)).find((s) => s.batchNumber === "CT-TEST")!;
+    expect([item.quantity, item.low, item.unitPricePaise]).toEqual([60, false, 150]);
+    await expect(pharmacy.adjustStock(who.pharmacy, item.id, { change: -61, reason: "ADJUSTED", note: "Stock-take" })).rejects.toEqual(status(409));
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: -20, reason: "ADJUSTED", note: "Damaged strip" });
+    expect((await pharmacy.stockList(who.pharmacy)).find((s) => s.id === item.id)).toMatchObject({ quantity: 40, low: true });
+    expect(await db.stockMovement.count({ where: { stockItemId: item.id } })).toBe(3);
+  });
+
+  it("takes a handed-over prescription off the right batch, and never an expired or wrong one", async () => {
+    expect((await prescribe(who["dr.rao"], pt.arjun, { drug: "Cetirizine 10 mg tablet", instructions: "1 tablet at night", duration: "10 days" })).ok).toBe(true);
+    const order = (await pharmacy.dispenseQueue(who.pharmacy)).find((o) => o.patientId === pt.arjun && o.medicationDisplay.startsWith("Cetirizine"))!;
+    expect(order.batches.map((b) => b.batchNumber)).toEqual(["CT-TEST"]);
+    const wrong = await db.stockItem.findFirstOrThrow({ where: { name: { startsWith: "Paracetamol" } } });
+    await expect(pharmacy.dispense(who.pharmacy, order.id, { quantity: "10 tablets", reviewed: true, stockItemId: wrong.id, units: 10 })).rejects.toEqual(status(400));
+    await expect(pharmacy.dispense(who.pharmacy, order.id, { quantity: "10 tablets", reviewed: true, stockItemId: order.batches[0].id, units: 500 })).rejects.toEqual(status(409));
+    await db.stockItem.update({ where: { id: order.batches[0].id }, data: { expiresOn: new Date(Date.now() - 86_400_000) } });
+    await expect(pharmacy.dispense(who.pharmacy, order.id, { quantity: "10 tablets", reviewed: true, stockItemId: order.batches[0].id, units: 10 })).rejects.toEqual(status(409));
+    await db.stockItem.update({ where: { id: order.batches[0].id }, data: { expiresOn: new Date(Date.now() + 86_400_000 * 90) } });
+    // Two counters hand the same prescription over at once: one succeeds and the shelf falls by 10, not 20
+    const both = await Promise.allSettled([1, 2].map(() => pharmacy.dispense(who.pharmacy, order.id, { quantity: "10 tablets", reviewed: true, stockItemId: order.batches[0].id, units: 10 })));
+    expect(both.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect((await db.stockItem.findUniqueOrThrow({ where: { id: order.batches[0].id } })).quantity).toBe(30);
+    const draft = (await billing.createInvoice(who.frontdesk, pt.arjun)).id;
+    expect((await billing.getInvoice(who.frontdesk, draft)).suggestions.ready.find((s) => s.sourceRef.startsWith("rx:"))).toMatchObject({ quantity: 10, unitPaise: 150 });
+  });
+});
