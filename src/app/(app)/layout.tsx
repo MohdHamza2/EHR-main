@@ -11,7 +11,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const actor = await requireUser();
   if (actor.role === "PATIENT") redirect("/portal");
   const [me, counts] = await Promise.all([db.user.findUnique({ where: { id: actor.id }, select: { mustChangePassword: true } }), workCounts(actor)]);
-  if (me?.mustChangePassword) redirect("/account");
+  if (me?.mustChangePassword || actor.mustEnrolTwoFactor) redirect("/account");
 
   const items = [
     { href: "/", label: "Today" },
@@ -33,7 +33,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <p className="font-medium">{actor.name}</p>
           <p className="hint">{ROLE_LABEL[actor.role]}</p>
           <div className="mt-2 flex gap-4">
-            <Link href="/account" className="font-medium text-primary underline-offset-4 hover:underline">Password</Link>
+            <Link href="/account" className="font-medium text-primary underline-offset-4 hover:underline">Account</Link>
             <SignOutButton />
           </div>
         </div>

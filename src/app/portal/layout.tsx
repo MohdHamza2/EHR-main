@@ -12,7 +12,7 @@ export default async function PortalLayout({ children }: { children: React.React
     db.user.findUnique({ where: { id: actor.id }, select: { mustChangePassword: true } }),
     actor.patientId ? db.message.count({ where: { fromPatient: false, readAt: null, thread: { patientId: actor.patientId } } }) : 0,
   ]);
-  if (me?.mustChangePassword) redirect("/account");
+  if (me?.mustChangePassword || actor.mustEnrolTwoFactor) redirect("/account");
   return (
     <div className="mx-auto min-h-screen max-w-4xl p-4">
       <IdleLogout />

@@ -4,7 +4,7 @@ import { ROLE_LABEL } from "@/lib/auth/roles";
 import { cn, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill } from "@/components/tone";
-import { createUserAction, resetPasswordAction, setUserActiveAction } from "@/app/actions";
+import { createUserAction, resetPasswordAction, resetTwoFactorAction, setUserActiveAction, verifyAuditAction } from "@/app/actions";
 import { auditLog, listUsers, systemHealth } from "@/server/admin";
 
 export const metadata = { title: "Administration" };
@@ -59,9 +59,11 @@ async function Users() {
                   <Pill tone={u.isActive ? "green" : "slate"}>{u.isActive ? "active" : "deactivated"}</Pill>
                   {u.lockedUntil && u.lockedUntil > new Date() && <Pill tone="red">locked</Pill>}
                   {u.mustChangePassword && <Pill tone="amber">temporary password</Pill>}
+                  {u.totpEnabledAt && <Pill tone="green">two-step</Pill>}
                 </td>
                 <td className="space-x-2 text-right">
                   <ActionButton action={resetPasswordAction.bind(null, u.id)} confirm={`Reset the password for ${u.name}?`}>Reset password</ActionButton>
+                  {u.totpEnabledAt && u.id !== actor.id && <ActionButton action={resetTwoFactorAction.bind(null, u.id)} confirm={`Remove two-step sign-in for ${u.name}? Use this only when they have lost their phone and you have confirmed who they are.`}>Reset two-step</ActionButton>}
                   {u.id !== actor.id && <ActionButton action={setUserActiveAction.bind(null, u.id, !u.isActive)} confirm={u.isActive ? `Deactivate ${u.name}? They will be signed out within 5 minutes.` : undefined}>{u.isActive ? "Deactivate" : "Reactivate"}</ActionButton>}
                 </td>
               </tr>
@@ -80,7 +82,8 @@ async function Audit({ q, page }: { q: string; page: number }) {
   return (
     <section className="panel space-y-3" aria-labelledby="audit">
       <h2 id="audit">Audit log ({total} events)</h2>
-      <p className="hint">Every read and change of patient data is recorded here with who did it and from where. Entries cannot be edited or deleted from the application.</p>
+      <p className="hint">Every read and change of patient data is recorded here with who did it and from where. Entries cannot be edited or deleted from the application, and each one carries a fingerprint of the entry before it.</p>
+      <div className="flex justify-start"><ActionButton action={verifyAuditAction}>Check the log has not been altered</ActionButton></div>
       <form className="flex gap-2" role="search"><input type="hidden" name="tab" value="audit" /><label htmlFor="q" className="sr-only">Filter</label><input id="q" name="q" defaultValue={q} placeholder="Filter by person, action or record type" className="field max-w-sm" /><button className="h-10 rounded-md border border-input bg-white px-4 text-sm font-medium hover:bg-accent">Filter</button></form>
       {rows.length === 0 ? <Empty>No events match.</Empty> : (
         <div className="overflow-x-auto">

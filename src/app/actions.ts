@@ -126,6 +126,23 @@ export const archivePatientAction = async (id: string): Promise<S> => {
   if (r.ok) redirect("/patients");
   return r;
 };
+export const beginTwoFactorAction = async (): Promise<S> => attempt((a) => admin.beginTwoFactor(a), { revalidate: "/account" });
+export const confirmTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
+  attempt((a) => admin.confirmTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is on." });
+export const disableTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
+  attempt((a) => admin.disableTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is off." });
+export const resetTwoFactorAction = async (userId: string): Promise<S> =>
+  attempt((a) => admin.resetTwoFactor(a, userId), { revalidate: "/admin", message: "Two-step sign-in removed. They sign in with their password and can set it up again." });
+export async function verifyAuditAction(): Promise<S> {
+  const r = await attempt((a) => admin.verifyAuditChain(a));
+  if (!r.ok || !r.data) return { error: r.error };
+  const d = r.data;
+  const legacy = d.legacy ? ` ${d.legacy} older entries were written before fingerprints existed and are not covered.` : "";
+  return d.intact
+    ? { ok: true, message: `Intact: ${d.checked} entries verified.${legacy} Latest fingerprint (entry ${d.headSeq}): ${d.head?.slice(0, 16) ?? "none"}. Note it somewhere outside this system to detect removal of the newest entries.` }
+    : { error: `The audit log has been altered: entry ${d.brokenAt} does not match its fingerprint. ${d.checked} earlier entries are intact.` };
+}
+
 export async function changePasswordAction(_: S, fd: FormData): Promise<S> {
   if (fd.get("next") !== fd.get("confirm")) return { error: "The two new passwords do not match." };
   const r = await attempt((a) => admin.changeOwnPassword(a, fields(fd)));
