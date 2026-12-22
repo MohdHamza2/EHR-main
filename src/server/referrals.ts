@@ -20,6 +20,7 @@ const referralInput = ask.extend({
 
 export async function createReferral(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "referrals:write");
+  await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   const i = referralInput.parse(raw);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
   const r = await db.referral.create({ data: { patientId, ...i, referredById: actor.id, referredByName: actor.name } });
@@ -32,6 +33,9 @@ export async function closeReferral(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "referrals:write");
   const i = z.object({ outcome: optional(2000), cancel: z.preprocess((v) => v === "true", z.boolean()) }).parse(raw);
   if (!i.cancel && !i.outcome) throw new AppError("Write what the specialist advised.", 400);
+  const before = await db.referral.findUnique({ where: { id }, select: { patientId: true } });
+  if (!before) throw notFound("Referral not found.");
+  await assertChartAccess(actor, before.patientId);
   const { count } = await db.referral.updateMany({ where: { id, status: "SENT" }, data: { status: i.cancel ? "CANCELLED" : "COMPLETED", outcome: i.outcome, completedAt: new Date() } });
   if (!count) throw new AppError("This referral is already closed.", 409);
   const r = await db.referral.findUniqueOrThrow({ where: { id }, select: { patientId: true } });

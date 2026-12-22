@@ -11,6 +11,8 @@ import { suggestReply } from "@/server/messages";
 import * as ward from "@/server/inpatient";
 import * as pharmacy from "@/server/pharmacy";
 import * as referrals from "@/server/referrals";
+import { orderLabs } from "@/server/lab";
+import { saveNote } from "@/server/notes";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
@@ -95,12 +97,21 @@ describe("restricted records", () => {
     await expect(ward.staysOf(dr, pt.lakshmi)).rejects.toEqual(status(RESTRICTED));
     await expect(referrals.referralsOf(dr, pt.lakshmi)).rejects.toEqual(status(RESTRICTED));
     await expect(setRestricted(dr, pt.lakshmi, false), "lifting the restriction is not a way round it").rejects.toEqual(status(RESTRICTED));
+    // nothing is written to the record either: no stay, referral, test order or note
+    await expect(ward.admit(dr, pt.lakshmi, {})).rejects.toEqual(status(RESTRICTED));
+    await expect(referrals.createReferral(dr, pt.lakshmi, {})).rejects.toEqual(status(RESTRICTED));
+    await expect(orderLabs(dr, pt.lakshmi, {})).rejects.toEqual(status(RESTRICTED));
+    await expect(saveNote(dr, pt.lakshmi, {}, false)).rejects.toEqual(status(RESTRICTED));
 
     // on the ward board the patient and the early-warning score stay visible, the reason for admission does not
     const bed = (await ward.freeBeds(who["nurse.priya"]))[0].id;
     const stay = await ward.admit(who["nurse.priya"], pt.lakshmi, { bedId: bed, reason: "Diabetic ketoacidosis" });
     const seen = (await ward.bedBoard(dr)).flatMap((w) => w.beds).find((b) => b.id === bed)?.stay;
     expect([seen?.patient.id, seen?.reason]).toEqual([pt.lakshmi, "Restricted record"]);
+    const summary = { disposition: "HOME", dischargeSummary: "Ketoacidosis treated with fluids and insulin. Eating and drinking. Sugars stable.", followUp: "Diabetes clinic in one week" };
+    const spare = (await ward.freeBeds(who["nurse.priya"]))[0].id;
+    await expect(ward.transfer(dr, stay.id, { bedId: spare })).rejects.toEqual(status(RESTRICTED));
+    await expect(ward.discharge(dr, stay.id, summary)).rejects.toEqual(status(RESTRICTED));
     expect((await ward.bedBoard(who["nurse.priya"])).flatMap((w) => w.beds).find((b) => b.id === bed)?.stay?.reason).toBe("Diabetic ketoacidosis");
 
     // waiting results: whose and how serious, not what
@@ -111,7 +122,7 @@ describe("restricted records", () => {
     expect((await unacknowledgedResults(who["nurse.priya"])).some((r) => r.patientId === pt.lakshmi && r.testName === "Potassium" && !r.hidden)).toBe(true);
 
     await breakGlass(dr, pt.lakshmi, { reason: "Discharging her and lifting the restriction" });
-    await ward.discharge(dr, stay.id, { disposition: "HOME", dischargeSummary: "Ketoacidosis treated with fluids and insulin. Eating and drinking. Sugars stable.", followUp: "Diabetes clinic in one week" });
+    await ward.discharge(dr, stay.id, summary);
     await setRestricted(dr, pt.lakshmi, false);
     expect((await ward.staysOf(dr, pt.lakshmi)).length).toBe(1);
   });

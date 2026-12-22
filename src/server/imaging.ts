@@ -120,14 +120,30 @@ export async function listStudies(actor: Actor, patientId: string) {
 }
 
 /** One stored picture, for the image route. */
+// Scrolling a series loads every slice, several at once: one entry per person per study every ten minutes, instead of hundreds for one look.
+// Requests that arrive together share one check, so they cannot each find "nothing logged yet" and each write an entry.
+// If the entry cannot be written, every one of those requests fails and no image is served.
+const viewing = new Map<string, Promise<void>>();
+function seriesViewed(actor: Actor, studyId: string, patientId: string) {
+  const key = `${actor.id}:${studyId}`;
+  let check = viewing.get(key);
+  if (!check) {
+    check = (async () => {
+      const seen = await db.auditEvent.findFirst({ where: { userId: actor.id, action: "imaging.image.view", resourceId: studyId, occurredAt: { gt: new Date(Date.now() - 600_000) } }, select: { id: true } });
+      if (!seen) await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: studyId, patientId });
+    })().finally(() => viewing.delete(key));
+    viewing.set(key, check);
+  }
+  return check;
+}
+
 export async function imageBytes(actor: Actor, imageId: string) {
   authorize(actor, "imaging:read");
   const img = await db.imagingImage.findFirst({ where: { id: imageId, study: { patient: { deletedAt: null } } }, select: { mime: true, bytes: true, study: { select: { id: true, patientId: true } } } });
   if (!img) throw notFound("Image not found.");
   await assertChartAccess(actor, img.study.patientId);
-  // Scrolling a series loads every slice: one entry per person per study every ten minutes, instead of hundreds for one look.
-  const seen = img.mime === "application/dicom" && await db.auditEvent.findFirst({ where: { userId: actor.id, action: "imaging.image.view", resourceId: img.study.id, occurredAt: { gt: new Date(Date.now() - 600_000) } }, select: { id: true } });
-  if (!seen) await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: img.study.id, patientId: img.study.patientId });
+  if (img.mime === "application/dicom") await seriesViewed(actor, img.study.id, img.study.patientId);
+  else await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: img.study.id, patientId: img.study.patientId });
   return { mime: img.mime, bytes: img.bytes };
 }
 

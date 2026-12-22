@@ -61,6 +61,7 @@ export async function briefChart(actor: Actor, patientId: string) {
 /** Save a new note as a draft, or sign it straight away. Each note gets its own encounter. */
 export async function saveNote(actor: Actor, patientId: string, raw: unknown, sign: boolean) {
   authorize(actor, "notes:write");
+  await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   if (sign) authorize(actor, "notes:sign");
   const n = noteInput.parse(raw);
   // Whether the note began as an AI draft is taken from our own log, not from the form the browser sent.

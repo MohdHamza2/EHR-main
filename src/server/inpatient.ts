@@ -103,6 +103,7 @@ const admitInput = z.object({
 
 export async function admit(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
+  await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   const i = admitInput.parse(raw);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
   const bed = await db.bed.findFirst({ where: { id: i.bedId, status: "AVAILABLE", ward: { isActive: true } }, include: { ward: { select: { name: true } } } });
@@ -125,6 +126,7 @@ export async function transfer(actor: Actor, id: string, raw: unknown) {
   const i = z.object({ bedId: z.string().min(1, "Choose a bed"), reason: optional(200) }).parse(raw);
   const stay = await openStay(id);
   if (!stay) throw new AppError("This stay has ended or does not exist.", 409);
+  await assertChartAccess(actor, stay.patientId);
   const to = await db.bed.findFirst({ where: { id: i.bedId, status: "AVAILABLE", ward: { isActive: true } }, include: { ward: { select: { name: true } } } });
   if (!to || to.id === stay.bedId) throw new AppError("That bed is not available. Choose another.", 409);
   const from = `${stay.bed.ward.name} bed ${stay.bed.label}`, dest = `${to.ward.name} bed ${to.label}`;
@@ -154,6 +156,7 @@ export async function discharge(actor: Actor, id: string, raw: unknown) {
   const i = dischargeInput.parse(raw);
   const stay = await openStay(id);
   if (!stay) throw new AppError("This stay has already ended.", 409);
+  await assertChartAccess(actor, stay.patientId);
   // One step, and only if the patient is still in the bed we read: a move in between must not leave the wrong bed marked for cleaning
   const count = await db.$transaction(async (tx) => {
     const ended = await tx.admission.updateMany({

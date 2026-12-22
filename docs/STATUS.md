@@ -56,7 +56,7 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | `npm audit` | 0 known vulnerabilities |
 | Page timings in the browser test | main screens answered in 17 to 41 ms and loaded in under 100 ms, one user, local machine |
 | AI evaluation | unchanged from 1.1, see [AI.md](AI.md) |
-| Security review of the 1.2.0 code | 23 findings, none critical: 20 fixed, 1 partly, 2 open; see [SECURITY.md](SECURITY.md) |
+| Security review of the 1.2.0 code | 23 findings, none critical: 20 fixed, 1 partly, 2 open; 2 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | GitHub checks | run on the pull request; read the result there |
 
 ## Not checked
@@ -70,7 +70,7 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 ## Known limitations
 
 - Any clinician can open any unrestricted chart; access is by role, audited and shown to the patient. There are no care teams.
-- A restricted patient still appears by name on the ward board, the deteriorating-patient list and the results list; the billing desk sees the names of services it bills.
+- A restricted patient still appears by name on the ward board, the deteriorating-patient list and the results list; the inbox, schedule and registration details are not behind the restriction; the billing desk sees the names of services it bills.
 - An administrator can create or reset accounts, and so could sign in as someone else; it is audited. Password reset to the owner by email or SMS is not built.
 - The laboratory, pharmacy and ward lists are audited as one list view, not per patient shown.
 - DICOM: uncompressed greyscale single-frame files only; images are stored in the database.

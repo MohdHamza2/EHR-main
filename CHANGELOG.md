@@ -33,7 +33,7 @@ Branch `feat/hospital-platform`, on top of 1.1.0. Nothing from 1.1.0 was removed
 
 ### Security
 
-- A third independent review of the 1.2.0 code found no critical issues, 5 high, 5 medium and 13 low. Twenty are fixed, one is partly fixed and two are left open with the reason; the table is in [docs/SECURITY.md](docs/SECURITY.md). The most serious: an HL7 message for several patients was filed under the first; a restriction could be lifted without a reason; a crafted DICOM file could exhaust memory; a stock batch was matched by the first word of the medicine's name.
+- A third independent review of the 1.2.0 code found no critical issues, 5 high, 5 medium and 13 low. Twenty are fixed, one is partly fixed and two are left open with the reason; the table is in [docs/SECURITY.md](docs/SECURITY.md). Two more were found on the pull request (stay, referral, lab-order and note writes did not ask for access to a restricted record; simultaneous image requests each wrote a log entry) and are fixed. The most serious: an HL7 message for several patients was filed under the first; a restriction could be lifted without a reason; a crafted DICOM file could exhaust memory; a stock batch was matched by the first word of the medicine's name.
 
 ### Changed
 
