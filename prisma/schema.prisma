@@ -32,6 +32,12 @@ model User {
   organizationId String?
   organization   Organization? @relation(fields: [organizationId], references: [id])
 
+  // Brute-force protection
+  failedLoginCount   Int       @default(0)
+  lockedUntil        DateTime?
+  mustChangePassword Boolean   @default(false) // set when an admin issues a temporary password
+  sessionVersion     Int       @default(0) // raised on password change, reset or deactivation: ends every open session
+
   // Audit
   createdById String?
   updatedById String?
@@ -131,6 +137,7 @@ model Practitioner {
   organization   Organization? @relation(fields: [organizationId], references: [id])
   patients       Patient[]     @relation("PrimaryPhysician")
   encounters     Encounter[]
+  appointments   Appointment[]
 
   @@index([identifier])
   @@index([lastName])
@@ -142,10 +149,9 @@ model Patient {
   id  String @id @default(cuid())
   mrn String @unique // Medical Record Number
 
-  // FHIR Identifiers
-  ssn            String? @unique
-  driversLicense String?
-  passportNumber String?
+  // National health ID (India ABHA). Government IDs such as SSN/Aadhaar are deliberately not stored.
+  abhaId     String? @unique
+  bloodGroup String?
 
   // Name
   firstName     String
@@ -173,7 +179,8 @@ model Patient {
   communicationPreference CommunicationPreference @default(EMAIL)
 
   // Status
-  status PatientStatus @default(ACTIVE)
+  status    PatientStatus @default(ACTIVE)
+  deletedAt DateTime? // soft delete: clinical records are never hard-deleted
 
   // Photo
   photoUrl String?
@@ -203,13 +210,17 @@ model Patient {
   portalUser User[]
 
   // Clinical
-  encounters   Encounter[]
-  observations Observation[]
-  conditions   Condition[]
-  allergies    AllergyIntolerance[]
-  medications  MedicationRequest[]
-  documents    DocumentReference[]
-  prescriptions Prescription[]
+  encounters    Encounter[]
+  observations  Observation[]
+  conditions    Condition[]
+  allergies     AllergyIntolerance[]
+  medications   MedicationRequest[]
+  documents     DocumentReference[]
+  appointments  Appointment[]
+  labResults    LabResult[]
+  notes         ClinicalNote[]
+  threads       MessageThread[]
+  immunizations Immunization[]
 
   @@index([mrn])
   @@index([lastName])
@@ -219,7 +230,6 @@ model Patient {
   @@index([status])
   @@index([primaryPhysicianId])
   @@index([organizationId])
-  @@index([ssn])
 }
 
 enum Gender {
@@ -292,7 +302,7 @@ model PatientAddress {
   district   String? // County/Parish
   state      String
   postalCode String
-  country    String  @default("US")
+  country    String  @default("IN")
 
   periodStart DateTime?
   periodEnd   DateTime?
@@ -435,7 +445,6 @@ model InsurancePolicy {
   subscriberName         String
   subscriberRelationship String    @default("Self")
   subscriberDOB          DateTime?
-  subscriberSSN          String?
 
   // Coverage dates
   coverageStartDate DateTime?
@@ -496,6 +505,7 @@ model Encounter {
 
   // Relations
   observations Observation[]
+  note         ClinicalNote?
 
   @@index([patientId])
   @@index([practitionerId])
@@ -848,6 +858,7 @@ model AuditEvent {
   // What
   resourceType String // Patient, Encounter, etc.
   resourceId   String?
+  patientId    String? // whose record was touched: powers the patient-visible access log
 
   // When
   occurredAt DateTime @default(now())
@@ -868,445 +879,220 @@ model AuditEvent {
   @@index([userId])
   @@index([resourceType])
   @@index([resourceId])
+  @@index([patientId])
   @@index([occurredAt])
   @@index([type])
 }
 
+// ─── Scheduling ───────────────────────────────────────────────────────────────
+model Appointment {
+  id String @id @default(cuid())
 
-// ─── Clinical Data Models ──────────────────────────────────────────────────
-model ClinicalDiagnosis {
-  id          String   @id @default(cuid())
-  slug        String   @unique
-  name        String
-  icd10       String
-  system      String
-  severity    String
-  prevalence  String
-  notes       String?  @db.Text
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
 
-  symptoms    String[]
-  redFlags    String[]
+  practitionerId String?
+  practitioner   Practitioner? @relation(fields: [practitionerId], references: [id])
 
-  medications ClinicalMedication[]
-  labTests    ClinicalLabTest[]
-  imaging     ClinicalImaging[]
-  referrals   ClinicalReferral[]
+  start       DateTime
+  durationMin Int               @default(15)
+  reason      String
+  type        AppointmentType   @default(IN_PERSON)
+  status      AppointmentStatus @default(BOOKED)
+  notes       String?
 
+  createdById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  @@index([system])
-  @@index([severity])
-}
-
-model ClinicalMedication {
-  id            String             @id @default(cuid())
-  drug          String
-  dose          String
-  route         String
-  frequency     String
-  duration      String
-  notes         String?
-  diagnosisId   String
-  diagnosis     ClinicalDiagnosis  @relation(fields: [diagnosisId], references: [id], onDelete: Cascade)
-}
-
-model ClinicalLabTest {
-  id            String             @id @default(cuid())
-  name          String
-  code          String
-  urgency       String
-  reason        String
-  diagnosisId   String
-  diagnosis     ClinicalDiagnosis  @relation(fields: [diagnosisId], references: [id], onDelete: Cascade)
-}
-
-model ClinicalImaging {
-  id            String             @id @default(cuid())
-  type          String
-  region        String
-  urgency       String
-  reason        String
-  diagnosisId   String
-  diagnosis     ClinicalDiagnosis  @relation(fields: [diagnosisId], references: [id], onDelete: Cascade)
-}
-
-model ClinicalReferral {
-  id            String             @id @default(cuid())
-  specialty     String
-  urgency       String
-  reason        String
-  diagnosisId   String
-  diagnosis     ClinicalDiagnosis  @relation(fields: [diagnosisId], references: [id], onDelete: Cascade)
-}
-
-// ─── Med-Gemini Prescription System Models ─────────────────────────────────
-
-// Drug/Medication Catalog with Inventory
-model DrugCatalog {
-  id                String   @id @default(cuid())
-  rxcui             String   @unique // RxNorm Concept Unique Identifier
-  ndc               String?  // National Drug Code
-  
-  // Names
-  genericName       String
-  brandNames        String[] // Array of brand names
-  
-  // Form & Strength
-  strength          String   // e.g., "500mg", "10mg/5ml"
-  dosageForm        String   // tablet, capsule, injection, etc.
-  route             String   // oral, IV, topical, etc.
-  
-  // Classification
-  therapeuticClass  String   // e.g., "Biguanide / Antidiabetic"
-  pharmacologicClass String? // e.g., "Alpha-Glucosidase Inhibitor"
-  deaSchedule       String?  // I, II, III, IV, V or null
-  
-  // Clinical Info
-  indications       String[] // Approved uses
-  contraindications String[] // When NOT to use
-  sideEffects       String[] // Common side effects
-  blackBoxWarning   String?  // FDA black box warning text
-  
-  // Dosing Guidelines
-  maxDailyDose      String?  // e.g., "2550mg/day"
-  renalDosing       Json?    // { "eGFR >= 45": "no adjustment", "eGFR < 30": "contraindicated" }
-  hepaticDosing     Json?    // Hepatic adjustment guidelines
-  pediatricDosing   Json?    // Pediatric dosing
-  geriatricNotes    String?  // Special considerations for elderly
-  
-  // Monitoring
-  monitoringParams  String[] // What to monitor (e.g., "eGFR", "LFTs")
-  
-  // Inventory
-  stockQuantity     Int      @default(0)
-  reorderLevel      Int      @default(50)
-  unitPrice         Decimal  @db.Decimal(10, 2)
-  
-  // Formulary
-  formularyStatus   FormularyStatus @default(FORMULARY)
-  priorAuthRequired Boolean  @default(false)
-  
-  // Guideline Reference
-  guidelineRef      String?  // e.g., "ADA 2024: First-line for T2DM"
-  
-  // Status
-  isActive          Boolean  @default(true)
-  
-  // Timestamps
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
-  
-  // Relations
-  interactionsA     DrugInteraction[] @relation("DrugA")
-  interactionsB     DrugInteraction[] @relation("DrugB")
-  prescriptionItems PrescriptionItem[]
-  refillRequests    RefillRequest[]
-  
-  @@index([genericName])
-  @@index([therapeuticClass])
-  @@index([formularyStatus])
-}
-
-enum FormularyStatus {
-  FORMULARY
-  NON_FORMULARY
-  RESTRICTED
-  SPECIALTY
-}
-
-// Drug-Drug Interactions
-model DrugInteraction {
-  id              String   @id @default(cuid())
-  
-  // Drugs involved
-  drugAId         String
-  drugA           DrugCatalog @relation("DrugA", fields: [drugAId], references: [id])
-  drugAName       String   // Denormalized for quick access
-  
-  drugBId         String
-  drugB           DrugCatalog @relation("DrugB", fields: [drugBId], references: [id])
-  drugBName       String   // Denormalized for quick access
-  
-  // Interaction details
-  severity        InteractionSeverity
-  mechanism       String   // How the interaction occurs
-  clinicalEffect  String   // What happens clinically
-  recommendation  String   // What to do
-  monitoringReq   String?  // Required monitoring
-  
-  // Evidence
-  evidenceLevel   EvidenceLevel @default(MODERATE)
-  references      String[] // Literature references
-  
-  // Status
-  isActive        Boolean  @default(true)
-  verifiedAt      DateTime?
-  verifiedBy      String?
-  
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  
-  @@unique([drugAId, drugBId])
-  @@index([severity])
-}
-
-enum InteractionSeverity {
-  MAJOR
-  MODERATE
-  MINOR
-  UNKNOWN
-}
-
-enum EvidenceLevel {
-  HIGH
-  MODERATE
-  LOW
-  THEORETICAL
-}
-
-// AI-Generated Prescriptions
-model Prescription {
-  id               String   @id @default(cuid())
-  rxNumber         String   @unique // Auto-generated Rx number
-  
-  // Patient & Provider
-  patientId        String
-  patient          Patient  @relation(fields: [patientId], references: [id])
-  prescriberId     String?
-  prescriberName   String
-  
-  // Clinical Context
-  diagnosis        String   // Primary diagnosis
-  icdCode          String?  // ICD-10 code
-  symptoms         String[] // Reported symptoms
-  
-  // AI Context
-  conversationCtx  String?  @db.Text // Voice transcript
-  aiConfidence     Float?   // AI suggestion confidence %
-  aiModel          String?  // Med-Gemini version
-  aiWarnings       String[] // AI-generated warnings
-  
-  // Safety Checks
-  interactionsFlag Boolean  @default(false)
-  allergyFlag      Boolean  @default(false)
-  renalAdjustment  Boolean  @default(false)
-  hepaticAdjustment Boolean @default(false)
-  overrideReason   String?  // If safety alert was overridden
-  
-  // Status
-  status           PrescriptionStatus @default(DRAFT)
-  signedAt         DateTime?
-  sentToPharmacy   DateTime?
-  pharmacyName     String?
-  pharmacyNpi      String?
-  
-  // General Instructions
-  instructions     String?
-  
-  // Timestamps
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
-  
-  // Relations
-  items            PrescriptionItem[]
-  
+  @@index([start])
   @@index([patientId])
-  @@index([prescriberId])
-  @@index([status])
-  @@index([createdAt])
+  @@index([practitionerId, start])
 }
 
-enum PrescriptionStatus {
+enum AppointmentType {
+  IN_PERSON
+  TELEHEALTH
+}
+
+enum AppointmentStatus {
+  REQUESTED
+  BOOKED
+  ARRIVED
+  FULFILLED
+  CANCELLED
+  NOSHOW
+}
+
+// ─── Visit documentation ──────────────────────────────────────────────────────
+model ClinicalNote {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+
+  encounterId String?    @unique
+  encounter   Encounter? @relation(fields: [encounterId], references: [id])
+
+  authorId   String
+  authorName String
+  status     NoteStatus @default(DRAFT)
+
+  subjective String @default("") @db.Text
+  objective  String @default("") @db.Text
+  assessment String @default("") @db.Text
+  plan       String @default("") @db.Text
+
+  transcript     String? @db.Text // source conversation the note was drafted from
+  patientSummary String? @db.Text // plain-language after-visit summary, shown in the portal once signed
+
+  aiModel    String? // null = written by hand
+  ungrounded Int     @default(0) // AI statements with no supporting evidence at draft time
+
+  signedAt  DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([patientId, createdAt])
+  @@index([status])
+}
+
+enum NoteStatus {
   DRAFT
-  PENDING_REVIEW
   SIGNED
-  SENT_TO_PHARMACY
-  PARTIALLY_FILLED
-  FILLED
-  CANCELLED
-  EXPIRED
 }
 
-// Prescription Line Items
-model PrescriptionItem {
-  id               String   @id @default(cuid())
-  
-  // Parent Prescription
-  prescriptionId   String
-  prescription     Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
-  
-  // Medication
-  drugId           String?
-  drug             DrugCatalog? @relation(fields: [drugId], references: [id])
-  medicationName   String   // Denormalized
-  medicationCode   String?  // RxNorm code
-  
-  // Dosing
-  dose             String   // e.g., "500mg", "1 tablet"
-  frequency        String   // e.g., "twice daily", "every 8 hours"
-  route            String   // e.g., "oral", "IV"
-  duration         String   // e.g., "30 days", "ongoing"
-  
-  // Quantity
-  quantity         Int
-  quantityUnit     String   @default("tablets")
-  daysSupply       Int?
-  refillsAllowed   Int      @default(0)
-  
-  // Dose Adjustments
-  originalDose     String?  // If dose was adjusted
-  adjustmentReason String?  // e.g., "renal impairment"
-  
-  // Instructions
-  sig              String?  // Full sig line
-  patientInstructions String? // Patient-friendly instructions
-  
-  // DAW
-  dispenseAsWritten Boolean @default(false)
-  
-  createdAt        DateTime @default(now())
-  
-  @@index([prescriptionId])
-  @@index([drugId])
-}
-
-// Refill Request Queue
-model RefillRequest {
-  id               String   @id @default(cuid())
-  
-  // Patient
-  patientId        String
-  patientName      String   // Denormalized
-  
-  // Medication
-  drugId           String?
-  drug             DrugCatalog? @relation(fields: [drugId], references: [id])
-  medicationName   String
-  dose             String
-  
-  // Original Prescription
-  originalRxNumber String?
-  lastFilledDate   DateTime?
-  daysSupply       Int?
-  refillsRemaining Int      @default(0)
-  
-  // Pharmacy
-  pharmacyName     String
-  pharmacyPhone    String?
-  pharmacyFax      String?
-  
-  // Request Details
-  requestedAt      DateTime @default(now())
-  requestSource    RefillSource @default(PATIENT)
-  urgency          String?  // routine, urgent
-  patientNotes     String?
-  
-  // Review
-  status           RefillStatus @default(PENDING)
-  reviewedAt       DateTime?
-  reviewedBy       String?
-  reviewerNotes    String?
-  denialReason     String?
-  
-  // Pharmacy Transmission
-  sentAt           DateTime?
-  transmissionMethod String? // escript, fax, phone
-  confirmationNumber String?
-  
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
-  
-  @@index([patientId])
-  @@index([status])
-  @@index([requestedAt])
-}
-
-enum RefillSource {
-  PATIENT
-  PHARMACY
-  CAREGIVER
-  AUTO_REFILL
-}
-
-enum RefillStatus {
-  PENDING
-  UNDER_REVIEW
-  APPROVED
-  DENIED
-  SENT_TO_PHARMACY
-  COMPLETED
-  CANCELLED
-}
-
-// Patient Lab Results (for dose adjustments)
+// ─── Lab results (with closed-loop acknowledgement) ───────────────────────────
 model LabResult {
-  id               String   @id @default(cuid())
-  
-  // Patient
-  patientId        String
-  
-  // Lab Info
-  labName          String   // e.g., "Basic Metabolic Panel"
-  loincCode        String?  // LOINC code
-  
-  // Result
-  testName         String   // e.g., "eGFR", "Creatinine", "A1c"
-  value            Float
-  unit             String   // e.g., "mL/min/1.73m2", "mg/dL"
-  referenceRange   String?  // e.g., "60-120"
-  interpretation   String?  // Normal, High, Low, Critical
-  
-  // Context
-  collectedAt      DateTime
-  reportedAt       DateTime @default(now())
-  performingLab    String?
-  orderingProvider String?
-  
-  // Flags
-  isCritical       Boolean  @default(false)
-  isAbnormal       Boolean  @default(false)
-  
-  // Notes
-  notes            String?
-  
-  createdAt        DateTime @default(now())
-  
-  @@index([patientId])
-  @@index([testName])
-  @@index([collectedAt])
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+
+  testName       String // e.g. "HbA1c"
+  loincCode      String?
+  value          Float
+  unit           String
+  referenceLow   Float?
+  referenceHigh  Float?
+  interpretation String  @default("normal") // normal | low | high | critical
+  isAbnormal     Boolean @default(false)
+  isCritical     Boolean @default(false)
+
+  collectedAt   DateTime
+  reportedAt    DateTime @default(now())
+  performingLab String?
+  notes         String?
+
+  // Safety net: an abnormal result stays on the worklist until a clinician acknowledges it
+  acknowledgedAt     DateTime?
+  acknowledgedById   String?
+  acknowledgedByName String?
+
+  recordedById String?
+  createdAt    DateTime @default(now())
+
+  @@index([patientId, collectedAt])
+  @@index([isAbnormal, acknowledgedAt])
 }
 
-// Prescription Analytics for PowerBI
-model PrescriptionAnalytics {
-  id               String   @id @default(cuid())
-  
-  // Identifiers
-  prescriptionId   String?
-  patientId        String
-  providerId       String?
-  
-  // Event
-  eventType        String   // rx_created, rx_signed, ai_suggestion, interaction_alert, override
-  eventData        Json?    // Additional event-specific data
-  
-  // AI Metrics
-  aiModel          String?
-  aiConfidence     Float?
-  suggestionAccepted Boolean?
-  processingTimeMs Int?
-  
-  // Safety Metrics
-  interactionCount Int      @default(0)
-  majorInteractions Int     @default(0)
-  alertsTriggered  Int      @default(0)
-  alertsOverridden Int      @default(0)
-  
-  // Timestamp
-  occurredAt       DateTime @default(now())
-  
+model Immunization {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+
+  vaccine    String
+  cvxCode    String?
+  occurredAt DateTime
+  lotNumber  String?
+  note       String?
+
+  recordedById String?
+  createdAt    DateTime @default(now())
+
   @@index([patientId])
-  @@index([providerId])
-  @@index([eventType])
-  @@index([occurredAt])
+}
+
+// ─── Secure messaging (patient <-> care team) ─────────────────────────────────
+model MessageThread {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+
+  subject  String
+  category ThreadCategory @default(GENERAL)
+  priority ThreadPriority @default(ROUTINE)
+  status   ThreadStatus   @default(OPEN)
+
+  triageReason String? // why this priority was assigned
+  triagedBy    String? // "rules" | "ai" | "staff"
+
+  messages  Message[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([status, priority])
+  @@index([patientId])
+}
+
+model Message {
+  id String @id @default(cuid())
+
+  threadId String
+  thread   MessageThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  senderId    String
+  senderName  String
+  fromPatient Boolean
+  body        String    @db.Text
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([threadId, createdAt])
+}
+
+enum ThreadCategory {
+  GENERAL
+  SYMPTOM
+  REFILL
+  RESULT
+  APPOINTMENT
+  BILLING
+}
+
+enum ThreadPriority {
+  ROUTINE
+  SOON
+  URGENT
+  EMERGENCY
+}
+
+enum ThreadStatus {
+  OPEN
+  CLOSED
+}
+
+// ─── AI governance: one row per model call, never the prompt or output text ───
+model AiInteraction {
+  id String @id @default(cuid())
+
+  userId       String?
+  patientId    String?
+  task         String // scribe | brief | explain | triage | letter
+  model        String
+  local        Boolean // true = inference ran on infrastructure we control
+  deidentified Boolean // true = identifiers were stripped before the call
+  promptChars  Int
+  outputChars  Int
+  latencyMs    Int
+  ungrounded   Int     @default(0)
+  outcome      String // ok | fallback | error
+
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([patientId])
+  @@index([task])
 }

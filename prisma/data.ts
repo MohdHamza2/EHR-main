@@ -1,4 +1,4 @@
-import { Diagnosis, Medication, LabTest, Imaging, Referral } from "../src/lib/clinicalEngine";
+import type { Diagnosis } from "../src/lib/clinicalEngine";
 export const DIAGNOSIS_DB: Diagnosis[] = [
   // ── RESPIRATORY ──────────────────────────────────────────────────────────────
   {
