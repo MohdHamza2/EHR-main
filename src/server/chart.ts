@@ -4,6 +4,8 @@ import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
 import { ACVPU, CONSCIOUSNESS, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
 import { careGaps } from "@/lib/clinical/careGaps";
+import { findLabTest } from "@/lib/clinical/catalog";
+import { sameUnit } from "@/lib/hl7";
 import { bmi, egfrCkdEpi2021, egfrTrend, fib4, kfre, news2, qsofa, type Sex, type Vitals } from "@/lib/clinical/scores";
 
 const DAY = 24 * 3600 * 1000;
@@ -67,7 +69,12 @@ async function readChart(patientId: string) {
 export type Chart = Awaited<ReturnType<typeof readChart>>;
 
 const latestVital = (chart: Chart, key: VitalKey) => chart.vitals.find((s) => s.values[key] !== undefined);
-const latestLab = (chart: Chart, name: string) => chart.labResults.find((l) => l.testName.toLowerCase() === name);
+/** True when a result is in the unit the catalogue (and so every formula here) expects. A creatinine typed in µmol/L read as mg/dL would give a wildly wrong kidney function. */
+export const inCatalogueUnit = (l: { testName: string; unit: string }) => {
+  const known = findLabTest(l.testName);
+  return !known || !l.unit || sameUnit(l.unit, known.unit);
+};
+const latestLab = (chart: Chart, name: string) => chart.labResults.find((l) => l.testName.toLowerCase() === name && inCatalogueUnit(l));
 
 /** Scores and care gaps computed from the chart. Pure, so it is unit-tested with plain objects. */
 export function derive(chart: Chart, now = new Date()) {
@@ -98,6 +105,7 @@ export function derive(chart: Chart, now = new Date()) {
   // Kidney trend: every eGFR on file, lab-reported or calculated from creatinine, one per day.
   const perDay = new Map<string, { at: Date; value: number }>();
   for (const l of [...chart.labResults].reverse()) {
+    if (!inCatalogueUnit(l)) continue;
     const name = l.testName.toLowerCase(), key = l.collectedAt.toISOString().slice(0, 10);
     if (name === "egfr") perDay.set(key, { at: l.collectedAt, value: l.value });
     else if (name === "creatinine" && sex && l.value > 0 && ageOn(chart.dateOfBirth, l.collectedAt) >= 18 && !perDay.has(key)) perDay.set(key, { at: l.collectedAt, value: egfrCkdEpi2021(l.value, ageOn(chart.dateOfBirth, l.collectedAt), sex) });

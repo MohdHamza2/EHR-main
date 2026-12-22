@@ -5,7 +5,7 @@ import { formatDate } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout } from "@/components/tone";
 import { SignOutButton } from "@/components/shell";
-import { beginTwoFactorAction, changePasswordAction, confirmTwoFactorAction, disableTwoFactorAction } from "@/app/actions";
+import { beginTwoFactorAction, changePasswordAction, confirmTwoFactorAction, disableTwoFactorAction, regenerateRecoveryCodesAction } from "@/app/actions";
 import { twoFactorState } from "@/server/admin";
 
 export const metadata = { title: "Your account" };
@@ -32,7 +32,15 @@ export default async function AccountPage() {
           <h2 id="tf">Two-step sign-in</h2>
           {tf.enabledAt ? (
             <>
-              <Callout tone="green" title={`On since ${formatDate(tf.enabledAt)}`}>Each time you sign in you enter a code from the authenticator app on your phone. Lost the phone? Ask an administrator to reset it.</Callout>
+              <Callout tone="green" title={`On since ${formatDate(tf.enabledAt)}`}>Each time you sign in you enter a code from the authenticator app on your phone. Lost the phone? Use one of your recovery codes, or ask an administrator to reset it.</Callout>
+              <p className="text-sm">{tf.recoveryLeft} recovery code{tf.recoveryLeft === 1 ? "" : "s"} left.{tf.recoveryLeft < 3 ? " Make new ones before they run out." : ""}</p>
+              <details>
+                <summary className="cursor-pointer text-sm font-medium text-primary">Make new recovery codes</summary>
+                <ActionForm action={regenerateRecoveryCodesAction} submit="Replace my recovery codes" variant="outline" className="mt-3">
+                  <p className="hint">The old codes stop working.</p>
+                  <div><label className="label" htmlFor="rc-current">Your password</label><input id="rc-current" name="current" type="password" autoComplete="current-password" required className="field" /></div>
+                </ActionForm>
+              </details>
               {!tf.required && (
                 <details>
                   <summary className="cursor-pointer text-sm font-medium text-primary">Turn it off</summary>
@@ -47,12 +55,18 @@ export default async function AccountPage() {
             <>
               <ol className="list-decimal space-y-1 pl-5 text-sm">
                 <li>Open an authenticator app on your phone (Google Authenticator, Microsoft Authenticator or Aegis all work) and scan this square.</li>
-                <li>Type the 6-digit code the app shows.</li>
+                <li>Write down the recovery codes below and keep them away from your phone. Each one signs you in once if the phone is lost.</li>
+                <li>Type your password and the 6-digit code the app shows.</li>
               </ol>
               <svg role="img" aria-label="QR code to scan with your authenticator app" viewBox={`-2 -2 ${tf.pending.size + 4} ${tf.pending.size + 4}`} shapeRendering="crispEdges" className="h-48 w-48 rounded border bg-white">
                 <path fill="#000" d={tf.pending.cells.map((on, i) => (on ? `M${i % tf.pending!.size} ${Math.floor(i / tf.pending!.size)}h1v1h-1z` : "")).join("")} />
               </svg>
               <p className="hint">Cannot scan it? Choose &quot;enter a key&quot; in the app and type: <code className="break-all font-mono text-foreground">{tf.pending.secret.match(/.{1,4}/g)?.join(" ")}</code></p>
+              <div>
+                <p className="label">Recovery codes</p>
+                <ul aria-label="Recovery codes" className="grid grid-cols-2 gap-x-4 rounded border bg-muted/40 p-3 font-mono text-sm">{tf.pending.recoveryCodes.map((c) => <li key={c}>{c}</li>)}</ul>
+                <p className="hint mt-1">They are shown only now. After this step you will be asked to sign in again.</p>
+              </div>
               <ActionForm action={confirmTwoFactorAction} submit="Turn on two-step sign-in">
                 <div><label className="label" htmlFor="tf-on-current">Your password</label><input id="tf-on-current" name="current" type="password" autoComplete="current-password" required className="field" /></div>
                 <div><label className="label" htmlFor="tf-code">Code from the app</label><input id="tf-code" name="code" inputMode="numeric" autoComplete="one-time-code" required className="field tabular-nums tracking-widest" /></div>

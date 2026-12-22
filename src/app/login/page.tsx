@@ -21,6 +21,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         <div className="panel">
           <h1 className="mb-4 text-lg">Sign in</h1>
           {reason === "password" && <p role="status" className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">Password changed. Sign in with your new password.</p>}
+          {reason === "two-factor" && <p role="status" className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">Two-step sign-in is on. Sign in again with your password and a code from the app.</p>}
           {reason === "idle" && <p role="status" className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">You were signed out after 15 minutes without activity.</p>}
           <LoginForm callbackUrl={next} />
         </div>

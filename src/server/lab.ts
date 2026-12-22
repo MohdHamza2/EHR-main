@@ -118,6 +118,7 @@ export async function importHl7(actor: Actor, raw: unknown) {
   const now = new Date();
   let open = false;
   const rows = await db.$transaction(async (tx) => {
+    await tx.inboundMessage.create({ data: { controlId: m.controlId, facility: m.facility || "" } }); // unique: a second copy of this message fails here and nothing of it is saved
     const saved = await Promise.all(usable.map((o) => tx.labResult.create({
       data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: order?.id, performingLab: m.facility || undefined, sourceMessageId: m.controlId }),
     })));
@@ -128,6 +129,9 @@ export async function importHl7(actor: Actor, raw: unknown) {
       await tx.labOrder.update({ where: { id: order.id }, data: { collectedAt: order.collectedAt ?? saved[0].collectedAt, ...(open ? { status: "COLLECTED" } : { status: "RESULTED", resultedAt: now }) } });
     }
     return saved;
+  }).catch((e: { code?: string }) => {
+    if (e.code === "P2002") throw new AppError(`Message ${m.controlId} was already imported. Nothing was added.`, 409);
+    throw e;
   });
   await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, detail: `message ${m.controlId.slice(0, 40)}: ${rows.length} imported, ${skipped.length} skipped, ${rows.filter((r) => r.isCritical).length} critical` });
   return { imported: rows.length, abnormal: rows.filter((r) => r.isAbnormal).length, critical: rows.filter((r) => r.isCritical).length, skipped, linkedToOrder: !!order, orderStillOpen: open };

@@ -6,6 +6,7 @@ import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, LAB_TESTS, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
 import { blocking, checkPrescription, type SafetyAlert } from "@/lib/clinical/medSafety";
+import { sameUnit } from "@/lib/hl7";
 import { chartForTask, derive } from "./chart";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -179,6 +180,8 @@ export function labResultData(patientId: string, recordedById: string, i: LabEnt
 export async function addLabResult(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "labs:write");
   const i = labInput.parse(raw);
+  const known = knownTest(i.testName);
+  if (known && i.unit && !sameUnit(i.unit, known.unit)) throw new AppError(`${known.name} is recorded here in ${known.unit}. Convert the value and enter it in ${known.unit}, or leave the unit empty.`, 400);
   await ensurePatient(patientId);
   const lab = await db.labResult.create({ data: labResultData(patientId, actor.id, i) });
   await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: lab.interpretation });

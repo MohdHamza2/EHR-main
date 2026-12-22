@@ -7,10 +7,12 @@ import type { UserRole } from "@/types";
 import { appendAudit } from "@/lib/audit";
 import { open } from "@/lib/crypto";
 import { env } from "@/lib/env";
-import { afterSuccess, isLocked, LOCK_MINUTES, MAX_FAILED_LOGINS } from "./lockout";
+import { afterSuccess, isLocked } from "./lockout";
+import { consumeRecoveryCode, countFailure } from "./failures";
+import { looksLikeRecoveryCode } from "./recovery";
 import { verifyTotp } from "./totp";
 
-const credentials = z.object({ email: z.string().email().max(254), password: z.string().min(1).max(200), code: z.string().max(12).optional() });
+const credentials = z.object({ email: z.string().email().max(254), password: z.string().min(1).max(200), code: z.string().max(16).optional() });
 
 // Compared against when the account does not exist, so response time does not reveal which emails are registered.
 const DUMMY_HASH = "$2a$12$CwTycUXWue0Thq9StjUM0uJ8rYQF1v6p9n1mW0mJmJmJmJmJmJmJm";
@@ -22,10 +24,8 @@ async function record(outcome: "success" | "failure", email: string, user: { id:
     .catch(() => {}); // a failed audit write must not turn a login attempt into a 500
 }
 
-/** Count a wrong password or wrong code. Atomic, so parallel guesses cannot all read the same count and slip under the limit. */
 async function failed(user: { id: string; name: string; role: string }, email: string, why: string) {
-  const { failedLoginCount } = await db.user.update({ where: { id: user.id }, data: { failedLoginCount: { increment: 1 } }, select: { failedLoginCount: true } });
-  if (failedLoginCount >= MAX_FAILED_LOGINS) await db.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000) } });
+  await countFailure(user.id);
   await record("failure", email, user, why);
 }
 
@@ -62,9 +62,15 @@ export const authOptions: NextAuthOptions = {
             await record("failure", email, user, "second step required"); // the password was right: worth knowing if no code follows
             throw new Error("totp");
           }
-          const step = verifyTotp(open(user.totpSecret, "totp"), code, user.totpLastStep);
-          // Conditional write: a code that was already used is refused even when two requests race
-          const fresh = step !== null && (await db.user.updateMany({ where: { id: user.id, OR: [{ totpLastStep: null }, { totpLastStep: { lt: step } }] }, data: { totpLastStep: step } })).count === 1;
+          let fresh: boolean;
+          if (looksLikeRecoveryCode(code)) {
+            fresh = await consumeRecoveryCode(user, code); // lost phone: a printed one-time code stands in for the app
+            if (fresh) await record("success", email, user, "recovery code used");
+          } else {
+            const step = verifyTotp(open(user.totpSecret, "totp"), code, user.totpLastStep);
+            // Conditional write: a code that was already used is refused even when two requests race
+            fresh = step !== null && (await db.user.updateMany({ where: { id: user.id, OR: [{ totpLastStep: null }, { totpLastStep: { lt: step } }] }, data: { totpLastStep: step } })).count === 1;
+          }
           if (!fresh) {
             await failed(user, email, "wrong code");
             throw new Error("totp-invalid");

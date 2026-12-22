@@ -181,8 +181,15 @@ export const archivePatientAction = async (id: string): Promise<S> => {
   return r;
 };
 export const beginTwoFactorAction = async (): Promise<S> => attempt((a) => admin.beginTwoFactor(a), { revalidate: "/account" });
-export const confirmTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
-  attempt((a) => admin.confirmTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is on. Sign in again with your password and a code." });
+export async function confirmTwoFactorAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => admin.confirmTwoFactor(a, fields(fd)));
+  if (r.ok) redirect("/login?reason=two-factor"); // turning it on ends every session; say why on the sign-in page
+  return r;
+}
+export async function regenerateRecoveryCodesAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => admin.regenerateRecoveryCodes(a, fields(fd)), { revalidate: "/account" });
+  return r.ok && r.data ? { ok: true, message: `New recovery codes, each works once. Write them down now; they will not be shown again: ${r.data.join("   ")}` } : { error: r.error };
+}
 export const disableTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
   attempt((a) => admin.disableTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is off." });
 export const resetTwoFactorAction = async (userId: string): Promise<S> =>

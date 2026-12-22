@@ -81,3 +81,17 @@ describe("interpretLab", () => {
   });
   it("is normal when no range is known", () => expect(interpretLab(5, {})).toBe("normal"));
 });
+
+describe("results in another unit", () => {
+  const umol = { testName: "Creatinine", value: 124, unit: "µmol/L", interpretation: "high", isAbnormal: true, acknowledgedAt: null };
+  it("never reads a creatinine in µmol/L as mg/dL", () => {
+    const d = derive(chart({ labResults: [{ ...umol, collectedAt: at(24) }] as unknown as Chart["labResults"] }), now);
+    expect(d.egfr).toBeUndefined();
+    expect(d.kidneyTrend).toBeFalsy();
+  });
+  it("falls back to the newest result in the expected unit", () => {
+    const d = derive(chart({ labResults: [{ ...umol, collectedAt: at(24) }, { testName: "Creatinine", value: 1.4, unit: "mg/dL", interpretation: "high", isAbnormal: true, acknowledgedAt: null, collectedAt: at(48) }] as unknown as Chart["labResults"] }), now);
+    expect(d.egfr).toMatchObject({ computed: true });
+    expect(d.egfr!.value).toBeGreaterThan(40);
+  });
+});

@@ -12,6 +12,8 @@ import { open, seal } from "@/lib/crypto";
 import { env } from "@/lib/env";
 import { BRAND } from "@/lib/brand";
 import { newSecret, otpauthUri, verifyTotp } from "@/lib/auth/totp";
+import { countFailure } from "@/lib/auth/failures";
+import { newRecoveryCodes } from "@/lib/auth/recovery";
 
 const ROUNDS = 12;
 const tempPassword = () => randomBytes(12).toString("base64url"); // 96 bits, shown to the admin once
@@ -82,10 +84,23 @@ const passwordInput = z.object({
 }).refine((p) => p.current !== p.next, "Choose a password you have not just used");
 
 /** Anyone can change their own password. Every open session of the account ends, including this one. */
+/**
+ * Check the signed-in person's own password before a sensitive change. A wrong one counts toward the same lockout
+ * as the sign-in page, so an unattended session cannot be used to guess it without limit.
+ */
+async function confirmPassword(actor: Actor, supplied: string, stored: string | null | undefined, message: string) {
+  if (stored && (await bcrypt.compare(supplied, stored))) return;
+  if (await countFailure(actor.id, true)) {
+    await audit(actor, { type: "update", action: "user.password.lockout", resourceType: "User", resourceId: actor.id, outcome: "failure", detail: "too many wrong passwords inside a session" });
+    throw new AppError("Too many wrong passwords. You have been signed out and the account is locked for 15 minutes.", 429);
+  }
+  throw new AppError(message, 400);
+}
+
 export async function changeOwnPassword(actor: Actor, raw: unknown) {
   const i = passwordInput.parse(raw);
   const user = await db.user.findUnique({ where: { id: actor.id } });
-  if (!user?.password || !(await bcrypt.compare(i.current, user.password))) throw new AppError("Your current password is not correct.", 400);
+  await confirmPassword(actor, i.current, user?.password, "Your current password is not correct.");
   await db.user.update({ where: { id: actor.id }, data: { password: await bcrypt.hash(i.next, ROUNDS), mustChangePassword: false, sessionVersion: { increment: 1 } } });
   await audit(actor, { type: "update", action: "user.password.change", resourceType: "User", resourceId: actor.id });
 }
@@ -96,18 +111,32 @@ const twoFactorRequired = (actor: Actor) => env().REQUIRE_STAFF_2FA && actor.rol
 
 /** What the account page shows. A pending secret is shown only to its owner, until the first code confirms it. */
 export async function twoFactorState(actor: Actor) {
-  const u = await db.user.findUnique({ where: { id: actor.id }, select: { email: true, totpSecret: true, totpEnabledAt: true } });
+  const u = await db.user.findUnique({ where: { id: actor.id }, select: { email: true, totpSecret: true, totpEnabledAt: true, recoveryCodes: true } });
   if (!u) throw notFound("Account not found.");
-  if (u.totpEnabledAt || !u.totpSecret) return { enabledAt: u.totpEnabledAt, required: twoFactorRequired(actor), pending: null };
+  const codes = u.recoveryCodes ? (JSON.parse(open(u.recoveryCodes, "recovery")) as string[]) : [];
+  if (u.totpEnabledAt || !u.totpSecret) return { enabledAt: u.totpEnabledAt, required: twoFactorRequired(actor), pending: null, recoveryLeft: codes.length };
   const secret = open(u.totpSecret, "totp");
   const qr = QRCode.create(otpauthUri(secret, u.email, BRAND.name), { errorCorrectionLevel: "M" }).modules;
-  return { enabledAt: null, required: twoFactorRequired(actor), pending: { secret, size: qr.size, cells: Array.from(qr.data) } };
+  // The recovery codes are shown here, before two-step sign-in is switched on, because switching it on ends the session.
+  return { enabledAt: null, required: twoFactorRequired(actor), pending: { secret, size: qr.size, cells: Array.from(qr.data), recoveryCodes: codes }, recoveryLeft: codes.length };
 }
 
 export async function beginTwoFactor(actor: Actor) {
   const u = await db.user.findUnique({ where: { id: actor.id }, select: { totpEnabledAt: true } });
   if (u?.totpEnabledAt) throw new AppError("Two-step sign-in is already on.", 400);
-  await db.user.update({ where: { id: actor.id }, data: { totpSecret: seal(newSecret(), "totp"), totpLastStep: null } });
+  await db.user.update({ where: { id: actor.id }, data: { totpSecret: seal(newSecret(), "totp"), totpLastStep: null, recoveryCodes: seal(JSON.stringify(newRecoveryCodes()), "recovery") } });
+}
+
+/** Replace the recovery codes, for example after using several. The new ones are returned once. */
+export async function regenerateRecoveryCodes(actor: Actor, raw: unknown) {
+  const { current } = z.object({ current: z.string().min(1, "Enter your password") }).parse(raw);
+  const u = await db.user.findUnique({ where: { id: actor.id }, select: { password: true, totpEnabledAt: true } });
+  if (!u?.totpEnabledAt) throw new AppError("Two-step sign-in is not on.", 400);
+  await confirmPassword(actor, current, u.password, "That password is not correct.");
+  const codes = newRecoveryCodes();
+  await db.user.update({ where: { id: actor.id }, data: { recoveryCodes: seal(JSON.stringify(codes), "recovery") } });
+  await audit(actor, { type: "update", action: "user.2fa.recovery-codes", resourceType: "User", resourceId: actor.id });
+  return codes;
 }
 
 const codeInput = z.object({ code: z.string().trim().regex(/^\d{3}\s?\d{3}$/, "Enter the 6-digit code from your authenticator app") });
@@ -117,7 +146,7 @@ export async function confirmTwoFactor(actor: Actor, raw: unknown) {
   const u = await db.user.findUnique({ where: { id: actor.id }, select: { password: true, totpSecret: true, totpEnabledAt: true } });
   if (!u?.totpSecret || u.totpEnabledAt) throw new AppError("Start the set-up again.", 400);
   // Someone at an unattended screen must not be able to bind their own phone to the account.
-  if (!u.password || !(await bcrypt.compare(current, u.password))) throw new AppError("That password is not correct.", 400);
+  await confirmPassword(actor, current, u.password, "That password is not correct.");
   const step = verifyTotp(open(u.totpSecret, "totp"), code, null);
   if (step === null) throw new AppError("That code is not right. Check that your phone's clock is set automatically and enter the next code.", 400);
   await db.user.update({ where: { id: actor.id }, data: { totpEnabledAt: new Date(), totpLastStep: step, sessionVersion: { increment: 1 } } }); // every session ends, this one too: the next sign-in proves the code works
@@ -129,8 +158,9 @@ export async function disableTwoFactor(actor: Actor, raw: unknown) {
   if (twoFactorRequired(actor)) throw new AppError("Your clinic requires two-step sign-in. Ask an administrator if you have a new phone.", 403);
   const u = await db.user.findUnique({ where: { id: actor.id } });
   if (!u?.password || !u.totpSecret || !u.totpEnabledAt) throw new AppError("Two-step sign-in is not on.", 400);
-  if (!(await bcrypt.compare(i.current, u.password)) || verifyTotp(open(u.totpSecret, "totp"), i.code, u.totpLastStep) === null) throw new AppError("The password or the code is not correct.", 400);
-  await db.user.update({ where: { id: actor.id }, data: { totpSecret: null, totpEnabledAt: null, totpLastStep: null } });
+  await confirmPassword(actor, i.current, u.password, "The password or the code is not correct.");
+  if (verifyTotp(open(u.totpSecret, "totp"), i.code, u.totpLastStep) === null) throw new AppError("The password or the code is not correct.", 400);
+  await db.user.update({ where: { id: actor.id }, data: { totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null } });
   await audit(actor, { type: "update", action: "user.2fa.disable", resourceType: "User", resourceId: actor.id });
 }
 
@@ -138,7 +168,7 @@ export async function disableTwoFactor(actor: Actor, raw: unknown) {
 export async function resetTwoFactor(actor: Actor, id: string) {
   authorize(actor, "users:manage");
   if (id === actor.id) throw new AppError("Another administrator must reset your two-step sign-in.", 400);
-  const user = await db.user.update({ where: { id }, data: { totpSecret: null, totpEnabledAt: null, totpLastStep: null, sessionVersion: { increment: 1 } } }).catch(() => null);
+  const user = await db.user.update({ where: { id }, data: { totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } }).catch(() => null);
   if (!user) throw notFound("User not found.");
   await audit(actor, { type: "update", action: "user.2fa.reset", resourceType: "User", resourceId: id });
 }
