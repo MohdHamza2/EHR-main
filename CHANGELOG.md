@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.2.0 (23 December 2026): hospital workflows, DICOM, dictation and browser tests
+
+Branch `feat/hospital-platform`, on top of 1.1.0. Nothing from 1.1.0 was removed; every earlier screen still works and is covered by the new browser tests.
+
+### Added
+
+- **Wards and hospital stays.** Wards and beds set up by an administrator; a bed board with who is in each bed, the day of stay, the latest NEWS2 and whether observations are overdue (interval from the Royal College of Physicians' NEWS2 guidance); admission, transfer and discharge; a vacated bed goes to "being cleaned" until marked ready. One patient per bed and one open stay per patient are enforced by the database.
+- **Discharge summaries and referral letters**, written by the physician or drafted by the AI from the chart with the same evidence check, edited and signed. Referrals stay on a list until the specialist's answer is recorded.
+- **Restricted records ("break the glass").** A physician can mark a record restricted. Anyone opening it, including that physician, must type a reason; access lasts 4 hours, is audited, and the patient sees who opened it and the reason given. The restriction covers the chart, exports, AI drafts and downloads.
+- **Billing.** A price list, invoices built from what was actually done (visits, tests, imaging, bed-days, dispensed medicines, each billable once), issue, part payments by cash, card, UPI or insurance, never more than is owed, void only before payment. Patients see their issued and paid bills in the portal. Amounts are whole paise, never fractions.
+- **Pharmacy stock.** Batches with expiry dates and reorder levels; hand-over can take units from a batch, refusing expired, insufficient or the wrong medicine; deliveries and corrections with a reason; expiring and low stock listed first.
+- **DICOM.** Upload the original files of a study, with the patient number in the files checked against the chart; an in-browser viewer with scrolling, window level and width, CT presets, invert and zoom. See [docs/RADIOLOGY.md](docs/RADIOLOGY.md).
+- **Dictation.** Record the visit in the browser or choose a recording; any OpenAI-compatible speech service turns it into text for the scribe. Off until `AI_STT_URL` is set. No speech model ships with the product.
+- **A verdict on every AI draft.** "It was usable" or "It was wrong" under each draft, counted per feature and model on a new AI quality page for physicians and administrators.
+- **HL7 v2 out and in.** Admission, transfer and discharge messages (ADT A01, A02, A03) and laboratory orders (OML O21) as downloads; an authenticated address where a laboratory system can post results and receives a proper acknowledgement. See [docs/INTEROPERABILITY.md](docs/INTEROPERABILITY.md).
+- **FHIR**: Encounter, ServiceRequest, ImagingStudy, DiagnosticReport and MedicationDispense join the export.
+- **Recovery codes** for two-step sign-in: ten single-use codes for a lost phone.
+- **First administrator for a new installation** (`FIRST_ADMIN_EMAIL`): created once at start-up with a one-time password in the server log. Before this, a production install had no way to get its first account.
+- **Backup script with a tested restore** (`scripts/backup.sh`).
+- **Browser tests** (Playwright, 27 tests) for the seven everyday workflows, every role, three screen sizes, accessibility and keyboard use; **database tests** (21) for the hospital workflows. Both run in CI. See [docs/TESTING.md](docs/TESTING.md).
+
+### Fixed
+
+- A creatinine result in the wrong unit could produce a wrong kidney score; units are now checked against the catalogue wherever a result enters.
+- The same HL7 message arriving twice at the same moment could be imported twice; a database rule now allows it once.
+- Wrong passwords typed on the account page did not count toward lockout.
+- `DATA_KEY` silently fell back to another secret in production; it is now required there.
+- After turning on two-step sign-in the person was sent to the sign-in page with no explanation.
+- The schedule page scrolled sideways on a phone; the portal's measurements list was invalid for screen readers; `/wards` showed an empty page instead of a refusal to roles with no ward permission. All three were found by the new browser tests.
+- The patient's "Who has seen my record" list showed raw internal names for newer actions; they are now in plain words.
+
+### Security
+
+- A third independent review of the 1.2.0 code found no critical issues, 5 high, 5 medium and 13 low. Twenty are fixed, one is partly fixed and two are left open with the reason; the table is in [docs/SECURITY.md](docs/SECURITY.md). The most serious: an HL7 message for several patients was filed under the first; a restriction could be lifted without a reason; a crafted DICOM file could exhaust memory; a stock batch was matched by the first word of the medicine's name.
+
+### Changed
+
+- Microphone use is allowed for the app's own pages (for dictation); it was blocked entirely before.
+- The demo data now includes two wards, a price list and pharmacy stock; `npm run db:seed` adds them to an existing demo database.
+
 ## 1.1.0 (22 December 2026): clinical and AI expansion
 
 Branch `feat/clinical-ai-expansion`, on top of 1.0.0. Nothing from 1.0.0 was removed.

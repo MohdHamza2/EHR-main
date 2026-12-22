@@ -41,9 +41,14 @@ prisma/schema.prisma      src/lib/clinical/*       src/lib/ai/*
 | `admin.ts` | accounts, passwords, audit log, system status |
 | `fhir.ts` | FHIR R4 bundle and capability statement |
 | `lab.ts` | test orders, the bench queue, sample collection, result entry, HL7 v2 import |
-| `pharmacy.ts` | prescriptions waiting at the counter, the repeat safety check, hand-over |
-| `imaging.ts` | filing pictures of studies, serving them, reports, the optional AI draft |
+| `pharmacy.ts` | prescriptions waiting at the counter, the repeat safety check, hand-over, stock batches |
+| `imaging.ts` | filing pictures and DICOM studies, serving them, reports, the optional AI draft |
 | `knowledge.ts` | the clinic's reference documents, search, cited answers |
+| `access.ts` | restricted records: the check every clinical read passes through, and the timed "break the glass" grant |
+| `inpatient.ts` | wards, beds, the bed board, admission, transfer, discharge, HL7 ADT messages |
+| `referrals.ts` | referral letters and the specialist's answer |
+| `billing.ts` | price list, invoices, lines taken from care already given, payments, the patient's own bills |
+| `ai.ts` | the clinician's verdict on a draft and the AI quality figures |
 
 Every exported function takes an `Actor` first and begins with `authorize()` (or `ownPatientId()` for the portal). That is the security boundary; the request gate and the page-level checks are convenience on top of it.
 
@@ -53,14 +58,18 @@ Every exported function takes an `Actor` first and begins with `authorize()` (or
 
 ## Data model
 
-29 Prisma models following FHIR resource shapes: `Patient` (+ telecoms, addresses), `Practitioner`, `Encounter`, `Observation`, `Condition`, `AllergyIntolerance`, `MedicationRequest`, `LabResult`, `Immunization`, `ClinicalNote`, `Appointment`, `MessageThread`/`Message`, `User`, `AuditEvent`, `AiInteraction`, and supporting tables. Patients are soft-deleted (`deletedAt`); clinical records are never hard-deleted through the application.
+42 Prisma models following FHIR resource shapes: `Patient` (+ telecoms, addresses), `Practitioner`, `Encounter`, `Observation`, `Condition`, `AllergyIntolerance`, `MedicationRequest`, `LabResult`, `Immunization`, `ClinicalNote`, `Appointment`, `MessageThread`/`Message`, `User`, `AuditEvent`, `AiInteraction`, and supporting tables. Patients are soft-deleted (`deletedAt`); clinical records are never hard-deleted through the application.
 
 ## Decisions worth knowing
 
 - **The laboratory and the pharmacy never open a chart.** Their queues carry only what the task needs: name, record number, date of birth and sex at the bench; the medicine, allergies and current medicines at the counter.
 - **One writer for results.** A result typed on the chart, entered at the bench or imported from HL7 goes through the same function, so reference ranges, abnormal and critical flags and the review list behave identically.
 - **An outside result needs two matching identifiers** (record number and date of birth), the same unit as the catalogue, and a message is accepted once. A different unit is refused, never converted.
-- **Imaging stores pictures, not DICOM.** PNG or JPEG, decided by the file's first bytes, kept in the database and served only through an authorized, audited route. A PACS connection is on the roadmap.
+- **Imaging reads DICOM files but is not a PACS.** Uploaded files are parsed on the server (`src/lib/dicom.ts`), checked against the patient, stored in the database and drawn in the browser from the original values. Only uncompressed greyscale single-frame files are read. Details in [RADIOLOGY.md](RADIOLOGY.md).
+- **Money is whole paise.** Every amount is an integer (`src/lib/money.ts`); a payment locks its invoice row, so two payments at once cannot exceed what is owed.
+- **"Only once" rules live in the database.** One open stay per patient, one patient per bed, one bill line per visit, test, study, bed stay or hand-over, one import per HL7 message: each is a unique constraint, so a double click or two servers cannot break it.
+- **A restricted record is closed everywhere.** `assertChartAccess` sits in the functions that load clinical data, so the chart, exports, drafts and downloads all answer the same way.
+- **Machine interfaces are separate from people.** `/api/hl7` accepts a bearer key, not a session, writes as a named interface actor, and exists only when the key is configured.
 - **The audit log is a chain.** Each entry stores a keyed fingerprint of itself and the previous entry, written under a database lock so the order is unambiguous.
 
 - **One clinic per installation.** No tenant column; run one database per organisation.

@@ -1,0 +1,48 @@
+# Imaging and radiology
+
+What the imaging module does, what was checked, and where it stops. The AI part is experimental and off by default.
+
+## The workflow
+
+1. **File a study** from the Imaging tab of a chart. Nurses and physicians can file; other roles have no imaging tab.
+   - *Pictures*: up to 3 PNG or JPEG files of 5 MB each (an export from a viewer, or a photograph of a film).
+   - *DICOM*: the original files of one study, 8 MB a file, up to 200 images a study. A large series is added over several uploads.
+2. **Look at it** in the browser. DICOM studies open in a viewer with image-by-image scrolling (buttons, slider, keyboard), window level and width (drag on the image or type the numbers), CT presets (soft tissue, lung, bone, brain), the window stored in the file, invert, and a larger view.
+3. **Report it.** A physician writes findings and an impression and signs. A report needs both parts, only a physician can sign, and a signed report is final: nothing can be added to or removed from the study afterwards.
+4. **Share it.** The study and its report are part of the FHIR export as `ImagingStudy` and `DiagnosticReport`. A reported study can be billed once from the invoice screen.
+
+## Checks made when DICOM files arrive
+
+- The file must be a real DICOM Part 10 file with uncompressed, greyscale, single-frame pixel data. Anything else is refused with a plain message.
+- The patient number inside the files must equal the record number of the chart they are uploaded to. Files for another patient are refused and nothing is stored.
+- Files with the patient number removed are accepted only when the person ticks a box saying they checked the files belong to this patient.
+- All files in one upload must belong to one study. A study already filed under one patient cannot be filed under another.
+- An image already on file is skipped, so uploading the same files twice stores nothing twice.
+- Type (CT, MRI, X-ray, ultrasound), body part, date and description are read from the files, not typed.
+
+## How pictures are drawn
+
+Pixel values are converted with the rescale slope and intercept in the file and shown with the DICOM linear window function (PS3.3 C.11.2.1.2). The code is in `src/lib/dicom.ts` with tests in `src/lib/dicom.test.ts`. The viewer says on screen that it is **not a certified diagnostic display**: report from the diagnostic workstation where there is one.
+
+## Audit
+
+Filing, opening a study, looking at its images (one entry per person per study per 10 minutes), signing a report and removing a study filed by mistake are all written to the audit log, and the patient sees them in "Who has seen my record".
+
+## AI draft reports (experimental)
+
+Off unless `AI_VISION_MODEL` names an image-capable model on the configured endpoint. When on, a physician can ask for a draft: up to three images spread evenly through the study are sent to the model, and the draft appears in the report boxes marked as an AI draft. It is never saved or signed by itself; the physician edits it, signs it, and can mark it usable or wrong, which is counted on the AI quality page. Images go only to a local endpoint unless the clinic has explicitly allowed otherwise.
+
+**This has never been run on a real X-ray, CT or MRI.** It was run on synthetic test pictures only, where the model correctly said there was nothing to report. No accuracy claim is made. Candidate models, their licences and hardware needs are compared in [BENCHMARK.md](BENCHMARK.md) and [AI.md](AI.md). Medical image models such as MedGemma have terms that the clinic must accept itself.
+
+## How it was tested
+
+- 8 unit tests for the DICOM reader and window function, including crafted files (compressed, deflated, colour, truncated), and 6 database tests for upload rules, including two uploads of one study at the same moment.
+- A browser test uploads a 5-image synthetic CT study, checks that the wrong patient's files are refused, reads pixel shades off the screen in three windows, scrolls by button and keyboard, re-uploads the same files, and has a physician sign the report (`tests/e2e/03-imaging.spec.ts`).
+- Synthetic test images come from `npx tsx scripts/make-sample-dicom.ts <record number>`. No real patient image was used anywhere.
+
+## Not built
+
+- Compressed images (JPEG, JPEG 2000, JPEG-LS, RLE), colour images and multi-frame files such as cine loops and most ultrasound. Many scanners export compressed files by default; export uncompressed, or see the roadmap.
+- Receiving studies directly from a scanner or PACS (DICOM network services, DICOMweb). Files are uploaded by hand.
+- Measurements, annotations, side-by-side comparison with earlier studies, 3D or multi-plane views.
+- Images are stored in the database (`// shortcut` in `src/server/imaging.ts`); move them to object storage before volumes grow.
