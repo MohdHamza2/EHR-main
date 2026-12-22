@@ -92,3 +92,53 @@ describe("anthropometrics", () => {
   });
   it("computes MAP", () => expect(meanArterialPressure(120, 80)).toBe(93));
 });
+
+import { egfrTrend, fib4, kfre } from "./scores";
+
+describe("kidney failure risk (KFRE, 4-variable, non-North America)", () => {
+  // Hand-calculated at the equation's centring values (age 70.36, eGFR 36.11, ACR e^5.137 mg/g), where only the sex term remains.
+  const acr = Math.exp(5.137);
+  it("matches hand-calculated values", () => {
+    expect(kfre(70.36, "male", 36.11, acr)).toEqual({ twoYear: 1.9, fiveYear: 7.0 });
+    expect(kfre(70.36, "female", 36.11, acr)).toEqual({ twoYear: 1.5, fiveYear: 5.5 });
+  });
+  it("rises with lower eGFR, more albumin in urine and younger age", () => {
+    const base = kfre(60, "male", 30, 300).fiveYear;
+    expect(kfre(60, "male", 20, 300).fiveYear).toBeGreaterThan(base);
+    expect(kfre(60, "male", 30, 1500).fiveYear).toBeGreaterThan(base);
+    expect(kfre(40, "male", 30, 300).fiveYear).toBeGreaterThan(base);
+    expect(kfre(60, "male", 30, 300).twoYear).toBeLessThan(base);
+  });
+  it("refuses inputs outside the population it was built for", () => {
+    expect(() => kfre(60, "male", 75, 300)).toThrow(RangeError);
+    expect(() => kfre(16, "male", 30, 300)).toThrow(RangeError);
+    expect(() => kfre(60, "male", 30, 0)).toThrow(RangeError);
+  });
+});
+
+describe("eGFR trend (KDIGO 2012)", () => {
+  const day = (n: number) => new Date(Date.UTC(2025, 0, 1) + n * 86_400_000);
+  it("flags a sustained fall of more than 5 a year", () => {
+    expect(egfrTrend([{ at: day(0), value: 60 }, { at: day(180), value: 55 }, { at: day(360), value: 50 }])).toEqual({ perYear: -10.1, rapid: true, results: 3, days: 360 });
+  });
+  it("does not flag a slow fall or a rise", () => {
+    expect(egfrTrend([{ at: day(0), value: 60 }, { at: day(365), value: 58 }, { at: day(730), value: 56 }])?.rapid).toBe(false);
+    expect(egfrTrend([{ at: day(0), value: 40 }, { at: day(200), value: 48 }, { at: day(400), value: 55 }])?.rapid).toBe(false);
+  });
+  it("says nothing from too few results or too short a period", () => {
+    expect(egfrTrend([{ at: day(0), value: 60 }, { at: day(200), value: 40 }])).toBeNull();
+    expect(egfrTrend([{ at: day(0), value: 60 }, { at: day(20), value: 50 }, { at: day(40), value: 40 }])).toBeNull();
+  });
+});
+
+describe("FIB-4 (Sterling 2006)", () => {
+  it("calculates and bands the index", () => {
+    expect(fib4(50, 40, 25, 200)).toEqual({ value: 2, band: "indeterminate" });
+    expect(fib4(40, 20, 25, 250)).toEqual({ value: 0.64, band: "low" });
+    expect(fib4(60, 80, 36, 100)).toEqual({ value: 8, band: "high" });
+  });
+  it("is not calculated under 35 or with missing values", () => {
+    expect(() => fib4(30, 40, 25, 200)).toThrow(RangeError);
+    expect(() => fib4(50, 40, 0, 200)).toThrow(RangeError);
+  });
+});

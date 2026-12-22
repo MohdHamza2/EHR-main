@@ -4,7 +4,7 @@ import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
 import { ACVPU, CONSCIOUSNESS, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
 import { careGaps } from "@/lib/clinical/careGaps";
-import { bmi, egfrCkdEpi2021, news2, qsofa, type Sex, type Vitals } from "@/lib/clinical/scores";
+import { bmi, egfrCkdEpi2021, egfrTrend, fib4, kfre, news2, qsofa, type Sex, type Vitals } from "@/lib/clinical/scores";
 
 const DAY = 24 * 3600 * 1000;
 const codeToKey = Object.fromEntries(Object.entries(VITALS).map(([k, v]) => [v.code, k])) as Record<string, VitalKey>;
@@ -89,6 +89,28 @@ export function derive(chart: Chart, now = new Date()) {
     : creat && sex && age >= 18 ? { value: egfrCkdEpi2021(creat.value, age, sex), at: creat.collectedAt, computed: true }
     : undefined;
 
+  // The score before this one, when it was taken within a day and from the same set of measurements: a rising score matters more than a single value.
+  const prior = recent && chart.vitals[1] && recent.at.getTime() - chart.vitals[1].at.getTime() < DAY ? news2(toScoreInput(chart.vitals[1])) : undefined;
+  const now2 = v && news2(v);
+  const news2Before = prior && now2 && prior.missing.join() === now2.missing.join() ? { score: prior.score, at: chart.vitals[1].at } : undefined;
+
+  // Kidney trend: every eGFR on file, lab-reported or calculated from creatinine, one per day.
+  const perDay = new Map<string, { at: Date; value: number }>();
+  for (const l of [...chart.labResults].reverse()) {
+    const name = l.testName.toLowerCase(), key = l.collectedAt.toISOString().slice(0, 10);
+    if (name === "egfr") perDay.set(key, { at: l.collectedAt, value: l.value });
+    else if (name === "creatinine" && sex && l.value > 0 && ageOn(chart.dateOfBirth, l.collectedAt) >= 18 && !perDay.has(key)) perDay.set(key, { at: l.collectedAt, value: egfrCkdEpi2021(l.value, ageOn(chart.dateOfBirth, l.collectedAt), sex) });
+  }
+  const kidneyTrend = egfrTrend([...perDay.values()]);
+  const acr = latestLab(chart, "urine acr");
+  const kidneyFailure = egfr && egfr.value > 0 && egfr.value < 60 && acr && acr.value > 0 && sex && age >= 18 ? { ...kfre(age, sex, egfr.value, acr.value), acrAt: acr.collectedAt } : undefined;
+
+  // Liver fibrosis index: only from AST, ALT and platelets taken within 30 days of each other.
+  const [ast, alt, plt] = ["ast", "alt", "platelets"].map((n) => latestLab(chart, n));
+  const liverTimes = [ast, alt, plt].map((l) => l?.collectedAt.getTime() ?? NaN);
+  const liver = ast && alt && plt && age >= 35 && ast.value > 0 && alt.value > 0 && plt.value > 0 && Math.max(...liverTimes) - Math.min(...liverTimes) <= 30 * DAY
+    ? { ...fib4(age, ast.value, alt.value, plt.value), at: new Date(Math.max(...liverTimes)) } : undefined;
+
   const lastDone: Record<string, Date | undefined> = {};
   for (const l of [...chart.labResults].reverse()) lastDone[l.testName.toLowerCase()] = l.collectedAt;
   lastDone["blood pressure"] = latestVital(chart, "systolicBp")?.at;
@@ -101,7 +123,7 @@ export function derive(chart: Chart, now = new Date()) {
     ? careGaps({ ageYears: age, sex, bmi: bodyMass?.value, conditionCodes: activeCodes, activeMedications: chart.medications.map((m) => m.medicationDisplay), lastDone, now })
     : [];
 
-  return { age, sex, activeCodes, vitalsAt: recent?.at, news2: v && news2(v), qsofa: v && qsofa(v), bmi: bodyMass, egfr, gaps };
+  return { age, sex, activeCodes, vitalsAt: recent?.at, news2: now2, news2Before, qsofa: v && qsofa(v), bmi: bodyMass, egfr, kidneyTrend, kidneyFailure, liver, gaps };
 }
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
@@ -130,6 +152,9 @@ export function chartFacts(chart: Chart, now = new Date()): { id: string; text: 
     facts.push({ id: `L${++n}`, text: `Lab on ${day(l.collectedAt)}: ${l.testName} ${l.value} ${l.unit} (${l.interpretation})${l.isAbnormal && !l.acknowledgedAt ? ", not yet acknowledged" : ""}` });
   }
   chart.immunizations.slice(0, 8).forEach((im, i) => facts.push({ id: `I${i + 1}`, text: `Immunization: ${im.vaccine} on ${day(im.occurredAt)}` }));
+  if (d.kidneyTrend) facts.push({ id: "E2", text: `eGFR is changing by ${d.kidneyTrend.perYear} mL/min/1.73m2 per year over ${d.kidneyTrend.results} results in ${d.kidneyTrend.days} days${d.kidneyTrend.rapid ? " (rapid progression by KDIGO 2012)" : ""}` });
+  if (d.kidneyFailure) facts.push({ id: "K1", text: `Kidney Failure Risk Equation: ${d.kidneyFailure.twoYear}% chance of kidney failure in 2 years, ${d.kidneyFailure.fiveYear}% in 5 years` });
+  if (d.liver) facts.push({ id: "F1", text: `FIB-4 liver fibrosis index ${d.liver.value} (${d.liver.band} likelihood of advanced fibrosis)` });
   if (d.egfr?.computed) facts.push({ id: "E1", text: `Calculated eGFR ${d.egfr.value} mL/min/1.73m2 (CKD-EPI 2021) from creatinine on ${day(d.egfr.at)}` });
   return facts;
 }

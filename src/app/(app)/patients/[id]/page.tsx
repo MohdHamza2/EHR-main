@@ -112,13 +112,17 @@ function Summary({ chart, d, actor }: TabProps & { d: ReturnType<typeof derive> 
       <section className="panel space-y-3" aria-labelledby="scores">
         <h2 id="scores">Calculated from this chart</h2>
         {d.news2 ? (
-          <Callout tone={NEWS_TONE[d.news2.risk]} title={`NEWS2 ${d.news2.score} · ${d.news2.risk} risk`}>
+          <Callout tone={NEWS_TONE[d.news2.risk]} title={`NEWS2 ${d.news2.score} · ${d.news2.risk} risk${d.news2Before ? (d.news2.score > d.news2Before.score ? ` · rising, was ${d.news2Before.score}` : d.news2.score < d.news2Before.score ? ` · falling, was ${d.news2Before.score}` : " · unchanged") : ""}`}>
             <p>{d.news2.action}</p>
             <p className="mt-1 text-xs opacity-80">From vitals at {formatDateTime(d.vitalsAt)}{d.news2.missing.length ? `. Not recorded, so not scored: ${d.news2.missing.join(", ")}` : ""}. Royal College of Physicians, 2017.</p>
           </Callout>
         ) : <p className="hint">No vitals in the last 24 hours, so no early-warning score.</p>}
         {d.qsofa?.positive && <Callout tone="red" title={`qSOFA ${d.qsofa.score} of 3: consider sepsis`}>Sepsis-3 bedside criteria met. Assess for infection and organ dysfunction.</Callout>}
+        {d.kidneyTrend?.rapid && <Callout tone="amber" title={`Kidney function is falling fast: ${d.kidneyTrend.perYear} per year`}>A sustained fall of more than 5 mL/min/1.73 m² a year is rapid progression (KDIGO 2012). From {d.kidneyTrend.results} results over {d.kidneyTrend.days} days. Check for a reversible cause and consider referral.</Callout>}
         <dl className="grid grid-cols-2 gap-3 text-sm">
+          {d.kidneyTrend && !d.kidneyTrend.rapid && <div><dt className="hint">Kidney trend</dt><dd>{d.kidneyTrend.perYear > 0 ? "+" : ""}{d.kidneyTrend.perYear} per year <span className="hint">({d.kidneyTrend.results} results, {d.kidneyTrend.days} days)</span></dd></div>}
+          {d.kidneyFailure && <div><dt className="hint">Risk of kidney failure</dt><dd>{d.kidneyFailure.twoYear}% in 2 years · {d.kidneyFailure.fiveYear}% in 5 years <span className="hint">(KFRE, Tangri 2016, from eGFR and urine ACR of {formatDate(d.kidneyFailure.acrAt)}; a population estimate, not a certainty)</span></dd></div>}
+          {d.liver && <div><dt className="hint">Liver fibrosis index (FIB-4)</dt><dd>{d.liver.value} · {d.liver.band === "low" ? "advanced fibrosis unlikely" : d.liver.band === "high" ? "advanced fibrosis likely: assess further" : "indeterminate: consider a second test"} <span className="hint">(Sterling 2006, cut-offs 1.3 and 2.67{d.age >= 65 ? "; less specific over 65" : ""}, {formatDate(d.liver.at)})</span></dd></div>}
           <div><dt className="hint">Body mass index</dt><dd>{d.bmi ? <>{d.bmi.value} kg/m² · {d.bmi.category} <span className="hint">(Asia-Pacific cut-offs)</span></> : "Needs weight and height"}</dd></div>
           <div><dt className="hint">Kidney function (eGFR)</dt><dd>{d.egfr ? <>{d.egfr.value} · stage {ckdStage(d.egfr.value)} <span className="hint">({d.egfr.computed ? "CKD-EPI 2021 from creatinine" : "lab-reported"}, {formatDate(d.egfr.at)})</span></> : "No creatinine on file"}</dd></div>
         </dl>

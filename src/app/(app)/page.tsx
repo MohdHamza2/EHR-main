@@ -45,7 +45,7 @@ export default async function TodayPage() {
                     <div>
                       <Link href={`/patients/${p.patientId}`} className="font-medium text-primary hover:underline">{p.patient.firstName} {p.patient.lastName}</Link>
                       <p className="text-sm">{p.news2.action}</p>
-                      <p className="hint">Recorded {formatTime(p.at)}{p.news2.missing.length ? ` · not recorded: ${p.news2.missing.length} of 7 values` : ""}</p>
+                      <p className="hint">Recorded {formatTime(p.at)}{p.was !== undefined && p.was !== p.news2.score ? ` · ${p.news2.score > p.was ? "rising" : "falling"}, was ${p.was}` : ""}{p.news2.missing.length ? ` · not recorded: ${p.news2.missing.length} of 7 values` : ""}</p>
                     </div>
                     <Pill tone={NEWS_TONE[p.news2.risk]}>NEWS2 {p.news2.score} · {p.news2.risk} risk</Pill>
                   </li>
