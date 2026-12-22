@@ -1,0 +1,155 @@
+"use server";
+
+// Thin adapters between forms and the service layer. Authorization, validation and audit
+// logging all happen inside the services; nothing here should make a decision.
+import { after } from "next/server";
+import { redirect } from "next/navigation";
+import { attempt, type ActionState } from "@/lib/action";
+import type { SafetyAlert } from "@/lib/clinical/medSafety";
+import type { Brief, Fact, SoapDraft } from "@/lib/ai/tasks";
+import type { Triage } from "@/lib/ai/triage";
+import * as patients from "@/server/patients";
+import * as clinical from "@/server/clinical";
+import * as notes from "@/server/notes";
+import * as appointments from "@/server/appointments";
+import * as messages from "@/server/messages";
+import * as admin from "@/server/admin";
+import * as portal from "@/server/portal";
+
+type S<T = unknown> = ActionState<T>;
+const fields = (fd: FormData) => Object.fromEntries(fd);
+const chart = (id: string) => `/patients/${id}`;
+
+// ─── Patients ─────────────────────────────────────────────────────────────────
+export async function createPatientAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => patients.createPatient(a, fields(fd)));
+  if (r.ok && r.data) redirect(chart(r.data.id));
+  return { error: r.error };
+}
+export const updatePatientAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt((a) => patients.updatePatient(a, id, fields(fd)), { revalidate: chart(id), message: "Details saved." });
+
+// ─── Chart ────────────────────────────────────────────────────────────────────
+export const recordVitalsAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt((a) => clinical.recordVitals(a, id, fields(fd)), { revalidate: chart(id), message: "Vitals recorded." });
+export const addConditionAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt((a) => clinical.addCondition(a, id, fields(fd)), { revalidate: chart(id) });
+export const resolveConditionAction = async (id: string, conditionId: string): Promise<S> =>
+  attempt((a) => clinical.resolveCondition(a, conditionId), { revalidate: chart(id) });
+export const addAllergyAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt((a) => clinical.addAllergy(a, id, fields(fd)), { revalidate: chart(id) });
+export const removeAllergyAction = async (id: string, allergyId: string): Promise<S> =>
+  attempt((a) => clinical.removeAllergy(a, allergyId), { revalidate: chart(id) });
+export const addImmunizationAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt((a) => clinical.addImmunization(a, id, fields(fd)), { revalidate: chart(id) });
+export const addLabAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await clinical.addLabResult(a, id, fields(fd))), { revalidate: chart(id), message: "Result added." });
+export const acknowledgeLabAction = async (labId: string): Promise<S> =>
+  attempt((a) => clinical.acknowledgeLab(a, labId), { revalidate: "/" });
+export const stopMedicationAction = async (id: string, medicationId: string): Promise<S> =>
+  attempt((a) => clinical.stopMedication(a, medicationId), { revalidate: chart(id) });
+
+export interface PrescribeOutcome {
+  saved: boolean;
+  alerts: SafetyAlert[];
+}
+export async function prescribeAction(id: string, _: S, fd: FormData): Promise<S<PrescribeOutcome>> {
+  const r = await attempt((a) => clinical.prescribe(a, id, fields(fd)), { revalidate: chart(id) });
+  if (!r.ok || !r.data) return { error: r.error };
+  return r.data.ok
+    ? { ok: true, message: "Prescription saved.", data: { saved: true, alerts: r.data.alerts } }
+    : { error: r.data.message, data: { saved: false, alerts: r.data.alerts } };
+}
+
+// ─── Notes and AI ─────────────────────────────────────────────────────────────
+export interface DraftOutcome {
+  draft: SoapDraft;
+  model: string;
+}
+export async function draftNoteAction(id: string, _: S, fd: FormData): Promise<S<DraftOutcome>> {
+  const r = await attempt((a) => notes.draftNote(a, id, fd.get("transcript")));
+  if (!r.ok) return { error: r.error };
+  if (!r.data) return { error: "The AI model is not available right now. You can still write the note by hand." };
+  return { ok: true, data: { draft: r.data.value, model: r.data.model } };
+}
+export const saveNoteAction = async (id: string, _: S, fd: FormData): Promise<S> => {
+  const sign = fd.get("intent") === "sign";
+  return attempt(async (a) => void (await notes.saveNote(a, id, fields(fd), sign)), { revalidate: chart(id), message: sign ? "Note signed." : "Draft saved." });
+};
+export const signNoteAction = async (id: string, noteId: string): Promise<S> => attempt((a) => notes.signNote(a, noteId), { revalidate: chart(id) });
+export const discardDraftAction = async (id: string, noteId: string): Promise<S> => attempt((a) => notes.discardDraft(a, noteId), { revalidate: chart(id) });
+
+export type BriefOutcome = Brief & { facts: Fact[]; model: string };
+export async function briefAction(id: string): Promise<S<BriefOutcome>> {
+  const r = await attempt((a) => notes.briefChart(a, id));
+  if (!r.ok) return { error: r.error };
+  if (!r.data) return { error: "The AI model is not available right now. The chart below is complete without it." };
+  return { ok: true, data: { ...r.data.value, facts: r.data.facts, model: r.data.model } };
+}
+
+// ─── Schedule ─────────────────────────────────────────────────────────────────
+export const bookAppointmentAction = async (_: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await appointments.bookAppointment(a, fields(fd))), { revalidate: "/schedule", message: "Appointment booked." });
+export const confirmRequestAction = async (appointmentId: string, _: S, fd: FormData): Promise<S> =>
+  attempt((a) => appointments.confirmRequest(a, appointmentId, fields(fd)), { revalidate: "/schedule", message: "Request confirmed." });
+export const setAppointmentStatusAction = async (appointmentId: string, status: string): Promise<S> =>
+  attempt((a) => appointments.setAppointmentStatus(a, appointmentId, status), { revalidate: "/schedule" });
+
+// ─── Staff inbox ──────────────────────────────────────────────────────────────
+export const replyAction = async (threadId: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await messages.reply(a, threadId, fd.get("body"))), { revalidate: "/inbox", message: "Reply sent." });
+export const setThreadStatusAction = async (threadId: string, status: "OPEN" | "CLOSED"): Promise<S> =>
+  attempt((a) => messages.setThreadStatus(a, threadId, status), { revalidate: "/inbox" });
+export const messagePatientAction = async (id: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await messages.messagePatient(a, id, fields(fd))), { message: "Message sent to the patient's portal." });
+export async function suggestReplyAction(threadId: string): Promise<S<{ text: string; unverifiedNumbers: string[] }>> {
+  const r = await attempt((a) => messages.suggestReply(a, threadId));
+  if (!r.ok) return { error: r.error };
+  if (!r.data) return { error: "The AI model is not available right now." };
+  return { ok: true, data: r.data.value };
+}
+
+// ─── Administration and account ───────────────────────────────────────────────
+const oneTime = (c: { email: string; password: string }) => `Temporary password for ${c.email}: ${c.password}  — copy it now, it will not be shown again. They must choose a new one at first sign-in.`;
+export async function createUserAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => admin.createUser(a, fields(fd)), { revalidate: "/admin" });
+  return r.ok && r.data ? { ok: true, message: oneTime(r.data) } : { error: r.error };
+}
+export async function resetPasswordAction(userId: string): Promise<S> {
+  const r = await attempt((a) => admin.resetPassword(a, userId), { revalidate: "/admin" });
+  return r.ok && r.data ? { ok: true, message: oneTime(r.data) } : { error: r.error };
+}
+export const setUserActiveAction = async (userId: string, active: boolean): Promise<S> =>
+  attempt((a) => admin.setUserActive(a, userId, active), { revalidate: "/admin" });
+export const archivePatientAction = async (id: string): Promise<S> => {
+  const r = await attempt((a) => patients.archivePatient(a, id), { revalidate: "/patients" });
+  if (r.ok) redirect("/patients");
+  return r;
+};
+export async function changePasswordAction(_: S, fd: FormData): Promise<S> {
+  if (fd.get("next") !== fd.get("confirm")) return { error: "The two new passwords do not match." };
+  const r = await attempt((a) => admin.changeOwnPassword(a, fields(fd)));
+  if (r.ok) redirect("/login?reason=password");
+  return r;
+}
+
+// ─── Patient portal ───────────────────────────────────────────────────────────
+export async function startThreadAction(_: S, fd: FormData): Promise<S<Triage>> {
+  const r = await attempt((a) => messages.startThread(a, fields(fd)).then((t) => ({ ...t, userId: a.id })), { revalidate: "/portal" });
+  if (!r.ok || !r.data) return { error: r.error };
+  const { id, userId, triage } = r.data;
+  // The model's second opinion runs after the response is sent, so the patient never waits for it.
+  after(() => messages.escalateWithAi(id, userId).catch((e) => console.error("ai triage failed:", (e as Error).name)));
+  return { ok: true, message: "Message sent. Your care team will reply here.", data: triage };
+}
+export async function portalReplyAction(threadId: string, _: S, fd: FormData): Promise<S<Triage | undefined>> {
+  const r = await attempt((a) => messages.reply(a, threadId, fd.get("body")), { revalidate: "/portal" });
+  return r.ok ? { ok: true, message: "Message sent.", data: r.data?.triage } : { error: r.error };
+}
+export const requestAppointmentAction = async (_: S, fd: FormData): Promise<S> =>
+  attempt((a) => appointments.requestAppointment(a, fields(fd)), { revalidate: "/portal", message: "Request sent. The clinic will confirm a time." });
+export const cancelOwnAppointmentAction = async (appointmentId: string): Promise<S> =>
+  attempt((a) => appointments.cancelOwnAppointment(a, appointmentId), { revalidate: "/portal" });
+export async function explainResultAction(labId: string): Promise<S<{ text: string; byAi: boolean }>> {
+  return attempt((a) => portal.explainOwnResult(a, labId));
+}

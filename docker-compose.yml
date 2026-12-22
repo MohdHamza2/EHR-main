@@ -1,0 +1,41 @@
+# The whole system on one machine: database, app and a local AI model. Nothing leaves the host.
+#   1. Put POSTGRES_PASSWORD, NEXTAUTH_SECRET and NEXTAUTH_URL in a .env file next to this one.
+#   2. docker compose up -d --build
+#   3. docker compose exec ollama ollama pull qwen3:8b      (once, about 5 GB)
+# Put a TLS-terminating reverse proxy (Caddy, nginx) in front of port 3000 before real use.
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sanativa_ehr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d sanativa_ehr"]
+      interval: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["127.0.0.1:3000:3000"] # reachable only from this host; the reverse proxy publishes it
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/sanativa_ehr
+      NEXTAUTH_URL: ${NEXTAUTH_URL:?set NEXTAUTH_URL in .env}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?set NEXTAUTH_SECRET in .env}
+      TZ: ${TZ:-Asia/Kolkata}
+      AI_BASE_URL: http://ollama:11434/v1
+      AI_MODEL: ${AI_MODEL:-qwen3:8b}
+
+  ollama:
+    image: ollama/ollama
+    restart: unless-stopped
+    volumes: [models:/root/.ollama]
+    # For an NVIDIA GPU, add:  deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: all, capabilities: [gpu] }] } } }
+
+volumes:
+  db:
+  models:

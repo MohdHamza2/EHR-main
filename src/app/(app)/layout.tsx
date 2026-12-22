@@ -1,0 +1,44 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { db } from "@/lib/db";
+import { can, requireUser } from "@/lib/auth/session";
+import { ROLE_LABEL } from "@/lib/auth/roles";
+import { BRAND } from "@/lib/brand";
+import { IdleLogout, Nav, SignOutButton, type NavItem } from "@/components/shell";
+import { workCounts } from "@/server/dashboard";
+
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  const actor = await requireUser();
+  if (actor.role === "PATIENT") redirect("/portal");
+  const [me, counts] = await Promise.all([db.user.findUnique({ where: { id: actor.id }, select: { mustChangePassword: true } }), workCounts(actor)]);
+  if (me?.mustChangePassword) redirect("/account");
+
+  const items = [
+    { href: "/", label: "Today" },
+    can(actor, "patients:read") && { href: "/patients", label: "Patients" },
+    can(actor, "schedule:read") && { href: "/schedule", label: "Schedule", count: counts.requests },
+    can(actor, "messages:staff") && { href: "/inbox", label: "Inbox", count: counts.openThreads, urgent: !!counts.urgentThreads },
+    can(actor, "clinical:read") && { href: "/results", label: "Results to review", count: counts.unackResults, urgent: true },
+    can(actor, "clinical:read") && { href: "/diagnosis", label: "Diagnosis aid" },
+    can(actor, "users:manage") && { href: "/admin", label: "Administration" },
+  ].filter(Boolean) as NavItem[];
+
+  return (
+    <div className="min-h-screen md:flex">
+      <IdleLogout />
+      <aside className="no-print border-b bg-card p-3 md:w-60 md:shrink-0 md:border-b-0 md:border-r">
+        <Link href="/" className="mb-3 block px-3 text-lg font-semibold tracking-tight text-primary">{BRAND.name}</Link>
+        <Nav items={items} />
+        <div className="mt-4 border-t px-3 pt-3 text-sm">
+          <p className="font-medium">{actor.name}</p>
+          <p className="hint">{ROLE_LABEL[actor.role]}</p>
+          <div className="mt-2 flex gap-4">
+            <Link href="/account" className="font-medium text-primary underline-offset-4 hover:underline">Password</Link>
+            <SignOutButton />
+          </div>
+        </div>
+      </aside>
+      <main className="min-w-0 flex-1 p-4 md:p-8">{children}</main>
+    </div>
+  );
+}

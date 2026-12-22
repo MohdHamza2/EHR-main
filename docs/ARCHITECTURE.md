@@ -1,0 +1,60 @@
+# Architecture
+
+```
+Browser
+  │  pages (server components)            src/app/(app)/**   staff
+  │                                       src/app/portal/**  patients
+  │  server actions                       src/app/actions.ts
+  │  route handlers                       src/app/api/**, src/app/portal/export
+  ▼
+Request gate                              src/proxy.ts
+  sign-in required, role routing, sign-in rate limit, per-request CSP nonce
+  ▼
+Service layer                             src/server/*.ts
+  authorize(actor, permission) → validate (zod) → database → audit()
+  ▼                         ▼
+PostgreSQL (Prisma)       Clinical logic           AI
+prisma/schema.prisma      src/lib/clinical/*       src/lib/ai/*
+                          pure, tested functions   gateway → de-identify → model → evidence check
+```
+
+## Layers
+
+**Pages** render on the server and call service functions. Client components exist only where interaction needs them (forms, the scribe panel, charts).
+
+**Server actions** in `src/app/actions.ts` are thin: read the form, call one service function inside `attempt()` (`src/lib/action.ts`), which turns permission, validation and not-found errors into a message for the form and logs anything unexpected without its content.
+
+**Route handlers** exist only where a URL is the point: sign-in (`/api/auth`), health (`/api/health`), FHIR (`/api/fhir/metadata`, `/api/fhir/Patient/:id/$everything`), the patient's own download (`/portal/export`), and the terminology proxies (`/api/terminology/icd10`, `/api/terminology/drugs`). They share `api()` in `src/lib/api.ts`.
+
+**Service layer.** One file per area:
+
+| File | Covers |
+| --- | --- |
+| `patients.ts` | registration, search, update, archive |
+| `chart.ts` | loading a chart, derived scores, the numbered fact list given to the AI |
+| `clinical.ts` | vitals, problems, allergies, prescribing with safety checks, lab results, immunizations |
+| `notes.ts` | AI draft, pre-visit brief, save, sign, discard |
+| `appointments.ts` | schedule, booking, portal requests |
+| `messages.ts` | patient threads, triage, replies |
+| `portal.ts` | access log, result explanation |
+| `dashboard.ts` | the Today worklists |
+| `admin.ts` | accounts, passwords, audit log, system status |
+| `fhir.ts` | FHIR R4 bundle and capability statement |
+
+Every exported function takes an `Actor` first and begins with `authorize()` (or `ownPatientId()` for the portal). That is the security boundary; the request gate and the page-level checks are convenience on top of it.
+
+**Clinical logic** (`src/lib/clinical/`) is pure functions with no database access: `scores.ts` (NEWS2, qSOFA, CHA₂DS₂-VASc, eGFR CKD-EPI 2021, Cockcroft-Gault, BMI), `medSafety.ts` (interactions, duplicate therapy, allergy and cross-reactivity, pregnancy, renal, age), `careGaps.ts`, `catalog.ts` (LOINC-coded vitals and 15 lab tests with reference ranges). Each rule carries its source. `src/lib/clinicalEngine.ts` with `prisma/data.ts` is the older rule-based diagnosis aid (21 conditions) kept from the original project.
+
+**AI** (`src/lib/ai/`): `gateway.ts` talks to any OpenAI-compatible endpoint; `deidentify.ts` masks identifiers; `grounding.ts` is the evidence check; `triage.ts` is the rule-based message triage; `tasks.ts` holds the five tasks and the single `run()` path they all use. See [AI.md](AI.md).
+
+## Data model
+
+23 Prisma models following FHIR resource shapes: `Patient` (+ telecoms, addresses), `Practitioner`, `Encounter`, `Observation`, `Condition`, `AllergyIntolerance`, `MedicationRequest`, `LabResult`, `Immunization`, `ClinicalNote`, `Appointment`, `MessageThread`/`Message`, `User`, `AuditEvent`, `AiInteraction`, and supporting tables. Patients are soft-deleted (`deletedAt`); clinical records are never hard-deleted through the application.
+
+## Decisions worth knowing
+
+- **One clinic per installation.** No tenant column; run one database per organisation.
+- **Time zone** is the server's `TZ`. Set it to the clinic's zone.
+- **Sessions** are signed cookies (JWT), re-checked against the database on every request, so deactivation and password changes take effect at once.
+- **The browser never talks to an AI provider or to the terminology service.** `connect-src 'self'`; both are proxied server-side, and only the text the clinician typed in a search box is sent to the terminology service.
+- **AI is optional.** Every feature has a non-AI path or a clear "unavailable" state.

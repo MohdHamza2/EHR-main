@@ -1,0 +1,75 @@
+import type { NextAuthOptions } from "next-auth";
+import CredentialsProvider from "next-auth/providers/credentials";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import { db } from "@/lib/db";
+import type { UserRole } from "@/types";
+import { afterSuccess, isLocked, LOCK_MINUTES, MAX_FAILED_LOGINS } from "./lockout";
+
+const credentials = z.object({ email: z.string().email().max(254), password: z.string().min(1).max(200) });
+
+// Compared against when the account does not exist, so response time does not reveal which emails are registered.
+const DUMMY_HASH = "$2a$12$CwTycUXWue0Thq9StjUM0uJ8rYQF1v6p9n1mW0mJmJmJmJmJmJmJm";
+
+const MAX_AGE_S = 8 * 60 * 60;
+
+async function record(outcome: "success" | "failure", email: string, user: { id: string; name: string; role: string } | null, why?: string) {
+  await db.auditEvent
+    .create({
+      data: { type: "login", action: "auth.login", resourceType: "User", resourceId: user?.id, userId: user?.id, userName: user?.name ?? email, userRole: user?.role, outcome, outcomeDescription: why },
+    })
+    .catch(() => {}); // a failed audit write must not turn a login attempt into a 500
+}
+
+export const authOptions: NextAuthOptions = {
+  // Idle sign-out (15 min) is enforced in the browser by <IdleLogout/>; the 8-hour limit is absolute (see jwt below).
+  session: { strategy: "jwt", maxAge: MAX_AGE_S },
+  pages: { signIn: "/login", error: "/login" },
+  providers: [
+    CredentialsProvider({
+      name: "credentials",
+      credentials: { email: { type: "email" }, password: { type: "password" } },
+      async authorize(raw) {
+        const parsed = credentials.safeParse(raw);
+        if (!parsed.success) return null;
+        const email = parsed.data.email.toLowerCase();
+        const user = await db.user.findUnique({ where: { email } });
+
+        const ok = await bcrypt.compare(parsed.data.password, user?.password ?? DUMMY_HASH);
+        if (!user || !user.password || !user.isActive) {
+          await record("failure", email, null, "unknown or inactive account");
+          return null;
+        }
+        if (isLocked(user)) {
+          await record("failure", email, user, "account locked");
+          return null;
+        }
+        if (!ok) {
+          // Atomic, so parallel guesses cannot all read the same count and slip under the limit
+          const { failedLoginCount } = await db.user.update({ where: { id: user.id }, data: { failedLoginCount: { increment: 1 } }, select: { failedLoginCount: true } });
+          if (failedLoginCount >= MAX_FAILED_LOGINS) await db.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000) } });
+          await record("failure", email, user, "wrong password");
+          return null;
+        }
+        await db.user.update({ where: { id: user.id }, data: { ...afterSuccess(), lastLoginAt: new Date() } });
+        await record("success", email, user);
+        return { id: user.id, email: user.email, name: user.name, role: user.role as UserRole, patientId: user.patientId, practitionerId: user.practitionerId, sessionVersion: user.sessionVersion };
+      },
+    }),
+  ],
+  callbacks: {
+    async jwt({ token, user }) {
+      if (user) return Object.assign(token, { id: user.id, role: user.role, patientId: user.patientId, practitionerId: user.practitionerId, sv: user.sessionVersion, loginAt: Date.now() });
+      if (!token.id) return token;
+      // Checked on every request (one primary-key read): a deactivated account, a changed or reset password,
+      // or a session older than 8 hours loses access at once, and role changes apply immediately.
+      const fresh = await db.user.findUnique({ where: { id: token.id }, select: { isActive: true, role: true, patientId: true, practitionerId: true, sessionVersion: true, mustChangePassword: true } });
+      if (!fresh?.isActive || fresh.sessionVersion !== token.sv || Date.now() - (token.loginAt ?? 0) > MAX_AGE_S * 1000) return {} as typeof token;
+      return Object.assign(token, { role: fresh.role as UserRole, patientId: fresh.patientId, practitionerId: fresh.practitionerId, mustChangePassword: fresh.mustChangePassword });
+    },
+    session({ session, token }) {
+      session.user = { id: token.id!, role: token.role!, patientId: token.patientId, practitionerId: token.practitionerId, mustChangePassword: token.mustChangePassword, name: token.name ?? "", email: token.email ?? "" };
+      return session;
+    },
+  },
+};

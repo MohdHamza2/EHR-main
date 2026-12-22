@@ -1,0 +1,87 @@
+import { randomInt } from "node:crypto";
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, type Actor } from "@/lib/auth/session";
+import { AppError, notFound } from "@/lib/errors";
+import { chartBrief, draftSoapNote } from "@/lib/ai/tasks";
+import { identityOf } from "@/lib/ai/deidentify";
+import { chartFacts, chartForTask } from "./chart";
+
+const section = z.string().trim().max(8000).default("");
+const noteInput = z.object({
+  subjective: section, objective: section, assessment: section, plan: section, patientSummary: section,
+  transcript: z.string().max(30000).optional().transform((v) => v?.trim() || undefined),
+  aiModel: z.string().max(80).optional().transform((v) => v || undefined),
+  ungrounded: z.coerce.number().int().min(0).max(999).default(0),
+}).refine((n) => n.subjective || n.objective || n.assessment || n.plan, "The note is empty");
+
+
+/** Draft a SOAP note from a visit transcript. Returns the draft for review; nothing is saved. */
+export async function draftNote(actor: Actor, patientId: string, rawTranscript: unknown) {
+  authorize(actor, "notes:write");
+  authorize(actor, "ai:use");
+  const transcript = z.string().trim().min(40, "The transcript is too short to draft a note from").max(30000).parse(rawTranscript);
+  const chart = await chartForTask(patientId);
+  await audit(actor, { type: "ai", action: "note.draft", resourceType: "Patient", resourceId: patientId, patientId });
+  return draftSoapNote({ userId: actor.id, patientId, identity: identityOf(chart) }, transcript, chartFacts(chart));
+}
+
+/** Evidence-linked pre-visit brief. Null when no model is available. */
+export async function briefChart(actor: Actor, patientId: string) {
+  authorize(actor, "clinical:read");
+  authorize(actor, "ai:use");
+  const chart = await chartForTask(patientId);
+  const facts = chartFacts(chart);
+  await audit(actor, { type: "ai", action: "chart.brief", resourceType: "Patient", resourceId: patientId, patientId });
+  const answer = await chartBrief({ userId: actor.id, patientId, identity: identityOf(chart) }, facts);
+  return answer && { ...answer, facts };
+}
+
+/** Save a new note as a draft, or sign it straight away. Each note gets its own encounter. */
+export async function saveNote(actor: Actor, patientId: string, raw: unknown, sign: boolean) {
+  authorize(actor, "notes:write");
+  if (sign) authorize(actor, "notes:sign");
+  const n = noteInput.parse(raw);
+  // Whether the note began as an AI draft is taken from our own log, not from the form the browser sent.
+  const drafted = await db.aiInteraction.findFirst({ where: { task: "scribe", userId: actor.id, patientId, outcome: "ok", createdAt: { gte: new Date(Date.now() - 12 * 3_600_000) } }, orderBy: { createdAt: "desc" } });
+  n.aiModel = drafted?.model;
+  n.ungrounded = drafted?.ungrounded ?? 0;
+  if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  const now = new Date();
+  const note = await db.clinicalNote.create({
+    data: {
+      ...n, authorId: actor.id, authorName: actor.name, status: sign ? "SIGNED" : "DRAFT", signedAt: sign ? now : null,
+      patient: { connect: { id: patientId } },
+      encounter: {
+        create: {
+          identifier: `V${now.getTime().toString(36).toUpperCase()}${randomInt(1000, 9999)}`, status: sign ? "FINISHED" : "IN_PROGRESS",
+          patientId, practitionerId: actor.practitionerId ?? undefined, periodStart: now, periodEnd: sign ? now : null, type: "Clinic visit",
+        },
+      },
+    },
+  });
+  await audit(actor, { type: "create", action: sign ? "note.sign" : "note.save", resourceType: "ClinicalNote", resourceId: note.id, patientId, detail: n.aiModel ? `AI-drafted (${n.aiModel}), ${n.ungrounded} unverified at draft time` : undefined });
+  return note.id;
+}
+
+/** Signing makes a note permanent and releases its patient summary to the portal. */
+export async function signNote(actor: Actor, id: string) {
+  authorize(actor, "notes:sign");
+  const note = await db.clinicalNote.findUnique({ where: { id } });
+  if (!note) throw notFound("Note not found.");
+  if (note.status === "SIGNED") throw new AppError("This note is already signed.", 409);
+  if (note.authorId !== actor.id) throw new AppError("Only the author can sign this note.", 403);
+  const now = new Date();
+  await db.clinicalNote.update({ where: { id }, data: { status: "SIGNED", signedAt: now, encounter: note.encounterId ? { update: { status: "FINISHED", periodEnd: now } } : undefined } });
+  await audit(actor, { type: "update", action: "note.sign", resourceType: "ClinicalNote", resourceId: id, patientId: note.patientId });
+}
+
+/** Drafts can be discarded by their author; signed notes are part of the legal record and cannot. */
+export async function discardDraft(actor: Actor, id: string) {
+  authorize(actor, "notes:write");
+  const note = await db.clinicalNote.findUnique({ where: { id } });
+  if (!note || note.status !== "DRAFT" || note.authorId !== actor.id) throw notFound("Draft not found.");
+  await db.$transaction([db.clinicalNote.delete({ where: { id } }), ...(note.encounterId ? [db.encounter.delete({ where: { id: note.encounterId } })] : [])]);
+  await audit(actor, { type: "delete", action: "note.draft.discard", resourceType: "ClinicalNote", resourceId: id, patientId: note.patientId });
+}

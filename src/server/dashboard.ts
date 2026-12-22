@@ -1,0 +1,49 @@
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, can, type Actor } from "@/lib/auth/session";
+import { news2 } from "@/lib/clinical/scores";
+import { toScoreInput, toVitalSets } from "./chart";
+
+const DAY = 24 * 3600 * 1000;
+
+/** Patients whose most recent vitals (last 24 h) score NEWS2 5 or more, or 3 in a single parameter. */
+export async function deterioratingPatients(actor: Actor) {
+  authorize(actor, "clinical:read");
+  await audit(actor, { type: "read", action: "deterioration.worklist.view", resourceType: "Observation" });
+  const vitals = { category: "vital-signs", status: "FINAL" } as const;
+  // Each patient's latest set is found first, so a busy day can neither drop a patient nor split a set.
+  const latest = await db.observation.groupBy({
+    by: ["patientId"],
+    where: { ...vitals, effectiveDateTime: { gte: new Date(Date.now() - DAY) }, patient: { deletedAt: null } },
+    _max: { effectiveDateTime: true },
+  });
+  if (latest.length === 0) return [];
+  // shortcut: one OR clause per patient with vitals today, batch the query beyond about 15,000 such patients
+  const rows = await db.observation.findMany({
+    where: { ...vitals, OR: latest.map((l) => ({ patientId: l.patientId, effectiveDateTime: l._max.effectiveDateTime! })) },
+    select: { patientId: true, code: true, effectiveDateTime: true, valueQuantity: true, valueString: true, patient: { select: { firstName: true, lastName: true, mrn: true } } },
+  });
+  const byPatient = new Map<string, typeof rows>();
+  for (const r of rows) byPatient.set(r.patientId, [...(byPatient.get(r.patientId) ?? []), r]);
+  return [...byPatient.entries()]
+    .map(([patientId, obs]) => {
+      const latest = toVitalSets(obs)[0];
+      return { patientId, patient: obs[0].patient, at: latest.at, news2: news2(toScoreInput(latest)) };
+    })
+    .filter((p) => p.news2.risk === "medium" || p.news2.risk === "high" || p.news2.risk === "low-medium")
+    .sort((a, b) => b.news2.score - a.news2.score);
+}
+
+/** Counts for the home screen. Each number is only computed for people allowed to act on it. */
+export async function workCounts(actor: Actor) {
+  const startOfDay = new Date(new Date().toDateString());
+  const [appointmentsToday, requests, openThreads, urgentThreads, unackResults, draftNotes] = await Promise.all([
+    can(actor, "schedule:read") ? db.appointment.count({ where: { start: { gte: startOfDay, lt: new Date(startOfDay.getTime() + DAY) }, status: { in: ["BOOKED", "ARRIVED"] } } }) : null,
+    can(actor, "schedule:read") ? db.appointment.count({ where: { status: "REQUESTED" } }) : null,
+    can(actor, "messages:staff") ? db.messageThread.count({ where: { status: "OPEN" } }) : null,
+    can(actor, "messages:staff") ? db.messageThread.count({ where: { status: "OPEN", priority: { in: ["URGENT", "EMERGENCY"] } } }) : null,
+    can(actor, "clinical:read") ? db.labResult.count({ where: { isAbnormal: true, acknowledgedAt: null, patient: { deletedAt: null } } }) : null,
+    can(actor, "notes:write") ? db.clinicalNote.count({ where: { status: "DRAFT", authorId: actor.id } }) : null,
+  ]);
+  return { appointmentsToday, requests, openThreads, urgentThreads, unackResults, draftNotes };
+}

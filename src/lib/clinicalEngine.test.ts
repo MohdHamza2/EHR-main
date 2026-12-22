@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { parseSymptoms, getDifferentialDiagnosis } from './clinicalEngine';
 
 describe('Clinical Engine Unit Tests', () => {
@@ -77,4 +77,16 @@ describe('Clinical Engine Unit Tests', () => {
     });
   });
 
+});
+
+describe('negation', () => {
+  it('does not report a symptom the patient denies', async () => {
+    expect(await parseSymptoms('cough for three days, no fever')).not.toContain('fever');
+    expect(await parseSymptoms('patient denies chest pain')).not.toContain('chest pain');
+    expect(await parseSymptoms('bukhar nahi hai, khasi hai')).toEqual(expect.arrayContaining(['cough']));
+    expect(await parseSymptoms('bukhar nahi hai, khasi hai')).not.toContain('fever');
+  });
+  it('still reports a symptom that is negated once and affirmed elsewhere', async () => {
+    expect(await parseSymptoms('no fever yesterday but fever today')).toContain('fever');
+  });
 });

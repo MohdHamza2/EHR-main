@@ -1,0 +1,106 @@
+import Link from "next/link";
+import { can, requireUser } from "@/lib/auth/session";
+import { formatDate, formatTime } from "@/lib/utils";
+import { ActionButton, ActionForm } from "@/components/action-form";
+import { Empty, Pill, type Tone } from "@/components/tone";
+import { bookAppointmentAction, confirmRequestAction, setAppointmentStatusAction } from "@/app/actions";
+import { listAppointments, listPractitioners, pendingRequests } from "@/server/appointments";
+import { listPatients } from "@/server/patients";
+
+export const metadata = { title: "Schedule" };
+const iso = (d: Date) => d.toLocaleDateString("en-CA");
+const shift = (day: string, n: number) => iso(new Date(new Date(`${day}T12:00:00`).getTime() + n * 86_400_000));
+const STATUS_TONE: Record<string, Tone> = { REQUESTED: "amber", BOOKED: "slate", ARRIVED: "green", FULFILLED: "blue", CANCELLED: "slate", NOSHOW: "red" };
+const NEXT: Record<string, [string, string][]> = { BOOKED: [["ARRIVED", "Arrived"], ["NOSHOW", "No-show"], ["CANCELLED", "Cancel"]], ARRIVED: [["FULFILLED", "Visit done"]] };
+
+export default async function SchedulePage({ searchParams }: { searchParams: Promise<{ day?: string; patient?: string }> }) {
+  const actor = await requireUser();
+  const sp = await searchParams;
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(sp.day ?? "") ? sp.day! : iso(new Date());
+  const write = can(actor, "schedule:write");
+  const [appointments, requests, practitioners, found] = await Promise.all([
+    listAppointments(actor, day), pendingRequests(actor), listPractitioners(actor),
+    sp.patient && write ? listPatients(actor, sp.patient) : null,
+  ]);
+  const clinicians = practitioners.map((p) => <option key={p.id} value={p.id}>{p.prefix ? `${p.prefix} ` : ""}{p.firstName} {p.lastName}{p.specialty ? ` · ${p.specialty}` : ""}</option>);
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1>Schedule</h1>
+        <nav aria-label="Day" className="flex items-center gap-3 text-sm">
+          <Link href={`/schedule?day=${shift(day, -1)}`} className="font-medium text-primary hover:underline">← Previous</Link>
+          <span className="font-medium">{formatDate(`${day}T12:00:00`, "EEEE d MMMM yyyy")}</span>
+          <Link href={`/schedule?day=${shift(day, 1)}`} className="font-medium text-primary hover:underline">Next →</Link>
+          <Link href="/schedule" className="font-medium text-primary hover:underline">Today</Link>
+        </nav>
+      </header>
+
+      {requests.length > 0 && (
+        <section className="panel" aria-labelledby="requests">
+          <h2 id="requests" className="mb-2">Requests from the patient portal ({requests.length})</h2>
+          <ul className="divide-y">
+            {requests.map((r) => (
+              <li key={r.id} className="py-3">
+                <p className="text-sm"><Link href={`/patients/${r.patient.id}`} className="font-medium text-primary hover:underline">{r.patient.firstName} {r.patient.lastName}</Link> would like {r.type === "TELEHEALTH" ? "a video visit" : "to come in"} on {formatDate(r.start)}: {r.reason}</p>
+                {write && (
+                  <ActionForm action={confirmRequestAction.bind(null, r.id)} submit="Confirm" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
+                    <div><label className="label" htmlFor={`d-${r.id}`}>Date</label><input id={`d-${r.id}`} name="date" type="date" defaultValue={iso(r.start)} required className="field" /></div>
+                    <div><label className="label" htmlFor={`t-${r.id}`}>Time</label><input id={`t-${r.id}`} name="time" type="time" required className="field" /></div>
+                    <div><label className="label" htmlFor={`p-${r.id}`}>Clinician</label><select id={`p-${r.id}`} name="practitionerId" required className="field">{clinicians}</select></div>
+                  </ActionForm>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="panel" aria-labelledby="list">
+        <h2 id="list" className="mb-2">Appointments ({appointments.length})</h2>
+        {appointments.length === 0 ? <Empty>Nothing booked on this day.</Empty> : (
+          <ul className="divide-y">
+            {appointments.map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+                <div className="text-sm">
+                  <span className="mr-3 font-medium tabular-nums">{formatTime(a.start)}</span>
+                  <Link href={`/patients/${a.patient.id}`} className="font-medium text-primary hover:underline">{a.patient.firstName} {a.patient.lastName}</Link>
+                  <p className="hint">{a.reason} · {a.durationMin} min{a.type === "TELEHEALTH" ? " · video visit" : ""}{a.practitioner ? ` · ${a.practitioner.prefix ?? ""} ${a.practitioner.lastName}` : ""}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Pill tone={STATUS_TONE[a.status]}>{a.status === "NOSHOW" ? "no-show" : a.status.toLowerCase()}</Pill>
+                  {write && NEXT[a.status]?.map(([status, label]) => <ActionButton key={status} action={setAppointmentStatusAction.bind(null, a.id, status)}>{label}</ActionButton>)}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {write && (
+        <section className="panel space-y-3" aria-labelledby="book">
+          <h2 id="book">Book an appointment</h2>
+          <form className="flex items-end gap-2" role="search">
+            <input type="hidden" name="day" value={day} />
+            <div><label className="label" htmlFor="patient">Find the patient</label><input id="patient" name="patient" defaultValue={sp.patient ?? ""} placeholder="Name, MRN or phone" className="field w-72" /></div>
+            <button type="submit" className="h-10 rounded-md border border-input bg-white px-4 text-sm font-medium hover:bg-accent">Search</button>
+          </form>
+          {found && found.patients.length === 0 && <Empty>No patient matches “{sp.patient}”. <Link href="/patients/new" className="font-medium text-primary hover:underline">Register a new patient</Link></Empty>}
+          {found && found.patients.length > 0 && (
+            <ActionForm action={bookAppointmentAction} submit="Book appointment">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div><label className="label" htmlFor="patientId">Patient</label><select id="patientId" name="patientId" required className="field">{found.patients.map((p) => <option key={p.id} value={p.id}>{p.lastName}, {p.firstName} · {p.mrn}</option>)}</select></div>
+                <div><label className="label" htmlFor="practitionerId">Clinician</label><select id="practitionerId" name="practitionerId" required className="field">{clinicians}</select></div>
+                <div><label className="label" htmlFor="type">Visit type</label><select id="type" name="type" className="field"><option value="IN_PERSON">In person</option><option value="TELEHEALTH">Video visit</option></select></div>
+                <div><label className="label" htmlFor="date">Date</label><input id="date" name="date" type="date" defaultValue={day} required className="field" /></div>
+                <div><label className="label" htmlFor="time">Time</label><input id="time" name="time" type="time" required className="field" /></div>
+                <div><label className="label" htmlFor="durationMin">Minutes</label><input id="durationMin" name="durationMin" type="number" min={5} max={240} step={5} defaultValue={15} className="field" /></div>
+              </div>
+              <div><label className="label" htmlFor="reason">Reason for visit</label><input id="reason" name="reason" required className="field" /></div>
+            </ActionForm>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

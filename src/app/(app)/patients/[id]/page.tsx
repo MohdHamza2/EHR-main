@@ -1,0 +1,406 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { can, requireUser, type Actor } from "@/lib/auth/session";
+import { AppError } from "@/lib/errors";
+import { BRAND } from "@/lib/brand";
+import { LANGUAGES } from "@/lib/ai/languages";
+import { ACVPU, LAB_TESTS, VITALS, type VitalKey } from "@/lib/clinical/catalog";
+import { ckdStage } from "@/lib/clinical/scores";
+import { cn, formatDate, formatDateTime } from "@/lib/utils";
+import { ActionButton, ActionForm } from "@/components/action-form";
+import { Callout, Empty, NEWS_TONE, Pill, RESULT_TONE } from "@/components/tone";
+import { PatientFields } from "@/components/patient-fields";
+import { AiBrief } from "@/components/chart/ai-brief";
+import { PrescribeForm } from "@/components/chart/prescribe-form";
+import { ProblemPicker } from "@/components/chart/problem-picker";
+import { ScribePanel } from "@/components/chart/scribe-panel";
+import { TrendChart } from "@/components/chart/trend-chart";
+import * as act from "@/app/actions";
+import { derive, loadChart, type Chart } from "@/server/chart";
+import { getPatient } from "@/server/patients";
+
+const TABS = [["summary", "Summary"], ["vitals", "Vitals"], ["medications", "Medications"], ["results", "Results"], ["notes", "Notes"], ["record", "Record"]] as const;
+const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
+const phoneOf = (p: { telecoms: { system: string; value: string }[] }, system: string) => p.telecoms.find((t) => t.system === system)?.value;
+
+function defaults(p: Awaited<ReturnType<typeof getPatient>> | Chart) {
+  const a = p.addresses[0];
+  return {
+    firstName: p.firstName, lastName: p.lastName, dateOfBirth: p.dateOfBirth.toISOString().slice(0, 10), gender: p.gender, phone: phoneOf(p, "PHONE"), email: phoneOf(p, "EMAIL"),
+    bloodGroup: p.bloodGroup ?? undefined, abhaId: p.abhaId ?? undefined, preferredLanguage: p.preferredLanguage, addressLine: a?.line1, city: a?.city, state: a?.state, postalCode: a?.postalCode,
+  };
+}
+
+async function load<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof AppError && e.status === 404) notFound();
+    throw e;
+  }
+}
+
+export default async function ChartPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
+  const [{ id }, { tab = "summary" }] = await Promise.all([params, searchParams]);
+  const actor = await requireUser();
+
+  // Front desk and administrators see registration details only, never the clinical chart.
+  if (!can(actor, "clinical:read")) {
+    const p = await load(() => getPatient(actor, id));
+    return (
+      <div className="mx-auto max-w-3xl space-y-4">
+        <Link href="/patients" className="text-sm font-medium text-primary hover:underline">← Patients</Link>
+        <h1>{p.firstName} {p.lastName}</h1>
+        <p className="hint">MRN {p.mrn} · Your role can see and update registration details. Clinical information is limited to the care team.</p>
+        <div className="panel">
+          {can(actor, "patients:write")
+            ? <ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm>
+            : <Empty>You do not have permission to edit this record.</Empty>}
+        </div>
+        {can(actor, "users:manage") && <ActionButton action={act.archivePatientAction.bind(null, id)} variant="destructive" confirm="Archive this patient? The record is kept but hidden from lists and search.">Archive patient</ActionButton>}
+      </div>
+    );
+  }
+
+  const chart = await load(() => loadChart(actor, id));
+  const d = derive(chart);
+  const current = TABS.some(([t]) => t === tab) ? tab : "summary";
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-4">
+      <header className="panel space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h1>{chart.firstName} {chart.lastName}</h1>
+          <p className="text-sm tabular-nums">MRN {chart.mrn}</p>
+        </div>
+        <p className="text-sm">
+          {d.age} years · {chart.gender.toLowerCase()} · born {formatDate(chart.dateOfBirth)}
+          {chart.bloodGroup ? ` · blood group ${chart.bloodGroup}` : ""} · speaks {LANGUAGES[chart.preferredLanguage] ?? chart.preferredLanguage}
+          {phoneOf(chart, "PHONE") ? ` · ${phoneOf(chart, "PHONE")}` : ""}
+        </p>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-medium">Allergies:</span>
+          {chart.allergies.length === 0 ? <span className="hint">none recorded (not the same as no known allergies; ask the patient)</span>
+            : chart.allergies.map((a) => <Pill key={a.id} tone="red">{a.codeDisplay}{a.reactionManifestation ? ` → ${a.reactionManifestation}` : ""}</Pill>)}
+        </div>
+      </header>
+
+      <nav aria-label="Chart sections" className="no-print flex gap-1 overflow-x-auto border-b">
+        {TABS.map(([t, label]) => (
+          <Link key={t} href={`/patients/${id}?tab=${t}`} aria-current={current === t ? "page" : undefined}
+            className={cn("shrink-0 border-b-2 px-3 py-2 text-sm font-medium", current === t ? "border-primary text-primary" : "border-transparent text-foreground/70 hover:text-foreground")}>{label}</Link>
+        ))}
+      </nav>
+
+      {current === "summary" && <Summary chart={chart} d={d} actor={actor} />}
+      {current === "vitals" && <VitalsTab chart={chart} actor={actor} />}
+      {current === "medications" && <MedicationsTab chart={chart} actor={actor} />}
+      {current === "results" && <ResultsTab chart={chart} actor={actor} />}
+      {current === "notes" && <NotesTab chart={chart} actor={actor} />}
+      {current === "record" && <RecordTab chart={chart} actor={actor} />}
+    </div>
+  );
+}
+
+type TabProps = { chart: Chart; actor: Actor };
+
+function Summary({ chart, d, actor }: TabProps & { d: ReturnType<typeof derive> }) {
+  const write = can(actor, "clinical:write");
+  const active = chart.conditions.filter((c) => c.clinicalStatus !== "RESOLVED" && c.clinicalStatus !== "INACTIVE");
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <section className="panel space-y-3" aria-labelledby="scores">
+        <h2 id="scores">Calculated from this chart</h2>
+        {d.news2 ? (
+          <Callout tone={NEWS_TONE[d.news2.risk]} title={`NEWS2 ${d.news2.score} · ${d.news2.risk} risk`}>
+            <p>{d.news2.action}</p>
+            <p className="mt-1 text-xs opacity-80">From vitals at {formatDateTime(d.vitalsAt)}{d.news2.missing.length ? `. Not recorded, so not scored: ${d.news2.missing.join(", ")}` : ""}. Royal College of Physicians, 2017.</p>
+          </Callout>
+        ) : <p className="hint">No vitals in the last 24 hours, so no early-warning score.</p>}
+        {d.qsofa?.positive && <Callout tone="red" title={`qSOFA ${d.qsofa.score} of 3: consider sepsis`}>Sepsis-3 bedside criteria met. Assess for infection and organ dysfunction.</Callout>}
+        <dl className="grid grid-cols-2 gap-3 text-sm">
+          <div><dt className="hint">Body mass index</dt><dd>{d.bmi ? <>{d.bmi.value} kg/m² · {d.bmi.category} <span className="hint">(Asia-Pacific cut-offs)</span></> : "Needs weight and height"}</dd></div>
+          <div><dt className="hint">Kidney function (eGFR)</dt><dd>{d.egfr ? <>{d.egfr.value} · stage {ckdStage(d.egfr.value)} <span className="hint">({d.egfr.computed ? "CKD-EPI 2021 from creatinine" : "lab-reported"}, {formatDate(d.egfr.at)})</span></> : "No creatinine on file"}</dd></div>
+        </dl>
+      </section>
+
+      <section className="panel space-y-2" aria-labelledby="gaps">
+        <h2 id="gaps">Care that is due ({d.gaps.length})</h2>
+        {d.gaps.length === 0 ? <Empty>Nothing is overdue by the rules this system checks.</Empty> : (
+          <ul className="divide-y text-sm">
+            {d.gaps.map((g) => (
+              <li key={g.id} className="py-2">
+                <p className="font-medium">{g.title} {g.priority === "high" && <Pill tone="amber">high priority</Pill>}</p>
+                <p>{g.why}</p>
+                <p className="hint text-xs">{g.source}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {can(actor, "ai:use") && (
+        <section className="panel space-y-2 lg:col-span-2" aria-labelledby="brief">
+          <h2 id="brief">Pre-visit brief</h2>
+          <AiBrief action={act.briefAction.bind(null, chart.id)} assistant={BRAND.assistant} />
+        </section>
+      )}
+
+      <section className="panel space-y-3" aria-labelledby="problems">
+        <h2 id="problems">Problems</h2>
+        {active.length === 0 ? <Empty>No active problems recorded.</Empty> : (
+          <ul className="divide-y text-sm">
+            {active.map((c) => (
+              <li key={c.id} className="flex items-center justify-between gap-3 py-2">
+                <span><span className="mr-2 font-medium tabular-nums">{c.code}</span>{c.codeDisplay}{c.onsetDate ? <span className="hint"> · since {formatDate(c.onsetDate, "MMM yyyy")}</span> : null}</span>
+                {write && <ActionButton action={act.resolveConditionAction.bind(null, chart.id, c.id)}>Resolve</ActionButton>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {write && <details><summary className="cursor-pointer text-sm font-medium text-primary">Add a problem</summary><ActionForm action={act.addConditionAction.bind(null, chart.id)} submit="Add problem" className="mt-3"><ProblemPicker /></ActionForm></details>}
+      </section>
+
+      <section className="panel space-y-3" aria-labelledby="allergies">
+        <h2 id="allergies">Allergies</h2>
+        {chart.allergies.length === 0 ? <Empty>None recorded.</Empty> : (
+          <ul className="divide-y text-sm">
+            {chart.allergies.map((a) => (
+              <li key={a.id} className="flex items-center justify-between gap-3 py-2">
+                <span><span className="font-medium">{a.codeDisplay}</span>{a.reactionManifestation ? ` · ${a.reactionManifestation}` : ""}{a.reactionSeverity ? ` · ${a.reactionSeverity.toLowerCase()}` : ""}</span>
+                {write && <ActionButton action={act.removeAllergyAction.bind(null, chart.id, a.id)} confirm="Mark this allergy as entered in error?">Entered in error</ActionButton>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {write && (
+          <details><summary className="cursor-pointer text-sm font-medium text-primary">Add an allergy</summary>
+            <ActionForm action={act.addAllergyAction.bind(null, chart.id)} submit="Add allergy" className="mt-3">
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div><label className="label" htmlFor="substance">Substance</label><input id="substance" name="substance" required className="field" placeholder="e.g. Penicillin" /></div>
+                <div><label className="label" htmlFor="reaction">Reaction</label><input id="reaction" name="reaction" className="field" placeholder="e.g. rash" /></div>
+                <div><label className="label" htmlFor="severity">Severity</label><select id="severity" name="severity" className="field" defaultValue=""><option value="">Not known</option><option value="MILD">Mild</option><option value="MODERATE">Moderate</option><option value="SEVERE">Severe</option></select></div>
+              </div>
+            </ActionForm>
+          </details>
+        )}
+      </section>
+
+      <section className="panel space-y-2" aria-labelledby="meds">
+        <h2 id="meds">Current medicines ({chart.medications.length})</h2>
+        {chart.medications.length === 0 ? <Empty>None.</Empty> : <ul className="space-y-1 text-sm">{chart.medications.map((m) => <li key={m.id}><span className="font-medium">{m.medicationDisplay}</span>{m.dosageInstruction ? ` · ${m.dosageInstruction}` : ""}</li>)}</ul>}
+      </section>
+
+      <section className="panel space-y-2" aria-labelledby="next">
+        <h2 id="next">Coming appointments</h2>
+        {chart.appointments.length === 0 ? <Empty>None booked.</Empty> : <ul className="space-y-1 text-sm">{chart.appointments.map((a) => <li key={a.id}>{formatDateTime(a.start)} · {a.reason} <Pill>{a.status.toLowerCase()}</Pill></li>)}</ul>}
+      </section>
+    </div>
+  );
+}
+
+function VitalsTab({ chart, actor }: TabProps) {
+  const keys = Object.keys(VITALS) as VitalKey[];
+  const trend = [...chart.vitals].reverse().filter((s) => s.values.systolicBp || s.values.heartRate).map((s) => ({ label: formatDate(s.at, "d MMM"), systolicBp: s.values.systolicBp, diastolicBp: s.values.diastolicBp, heartRate: s.values.heartRate }));
+  return (
+    <div className="space-y-4">
+      {can(actor, "clinical:write") && (
+        <section className="panel" aria-labelledby="record-vitals">
+          <h2 id="record-vitals" className="mb-3">Record vitals</h2>
+          <ActionForm action={act.recordVitalsAction.bind(null, chart.id)} submit="Save vitals">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {keys.map((k) => (
+                <div key={k}><label className="label" htmlFor={k}>{VITALS[k].label} <span className="hint">({VITALS[k].unit})</span></label><input id={k} name={k} type="number" step="any" min={VITALS[k].min} max={VITALS[k].max} inputMode="decimal" className="field" /></div>
+              ))}
+              <div><label className="label" htmlFor="consciousness">Consciousness</label><select id="consciousness" name="consciousness" defaultValue="" className="field"><option value="">Not assessed</option>{ACVPU.map((c) => <option key={c}>{c}</option>)}</select></div>
+              <label className="flex items-end gap-2 pb-2 text-sm"><input type="checkbox" name="onOxygen" className="h-4 w-4" /> On supplemental oxygen</label>
+            </div>
+          </ActionForm>
+        </section>
+      )}
+      {trend.length > 1 && <section className="panel" aria-labelledby="trend"><h2 id="trend" className="mb-2">Blood pressure and heart rate</h2><TrendChart data={trend} /></section>}
+      <section className="panel overflow-x-auto" aria-labelledby="history">
+        <h2 id="history" className="mb-2">History</h2>
+        {chart.vitals.length === 0 ? <Empty>No vitals recorded.</Empty> : (
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left"><th className="py-2 font-medium">When</th><th className="font-medium">BP</th><th className="font-medium">Heart rate</th><th className="font-medium">Resp. rate</th><th className="font-medium">SpO₂</th><th className="font-medium">Temp</th><th className="font-medium">Weight</th><th className="font-medium">Consciousness</th></tr></thead>
+            <tbody className="divide-y tabular-nums">
+              {chart.vitals.slice(0, 20).map((s) => (
+                <tr key={s.at.getTime()}>
+                  <td className="py-2">{formatDateTime(s.at)}</td>
+                  <td>{s.values.systolicBp ? `${s.values.systolicBp}/${s.values.diastolicBp ?? "–"}` : "–"}</td>
+                  <td>{s.values.heartRate ?? "–"}</td><td>{s.values.respiratoryRate ?? "–"}</td>
+                  <td>{s.values.spo2 ? `${s.values.spo2}%${s.onOxygen ? " on O₂" : ""}` : "–"}</td>
+                  <td>{s.values.temperatureC ?? "–"}</td><td>{s.values.weightKg ?? "–"}</td><td>{s.consciousness ?? "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function MedicationsTab({ chart, actor }: TabProps) {
+  const prescriber = can(actor, "meds:prescribe");
+  return (
+    <div className="space-y-4">
+      {prescriber && (
+        <section className="panel" aria-labelledby="prescribe">
+          <h2 id="prescribe">Prescribe</h2>
+          <p className="hint mb-3">Checked against this patient&apos;s medicines, allergies, problems, age and kidney function before it is saved.</p>
+          <PrescribeForm action={act.prescribeAction.bind(null, chart.id)} />
+        </section>
+      )}
+      <section className="panel" aria-labelledby="active-meds">
+        <h2 id="active-meds" className="mb-2">Current medicines</h2>
+        {chart.medications.length === 0 ? <Empty>None.</Empty> : (
+          <ul className="divide-y text-sm">
+            {chart.medications.map((m) => (
+              <li key={m.id} className="flex items-start justify-between gap-3 py-2">
+                <div>
+                  <p className="font-medium">{m.medicationDisplay}</p>
+                  <p>{m.dosageInstruction}{m.duration ? ` · ${m.duration}` : ""}</p>
+                  <p className="hint">Started {formatDate(m.authoredOn)}</p>
+                  {m.note && <p className="mt-1 text-xs text-amber-900">{m.note}</p>}
+                </div>
+                {prescriber && <ActionButton action={act.stopMedicationAction.bind(null, chart.id, m.id)} confirm={`Stop ${m.medicationDisplay}?`}>Stop</ActionButton>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function ResultsTab({ chart, actor }: TabProps) {
+  return (
+    <div className="space-y-4">
+      {can(actor, "labs:write") && (
+        <section className="panel" aria-labelledby="add-result">
+          <h2 id="add-result" className="mb-3">Add a result</h2>
+          <ActionForm action={act.addLabAction.bind(null, chart.id)} submit="Add result">
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div><label className="label" htmlFor="testName">Test</label><input id="testName" name="testName" list="lab-tests" required className="field" autoComplete="off" /><datalist id="lab-tests">{LAB_TESTS.map((t) => <option key={t.name} value={t.name} />)}</datalist></div>
+              <div><label className="label" htmlFor="value">Value</label><input id="value" name="value" type="number" step="any" required className="field" /></div>
+              <div><label className="label" htmlFor="unit">Unit <span className="hint">(blank for listed tests)</span></label><input id="unit" name="unit" className="field" /></div>
+              <div><label className="label" htmlFor="collectedAt">Collected on</label><input id="collectedAt" name="collectedAt" type="date" required defaultValue={isoDay(new Date())} max={isoDay(new Date())} className="field" /></div>
+            </div>
+            <p className="hint">Listed tests are flagged against built-in reference ranges. For other tests add the range from the lab report.</p>
+            <div className="grid max-w-sm grid-cols-2 gap-3">
+              <div><label className="label" htmlFor="low">Range low</label><input id="low" name="low" type="number" step="any" className="field" /></div>
+              <div><label className="label" htmlFor="high">Range high</label><input id="high" name="high" type="number" step="any" className="field" /></div>
+            </div>
+          </ActionForm>
+        </section>
+      )}
+      <section className="panel overflow-x-auto" aria-labelledby="all-results">
+        <h2 id="all-results" className="mb-2">Results</h2>
+        {chart.labResults.length === 0 ? <Empty>No results on file.</Empty> : (
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left"><th className="py-2 font-medium">Collected</th><th className="font-medium">Test</th><th className="font-medium">Result</th><th className="font-medium">Usual range</th><th className="font-medium">Reviewed</th></tr></thead>
+            <tbody className="divide-y">
+              {chart.labResults.map((r) => (
+                <tr key={r.id}>
+                  <td className="py-2">{formatDate(r.collectedAt)}</td><td>{r.testName}</td>
+                  <td><strong>{r.value} {r.unit}</strong> <Pill tone={RESULT_TONE[r.interpretation]}>{r.interpretation}</Pill></td>
+                  <td className="hint">{r.referenceLow ?? "–"} to {r.referenceHigh ?? "–"}</td>
+                  <td>{!r.isAbnormal ? <span className="hint">Not needed</span> : r.acknowledgedAt ? <span className="hint">{r.acknowledgedByName} · {formatDate(r.acknowledgedAt)}</span>
+                    : can(actor, "labs:acknowledge") ? <ActionButton action={act.acknowledgeLabAction.bind(null, r.id)}>Acknowledge</ActionButton> : <Pill tone="amber">waiting for a physician</Pill>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function NotesTab({ chart, actor }: TabProps) {
+  return (
+    <div className="space-y-4">
+      {can(actor, "notes:write") && (
+        <section className="panel" aria-labelledby="new-note">
+          <h2 id="new-note" className="mb-3">New visit note</h2>
+          <ScribePanel draftAction={act.draftNoteAction.bind(null, chart.id)} saveAction={act.saveNoteAction.bind(null, chart.id)} canDraft={can(actor, "ai:use")} canSign={can(actor, "notes:sign")} assistant={BRAND.assistant} />
+        </section>
+      )}
+      <section className="panel" aria-labelledby="past-notes">
+        <h2 id="past-notes" className="mb-2">Notes</h2>
+        {chart.notes.length === 0 ? <Empty>No notes yet.</Empty> : (
+          <ul className="divide-y">
+            {chart.notes.map((n) => (
+              <li key={n.id} className="py-3">
+                <details>
+                  <summary className="cursor-pointer text-sm">
+                    <span className="font-medium">{formatDateTime(n.createdAt)}</span> · {n.authorName} <Pill tone={n.status === "SIGNED" ? "green" : "amber"}>{n.status === "SIGNED" ? `signed ${formatDate(n.signedAt)}` : "draft"}</Pill>
+                    {n.aiModel && <Pill className="ml-1" tone="blue">AI-drafted, clinician-reviewed</Pill>}
+                  </summary>
+                  <dl className="mt-3 space-y-2 text-sm">
+                    {(["subjective", "objective", "assessment", "plan"] as const).map((s) => n[s] && <div key={s}><dt className="font-medium capitalize">{s}</dt><dd className="whitespace-pre-wrap">{n[s]}</dd></div>)}
+                    {n.patientSummary && <div><dt className="font-medium">Summary for the patient</dt><dd className="whitespace-pre-wrap">{n.patientSummary}</dd></div>}
+                  </dl>
+                  {n.status === "DRAFT" && (
+                    <div className="mt-3 flex gap-2">
+                      {can(actor, "notes:sign") && <ActionButton action={act.signNoteAction.bind(null, chart.id, n.id)} variant="default" confirm="Sign this note? A signed note cannot be changed.">Sign</ActionButton>}
+                      {n.authorId === actor.id && <ActionButton action={act.discardDraftAction.bind(null, chart.id, n.id)} confirm="Discard this draft?">Discard draft</ActionButton>}
+                    </div>
+                  )}
+                </details>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function RecordTab({ chart, actor }: TabProps) {
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <section className="panel space-y-3" aria-labelledby="imms">
+        <h2 id="imms">Immunizations</h2>
+        {chart.immunizations.length === 0 ? <Empty>None recorded.</Empty> : <ul className="space-y-1 text-sm">{chart.immunizations.map((i) => <li key={i.id}><span className="font-medium">{i.vaccine}</span> · {formatDate(i.occurredAt)}{i.lotNumber ? ` · lot ${i.lotNumber}` : ""}</li>)}</ul>}
+        {can(actor, "clinical:write") && (
+          <ActionForm action={act.addImmunizationAction.bind(null, chart.id)} submit="Add immunization">
+            <div className="grid gap-2 sm:grid-cols-3">
+              <div><label className="label" htmlFor="vaccine">Vaccine</label><input id="vaccine" name="vaccine" required className="field" list="vaccines" /><datalist id="vaccines">{["Influenza vaccine", "Pneumococcal vaccine", "Tetanus (Td/Tdap)", "Hepatitis B", "COVID-19", "MMR", "HPV"].map((v) => <option key={v} value={v} />)}</datalist></div>
+              <div><label className="label" htmlFor="occurredAt">Given on</label><input id="occurredAt" name="occurredAt" type="date" required defaultValue={isoDay(new Date())} max={isoDay(new Date())} className="field" /></div>
+              <div><label className="label" htmlFor="lotNumber">Lot (optional)</label><input id="lotNumber" name="lotNumber" className="field" /></div>
+            </div>
+          </ActionForm>
+        )}
+      </section>
+
+      {can(actor, "messages:staff") && (
+        <section className="panel space-y-3" aria-labelledby="msg">
+          <h2 id="msg">Message the patient</h2>
+          <p className="hint">Delivered to their portal inbox. Do not use for emergencies.</p>
+          <ActionForm action={act.messagePatientAction.bind(null, chart.id)} submit="Send message">
+            <div><label className="label" htmlFor="subject">Subject</label><input id="subject" name="subject" required className="field" /></div>
+            <div><label className="label" htmlFor="body">Message</label><textarea id="body" name="body" rows={4} required className="field" /></div>
+          </ActionForm>
+        </section>
+      )}
+
+      {can(actor, "patients:write") && (
+        <section className="panel lg:col-span-2" aria-labelledby="details">
+          <h2 id="details" className="mb-3">Registration details</h2>
+          <ActionForm action={act.updatePatientAction.bind(null, chart.id)} submit="Save details" keepValues><PatientFields d={defaults(chart)} /></ActionForm>
+        </section>
+      )}
+
+      {can(actor, "fhir:read") && (
+        <section className="panel space-y-2 lg:col-span-2" aria-labelledby="export">
+          <h2 id="export">Share this record</h2>
+          <p className="hint">Download the whole chart as a FHIR R4 bundle that other hospital systems can import. The download is recorded in the audit log.</p>
+          <a href={`/api/fhir/Patient/${chart.id}/$everything`} download={`${chart.mrn}-fhir.json`} className="text-sm font-medium text-primary hover:underline">Download FHIR record (JSON)</a>
+        </section>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,205 @@
+import { z } from "zod";
+import type { Prisma } from "@prisma/client";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, type Actor } from "@/lib/auth/session";
+import { AppError, notFound } from "@/lib/errors";
+import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
+import { blocking, checkPrescription, type SafetyAlert } from "@/lib/clinical/medSafety";
+import { chartForTask, derive } from "./chart";
+
+const text = (max: number) => z.string().trim().min(1).max(max);
+const optionalText = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
+const optionalNumber = (min: number, max: number) =>
+  z.preprocess((v) => (v === "" || v === null || v === undefined ? undefined : Number(v)), z.number().min(min).max(max).optional());
+const pastDate = z.coerce.date().max(new Date(Date.now() + 24 * 3600 * 1000), "Date cannot be in the future");
+
+async function ensurePatient(id: string) {
+  if (!(await db.patient.findFirst({ where: { id, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+}
+
+// ─── Vitals ───────────────────────────────────────────────────────────────────
+const vitalsInput = z
+  .object({
+    ...(Object.fromEntries(Object.entries(VITALS).map(([k, v]) => [k, optionalNumber(v.min, v.max)])) as Record<VitalKey, ReturnType<typeof optionalNumber>>),
+    onOxygen: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()),
+    consciousness: z.enum(ACVPU).optional().or(z.literal("").transform(() => undefined)),
+  })
+  .refine((v) => Object.keys(VITALS).some((k) => v[k as VitalKey] !== undefined), "Enter at least one measurement");
+
+export async function recordVitals(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "clinical:write");
+  const v = vitalsInput.parse(raw);
+  await ensurePatient(patientId);
+  const at = new Date();
+  const base = { patientId, category: "vital-signs", effectiveDateTime: at, issued: at };
+  const rows: Prisma.ObservationCreateManyInput[] = (Object.keys(VITALS) as VitalKey[])
+    .filter((k) => v[k] !== undefined)
+    .map((k) => ({ ...base, code: VITALS[k].code, codeDisplay: VITALS[k].label, valueQuantity: v[k] as number, valueUnit: VITALS[k].unit }));
+  // Oxygen and consciousness only mean something alongside the measurements they qualify.
+  if (v.spo2 !== undefined) rows.push({ ...base, code: ON_OXYGEN, codeDisplay: "On supplemental oxygen", valueString: String(v.onOxygen) });
+  if (v.consciousness) rows.push({ ...base, code: CONSCIOUSNESS, codeDisplay: "Level of consciousness (ACVPU)", valueString: v.consciousness });
+  await db.observation.createMany({ data: rows });
+  await audit(actor, { type: "create", action: "vitals.record", resourceType: "Observation", patientId, detail: `${rows.length} values` });
+}
+
+// ─── Problems ─────────────────────────────────────────────────────────────────
+const conditionInput = z.object({
+  code: text(12).regex(/^[A-TV-Z]\d[\dA-Z](\.[\dA-Z]{1,4})?$/i, "Enter a valid ICD-10 code, for example E11.9").transform((c) => c.toUpperCase()),
+  display: text(200),
+  onsetDate: z.preprocess((v) => v || undefined, pastDate.optional()),
+});
+
+export async function addCondition(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "clinical:write");
+  const i = conditionInput.parse(raw);
+  await ensurePatient(patientId);
+  const c = await db.condition.create({ data: { patientId, code: i.code, codeDisplay: i.display, onsetDate: i.onsetDate, category: "problem-list-item", recordedById: actor.id } });
+  await audit(actor, { type: "create", action: "condition.add", resourceType: "Condition", resourceId: c.id, patientId });
+}
+
+export async function resolveCondition(actor: Actor, id: string) {
+  authorize(actor, "clinical:write");
+  const c = await db.condition.update({ where: { id }, data: { clinicalStatus: "RESOLVED", abatementDate: new Date() } });
+  await audit(actor, { type: "update", action: "condition.resolve", resourceType: "Condition", resourceId: id, patientId: c.patientId });
+}
+
+// ─── Allergies ────────────────────────────────────────────────────────────────
+const allergyInput = z.object({
+  substance: text(120),
+  reaction: optionalText(200),
+  severity: z.enum(["MILD", "MODERATE", "SEVERE"]).optional().or(z.literal("").transform(() => undefined)),
+});
+
+export async function addAllergy(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "clinical:write");
+  const i = allergyInput.parse(raw);
+  await ensurePatient(patientId);
+  const a = await db.allergyIntolerance.create({
+    data: { patientId, code: i.substance.toLowerCase(), codeDisplay: i.substance, reactionManifestation: i.reaction, reactionSeverity: i.severity, criticality: i.severity === "SEVERE" ? "HIGH" : "LOW", category: ["MEDICATION"] },
+  });
+  await audit(actor, { type: "create", action: "allergy.add", resourceType: "AllergyIntolerance", resourceId: a.id, patientId });
+}
+
+/** Allergies are never deleted: a wrong entry is marked entered-in-error and drops off the list. */
+export async function removeAllergy(actor: Actor, id: string) {
+  authorize(actor, "clinical:write");
+  const a = await db.allergyIntolerance.update({ where: { id }, data: { verificationStatus: "ENTERED_IN_ERROR", clinicalStatus: "INACTIVE" } });
+  await audit(actor, { type: "update", action: "allergy.remove", resourceType: "AllergyIntolerance", resourceId: id, patientId: a.patientId });
+}
+
+// ─── Prescribing ──────────────────────────────────────────────────────────────
+const prescriptionInput = z.object({
+  drug: text(160),
+  instructions: text(300),
+  duration: optionalText(60),
+  overrideReason: optionalText(500),
+});
+
+async function safetyContext(patientId: string) {
+  const chart = await chartForTask(patientId);
+  const d = derive(chart);
+  return {
+    ageYears: d.age,
+    egfr: d.egfr?.value,
+    pregnant: d.activeCodes.some((c) => /^(O|Z3[34])/.test(c)), // ICD-10 chapter O, Z33/Z34 pregnancy supervision
+    activeMedications: chart.medications.map((m) => m.medicationDisplay),
+    allergies: chart.allergies.map((a) => a.codeDisplay),
+    conditionCodes: d.activeCodes,
+  };
+}
+
+/** Preview the safety check without saving anything. */
+export async function checkMedication(actor: Actor, patientId: string, drug: string): Promise<SafetyAlert[]> {
+  authorize(actor, "meds:prescribe");
+  return checkPrescription(drug.slice(0, 160), await safetyContext(patientId));
+}
+
+export type PrescribeResult = { ok: true; alerts: SafetyAlert[] } | { ok: false; alerts: SafetyAlert[]; message: string };
+
+export async function prescribe(actor: Actor, patientId: string, raw: unknown): Promise<PrescribeResult> {
+  authorize(actor, "meds:prescribe");
+  const i = prescriptionInput.parse(raw);
+  const alerts = checkPrescription(i.drug, await safetyContext(patientId));
+  const hard = blocking(alerts);
+  if (hard.length && (i.overrideReason?.length ?? 0) < 10)
+    return { ok: false, alerts, message: "This order has safety alerts. To proceed, document your clinical reason (at least 10 characters)." };
+
+  const order = await db.medicationRequest.create({
+    data: {
+      patientId, requesterId: actor.id, medicationCode: i.drug.toLowerCase(), medicationDisplay: i.drug, dosageInstruction: i.instructions, duration: i.duration,
+      note: hard.length ? `Safety override by ${actor.name}: ${i.overrideReason}. Alerts overridden: ${hard.map((a) => a.title).join("; ")}` : undefined,
+    },
+  });
+  await audit(actor, {
+    type: "create", action: hard.length ? "medication.prescribe.override" : "medication.prescribe", resourceType: "MedicationRequest", resourceId: order.id, patientId,
+    detail: hard.length ? `${hard.length} safety alert(s) overridden; the reason is in the order` : undefined, // no clinical text: administrators read this log
+  });
+  return { ok: true, alerts };
+}
+
+export async function stopMedication(actor: Actor, id: string) {
+  authorize(actor, "meds:prescribe");
+  const m = await db.medicationRequest.update({ where: { id }, data: { status: "STOPPED", validityPeriodEnd: new Date() } });
+  await audit(actor, { type: "update", action: "medication.stop", resourceType: "MedicationRequest", resourceId: id, patientId: m.patientId });
+}
+
+// ─── Lab results and the acknowledgement safety net ───────────────────────────
+const labInput = z.object({
+  testName: text(80),
+  value: z.coerce.number().finite(),
+  unit: optionalText(30),
+  low: optionalNumber(-1e6, 1e6),
+  high: optionalNumber(-1e6, 1e6),
+  collectedAt: pastDate,
+});
+
+export async function addLabResult(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "labs:write");
+  const i = labInput.parse(raw);
+  await ensurePatient(patientId);
+  const known = findLabTest(i.testName);
+  const range = { low: i.low ?? known?.low, high: i.high ?? known?.high, criticalLow: known?.criticalLow, criticalHigh: known?.criticalHigh };
+  const interpretation = interpretLab(i.value, range);
+  const lab = await db.labResult.create({
+    data: {
+      patientId, testName: known?.name ?? i.testName, loincCode: known?.loinc, value: i.value, unit: i.unit ?? known?.unit ?? "",
+      referenceLow: range.low, referenceHigh: range.high, interpretation, isAbnormal: interpretation !== "normal", isCritical: interpretation === "critical",
+      collectedAt: i.collectedAt, recordedById: actor.id,
+    },
+  });
+  await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: interpretation });
+  return lab;
+}
+
+export async function acknowledgeLab(actor: Actor, id: string) {
+  authorize(actor, "labs:acknowledge");
+  const lab = await db.labResult.findUnique({ where: { id } });
+  if (!lab) throw notFound("Result not found.");
+  if (lab.acknowledgedAt) throw new AppError("This result has already been acknowledged.", 409);
+  await db.labResult.update({ where: { id }, data: { acknowledgedAt: new Date(), acknowledgedById: actor.id, acknowledgedByName: actor.name } });
+  await audit(actor, { type: "update", action: "lab.acknowledge", resourceType: "LabResult", resourceId: id, patientId: lab.patientId });
+}
+
+/** Abnormal results nobody has acknowledged yet, critical and oldest first. */
+export async function unacknowledgedResults(actor: Actor) {
+  authorize(actor, "clinical:read");
+  await audit(actor, { type: "read", action: "results.worklist.view", resourceType: "LabResult" });
+  return db.labResult.findMany({
+    where: { isAbnormal: true, acknowledgedAt: null, patient: { deletedAt: null } },
+    orderBy: [{ isCritical: "desc" }, { reportedAt: "asc" }],
+    take: 50,
+    include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } },
+  });
+}
+
+// ─── Immunizations ────────────────────────────────────────────────────────────
+const immunizationInput = z.object({ vaccine: text(120), occurredAt: pastDate, lotNumber: optionalText(40) });
+
+export async function addImmunization(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "clinical:write");
+  const i = immunizationInput.parse(raw);
+  await ensurePatient(patientId);
+  const im = await db.immunization.create({ data: { patientId, ...i, recordedById: actor.id } });
+  await audit(actor, { type: "create", action: "immunization.add", resourceType: "Immunization", resourceId: im.id, patientId });
+}

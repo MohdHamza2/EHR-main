@@ -1,0 +1,104 @@
+// FHIR R4 read-only export. Hand-mapped from our tables; resources carry the same LOINC and
+// ICD-10 codes the app stores, so another system can import them without translation.
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
+import { notFound } from "@/lib/errors";
+import { BRAND } from "@/lib/brand";
+import { LOCAL_SYSTEM } from "@/lib/clinical/catalog";
+
+const LOINC = "http://loinc.org";
+const ICD10 = "http://hl7.org/fhir/sid/icd-10";
+const date = (d: Date) => d.toISOString().slice(0, 10);
+const ref = (patientId: string) => ({ reference: `Patient/${patientId}` });
+type Resource = { resourceType: string; id: string } & Record<string, unknown>;
+
+async function everything(patientId: string): Promise<Resource[]> {
+  const p = await db.patient.findFirst({
+    where: { id: patientId, deletedAt: null },
+    include: { telecoms: true, addresses: true, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true },
+  });
+  if (!p) throw notFound("Patient not found.");
+  const subject = ref(p.id);
+  return [
+    {
+      resourceType: "Patient", id: p.id,
+      identifier: [{ system: `${LOCAL_SYSTEM.replace("/CodeSystem/observation", "")}/mrn`, value: p.mrn }, ...(p.abhaId ? [{ system: "https://healthid.ndhm.gov.in", value: p.abhaId }] : [])],
+      name: [{ use: "official", family: p.lastName, given: [p.firstName] }],
+      gender: p.gender.toLowerCase(), birthDate: date(p.dateOfBirth),
+      telecom: p.telecoms.map((t) => ({ system: t.system.toLowerCase(), value: t.value })),
+      address: p.addresses.map((a) => ({ line: [a.line1], city: a.city, state: a.state, postalCode: a.postalCode, country: a.country })),
+      communication: [{ language: { coding: [{ system: "urn:ietf:bcp:47", code: p.preferredLanguage }] } }],
+    },
+    ...p.observations.map((o) => ({
+      resourceType: "Observation", id: o.id, status: "final", subject, effectiveDateTime: o.effectiveDateTime.toISOString(),
+      category: [{ coding: [{ system: "http://terminology.hl7.org/CodeSystem/observation-category", code: "vital-signs" }] }],
+      code: { coding: [{ system: /^\d+-\d$/.test(o.code) ? LOINC : LOCAL_SYSTEM, code: o.code, display: o.codeDisplay }] },
+      ...(o.valueQuantity !== null ? { valueQuantity: { value: Number(o.valueQuantity), unit: o.valueUnit ?? undefined } } : { valueString: o.valueString ?? undefined }),
+    })),
+    ...p.labResults.map((l) => ({
+      resourceType: "Observation", id: l.id, status: "final", subject, effectiveDateTime: l.collectedAt.toISOString(), issued: l.reportedAt.toISOString(),
+      category: [{ coding: [{ system: "http://terminology.hl7.org/CodeSystem/observation-category", code: "laboratory" }] }],
+      code: { coding: l.loincCode ? [{ system: LOINC, code: l.loincCode, display: l.testName }] : [], text: l.testName },
+      valueQuantity: { value: l.value, unit: l.unit },
+      referenceRange: l.referenceLow !== null || l.referenceHigh !== null ? [{ low: l.referenceLow !== null ? { value: l.referenceLow } : undefined, high: l.referenceHigh !== null ? { value: l.referenceHigh } : undefined }] : undefined,
+      interpretation: [{ coding: [{ system: "http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation", code: { normal: "N", low: "L", high: "H", critical: "AA" }[l.interpretation] ?? "N" }] }],
+    })),
+    ...p.conditions.map((c) => ({
+      resourceType: "Condition", id: c.id, subject, recordedDate: c.recordedDate.toISOString(), onsetDateTime: c.onsetDate?.toISOString(),
+      clinicalStatus: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/condition-clinical", code: c.clinicalStatus.toLowerCase() }] },
+      verificationStatus: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/condition-ver-status", code: c.verificationStatus.toLowerCase().replace(/_/g, "-") }] },
+      code: { coding: [{ system: ICD10, code: c.code, display: c.codeDisplay }] },
+    })),
+    ...p.allergies.map((a) => ({
+      resourceType: "AllergyIntolerance", id: a.id, patient: subject,
+      clinicalStatus: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical", code: a.clinicalStatus.toLowerCase() }] },
+      verificationStatus: { coding: [{ system: "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification", code: a.verificationStatus.toLowerCase().replace(/_/g, "-") }] },
+      criticality: a.criticality.toLowerCase(), code: { text: a.codeDisplay },
+      reaction: a.reactionManifestation ? [{ manifestation: [{ text: a.reactionManifestation }], severity: a.reactionSeverity?.toLowerCase() }] : undefined,
+    })),
+    ...p.medications.map((m) => ({
+      resourceType: "MedicationRequest", id: m.id, subject, intent: "order", authoredOn: m.authoredOn.toISOString(),
+      status: m.status.toLowerCase().replace(/_/g, "-"), medicationCodeableConcept: { text: m.medicationDisplay },
+      dosageInstruction: m.dosageInstruction ? [{ text: m.dosageInstruction }] : undefined,
+    })),
+    ...p.immunizations.map((i) => ({
+      resourceType: "Immunization", id: i.id, status: "completed", patient: subject, occurrenceDateTime: i.occurredAt.toISOString(),
+      vaccineCode: { coding: i.cvxCode ? [{ system: "http://hl7.org/fhir/sid/cvx", code: i.cvxCode }] : [], text: i.vaccine }, lotNumber: i.lotNumber ?? undefined,
+    })),
+  ];
+}
+
+const bundle = (resources: Resource[]) => ({
+  resourceType: "Bundle", type: "collection", timestamp: new Date().toISOString(), total: resources.length,
+  entry: resources.map((resource) => ({ fullUrl: `urn:uuid:${resource.id}`, resource })),
+});
+
+/** Patient/$everything for clinicians. `type` narrows the bundle to one resource type. */
+export async function fhirEverything(actor: Actor, patientId: string, type?: string) {
+  authorize(actor, "fhir:read");
+  const resources = (await everything(patientId)).filter((r) => !type || r.resourceType === type);
+  await audit(actor, { type: "export", action: "fhir.export", resourceType: "Patient", resourceId: patientId, patientId, detail: type ?? "everything" });
+  return bundle(resources);
+}
+
+/** A patient's right of access: their whole record as a portable FHIR file. */
+export async function fhirOwnRecord(actor: Actor) {
+  const patientId = ownPatientId(actor);
+  const resources = await everything(patientId);
+  await audit(actor, { type: "export", action: "portal.record.download", resourceType: "Patient", resourceId: patientId, patientId });
+  return bundle(resources);
+}
+
+export const capabilityStatement = () => ({
+  resourceType: "CapabilityStatement", status: "active", kind: "instance", fhirVersion: "4.0.1", format: ["json"], date: "2026-12-22",
+  software: { name: BRAND.product },
+  rest: [{
+    mode: "server", security: { description: "Session cookie; clinician accounts with the fhir:read permission." },
+    // Only what the routes implement: no read or search by id, so no `interaction` is advertised.
+    resource: [
+      { type: "Patient", documentation: "GET Patient/{id}/$everything returns the whole record as a Bundle.", operation: [{ name: "everything", definition: "http://hl7.org/fhir/OperationDefinition/Patient-everything" }] },
+      ...["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "Immunization"].map((type) => ({ type, documentation: `Returned by GET Patient/{id}/${type} and inside Patient/{id}/$everything. No read or search by id.` })),
+    ],
+  }],
+});

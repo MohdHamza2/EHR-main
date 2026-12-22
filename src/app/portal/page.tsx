@@ -1,0 +1,92 @@
+import { requireUser } from "@/lib/auth/session";
+import { BRAND } from "@/lib/brand";
+import { formatDate } from "@/lib/utils";
+import { Empty, Pill, RESULT_TONE } from "@/components/tone";
+import { ExplainResult } from "@/components/portal-widgets";
+import { ActionForm } from "@/components/action-form";
+import { explainResultAction, startThreadAction } from "@/app/actions";
+import { loadOwnChart } from "@/server/chart";
+
+export const metadata = { title: "My record" };
+
+const range = (low: number | null, high: number | null) =>
+  low !== null && high !== null ? ` · usual range ${low} to ${high}` : high !== null ? ` · usually up to ${high}` : low !== null ? ` · usually ${low} or more` : "";
+
+export default async function PortalHome() {
+  const actor = await requireUser();
+  const chart = await loadOwnChart(actor);
+  const latest = chart.vitals[0];
+  const active = chart.conditions.filter((c) => c.clinicalStatus !== "RESOLVED" && c.clinicalStatus !== "INACTIVE");
+  return (
+    <div className="space-y-4">
+      <h1>Hello, {chart.firstName}</h1>
+
+      <section className="panel space-y-2" aria-labelledby="meds">
+        <h2 id="meds">My medicines</h2>
+        {chart.medications.length === 0 ? <Empty>No current medicines.</Empty> : (
+          <ul className="divide-y text-sm">
+            {chart.medications.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+                <span><span className="font-medium">{m.medicationDisplay}</span>{m.dosageInstruction ? ` · ${m.dosageInstruction}` : ""}</span>
+                <ActionForm action={startThreadAction} submit="Ask for a refill" variant="outline" className="space-y-1">
+                  <input type="hidden" name="subject" value="Refill request" />
+                  <input type="hidden" name="body" value={`Please send a refill prescription for ${m.medicationDisplay}.`} />
+                </ActionForm>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="panel space-y-2" aria-labelledby="results">
+        <h2 id="results">My test results</h2>
+        {chart.labResults.length === 0 ? <Empty>No results yet.</Empty> : (
+          <ul className="divide-y text-sm">
+            {chart.labResults.slice(0, 12).map((r) => (
+              <li key={r.id} className="space-y-2 py-3">
+                <p><span className="font-medium">{r.testName}</span> · <strong>{r.value} {r.unit}</strong> <Pill tone={RESULT_TONE[r.interpretation]}>{r.interpretation === "normal" ? "in the usual range" : r.interpretation === "critical" ? "needs prompt attention" : `${r.interpretation}er than usual`}</Pill> <span className="hint">· {formatDate(r.collectedAt)}{range(r.referenceLow, r.referenceHigh)}</span></p>
+                <ExplainResult action={explainResultAction.bind(null, r.id)} assistant={BRAND.assistant} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="panel space-y-2" aria-labelledby="visits">
+        <h2 id="visits">After my visits</h2>
+        {chart.notes.filter((n) => n.patientSummary).length === 0 ? <Empty>Visit summaries from your doctor will appear here.</Empty> : (
+          <ul className="divide-y text-sm">{chart.notes.filter((n) => n.patientSummary).map((n) => <li key={n.id} className="py-2"><p className="hint">{formatDate(n.signedAt)} · {n.authorName}</p><p className="whitespace-pre-wrap">{n.patientSummary}</p></li>)}</ul>
+        )}
+      </section>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <section className="panel space-y-2" aria-labelledby="conditions">
+          <h2 id="conditions">My health conditions</h2>
+          {active.length === 0 ? <Empty>None recorded.</Empty> : <ul className="space-y-1 text-sm">{active.map((c) => <li key={c.id}>{c.codeDisplay}</li>)}</ul>}
+          <h2 className="pt-2">My allergies</h2>
+          {chart.allergies.length === 0 ? <Empty>None recorded. Tell your care team if this is wrong.</Empty> : <ul className="space-y-1 text-sm">{chart.allergies.map((a) => <li key={a.id}>{a.codeDisplay}{a.reactionManifestation ? ` (${a.reactionManifestation})` : ""}</li>)}</ul>}
+        </section>
+        <section className="panel space-y-2" aria-labelledby="last-vitals">
+          <h2 id="last-vitals">My last measurements</h2>
+          {!latest ? <Empty>None recorded.</Empty> : (
+            <dl className="grid grid-cols-2 gap-2 text-sm">
+              {latest.values.systolicBp && <div><dt className="hint">Blood pressure</dt><dd>{latest.values.systolicBp}/{latest.values.diastolicBp}</dd></div>}
+              {latest.values.heartRate && <div><dt className="hint">Heart rate</dt><dd>{latest.values.heartRate} per minute</dd></div>}
+              {latest.values.weightKg && <div><dt className="hint">Weight</dt><dd>{latest.values.weightKg} kg</dd></div>}
+              {latest.values.temperatureC && <div><dt className="hint">Temperature</dt><dd>{latest.values.temperatureC} °C</dd></div>}
+              <div className="col-span-2 hint">Taken on {formatDate(latest.at)}</div>
+            </dl>
+          )}
+          <h2 className="pt-2">My vaccines</h2>
+          {chart.immunizations.length === 0 ? <Empty>None recorded.</Empty> : <ul className="space-y-1 text-sm">{chart.immunizations.map((i) => <li key={i.id}>{i.vaccine} · {formatDate(i.occurredAt)}</li>)}</ul>}
+        </section>
+      </div>
+
+      <section className="panel space-y-2" aria-labelledby="download">
+        <h2 id="download">Take my record with me</h2>
+        <p className="hint">Your record belongs to you. Download it in the standard FHIR format that other hospitals and health apps can read.</p>
+        <a href="/portal/export" download="my-health-record.json" className="text-sm font-medium text-primary hover:underline">Download my health record</a>
+      </section>
+    </div>
+  );
+}
