@@ -128,7 +128,7 @@ describe("restricted records", () => {
     await breakGlass(dr, pt.lakshmi, { reason: "Discharging her and lifting the restriction" });
     await ward.discharge(dr, stay.id, summary);
     await setRestricted(dr, pt.lakshmi, false);
-    expect((await ward.staysOf(dr, pt.lakshmi)).length).toBe(1);
+    expect((await ward.staysOf(dr, pt.lakshmi)).some((s) => s.id === stay.id)).toBe(true); // not a count: she may also hold the stay from the race for a bed above
   });
 
   it("does not draft a reply from a restricted chart", async () => {
