@@ -129,6 +129,12 @@ describe("the prescription wordings the round reads, and how", () => {
 });
 
 describe("high-alert medicines (ISMP classes)", () => {
-  it.each([["Insulin glargine 100 units/mL", "insulin"], ["Human Insulin (regular) injection", "insulin"], ["Warfarin 5 mg tablet", "anticoagulant"], ["Enoxaparin 40 mg injection", "anticoagulant"], ["Morphine 10 mg injection", "opioid"], ["Tramadol 50 mg capsule", "opioid"], ["Methotrexate 2.5 mg tablet", "methotrexate"], ["Potassium chloride 15% injection", "injected potassium"], ["Magnesium sulphate 50% injection", "injected magnesium"]])("%s needs a second check", (drug, klass) => expect(highAlert(drug)).toBe(klass));
-  it.each(["Paracetamol 500 mg tablet", "Metformin 500 mg tablet", "Potassium chloride 600 mg tablet", "Digoxin 0.25 mg tablet", "Amoxicillin 500 mg capsule"])("%s does not", (drug) => expect(highAlert(drug)).toBeNull());
+  it.each([["Insulin glargine 100 units/mL", "insulin"], ["Human Insulin (regular) injection", "insulin"], ["Lantus SoloStar", "insulin"], ["Warfarin 5 mg tablet", "anticoagulant"], ["Enoxaparin 40 mg injection", "anticoagulant"], ["Clexane 40 mg", "anticoagulant"], ["Acitrom 2 mg tablet", "anticoagulant"],
+    ["Morphine 10 mg injection", "opioid"], ["Tramadol 50 mg capsule", "opioid"], ["Methotrexate 2.5 mg tablet", "methotrexate"], ["Potassium chloride 15% injection", "injected potassium"], ["Inj. potassium chloride 20 mmol", "injected potassium"], ["KCl 20 mmol IV", "injected potassium"],
+    ["Magnesium sulphate 50% injection", "injected magnesium"], ["IV magnesium sulfate 2 g", "injected magnesium"], ["Magnesium sulfate 2 g i.v.", "injected magnesium"], ["Digoxin 0.5 mg injection", "injected digoxin"]])("%s needs a second check", (drug, klass) => expect(highAlert(drug)).toBe(klass));
+  it("reads the route from the instructions when the name does not say it", () => {
+    expect(highAlert("Potassium chloride 15%", "20 mmol in 1 litre saline by infusion over 8 hours")).toBe("injected potassium");
+    expect(highAlert("Potassium chloride 600 mg tablet", "1 tablet twice daily")).toBeNull();
+  });
+  it.each(["Paracetamol 500 mg tablet", "Metformin 500 mg tablet", "Potassium chloride 600 mg tablet", "Digoxin 0.25 mg tablet", "Amoxicillin 500 mg capsule", "Magnesium hydroxide suspension"])("%s does not", (drug) => expect(highAlert(drug)).toBeNull());
 });

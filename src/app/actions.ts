@@ -276,7 +276,7 @@ export async function verifyAuditAction(_?: S, fd?: FormData): Promise<S> {
   if (d.kept === "changed") return { error: "The entry on your receipt now has a different fingerprint. The log was rewritten after you took the receipt. Treat it as altered." };
   const legacy = d.legacy ? ` ${d.legacy} older entries were written before fingerprints existed and are not covered.` : "";
   const since = d.since ? `, fingerprinted since ${d.since.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : "";
-  return { ok: true, message: `Intact: ${d.checked} entries verified${since}.${legacy}${d.kept === "ok" ? " Your receipt matches: nothing up to that entry was removed or rewritten." : ""} Receipt for today: ${d.headSeq}:${d.head?.slice(0, 32) ?? "none"}. Keep it outside this system (print it, or email it to yourself) and paste it here next time: that is what detects removal of the newest entries.` };
+  return { ok: true, message: `Intact: ${d.checked} entries verified${since}.${legacy}${d.kept === "ok" ? " Your receipt matches: nothing up to that entry was removed or rewritten." : ""} Receipt for today: ${d.headSeq}:${d.head?.slice(0, 32) ?? "none"}. Keep it outside this system (print it, or email it to yourself) and paste it here next time. A receipt proves the log up to its own entry, so take a new one often: entries written after your latest receipt are the ones whose removal it cannot show.` };
 }
 
 export async function changePasswordAction(_: S, fd: FormData): Promise<S> {

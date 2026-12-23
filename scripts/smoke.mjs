@@ -104,6 +104,7 @@ const tech = session();
 check("lab technician signs in", await tech.signIn("lab@sanativa.health"));
 check("lab technician lands on the bench queue", (await tech.text("/")).location.endsWith("/lab"));
 check("lab technician sees the queue and the HL7 import", (await tech.text("/lab")).body.includes("Import results from an outside laboratory"));
+check("lab technician cannot open the clinicians' results list", !(await tech.text("/results")).body.includes("Abnormal results stay on this list"));
 const techChart = await tech.text(`/patients/${ramesh}`);
 check("lab technician cannot read a chart", !techChart.body.includes("Warfarin") && !techChart.body.includes("NEWS2"));
 check("lab technician cannot export clinical data", (await tech.call(`/api/fhir/Patient/${ramesh}/$everything`)).status === 403);
@@ -122,11 +123,15 @@ check("imaging needs a session", (await anon.call("/api/imaging/none")).status =
 check("physician gets 404 for an unknown image", (await doc.call("/api/imaging/none")).status === 404);
 check("physician can file and report imaging", (await doc.text(`/patients/${asha}?tab=imaging`)).body.includes("File a study"));
 check("front desk has no imaging tab", !(await desk.text(`/patients/${asha}?tab=imaging`)).body.includes("File a study"));
+check("nurse sees the results list, where results a laboratory sent but could not file wait", (await nurse.text("/results")).body.includes("Abnormal results stay on this list"));
 check("nurse can order tests", (await nurse.text(`/patients/${asha}?tab=results`)).body.includes("Order tests"));
 check("physician opens the reference library and can add documents", (await doc.text("/knowledge")).body.includes("Add a document"));
 check("nurse can ask the library but not change it", ((b) => b.includes("Your question") && !b.includes("Add a document"))((await nurse.text("/knowledge")).body));
 check("front desk cannot open the reference library", !(await desk.text("/knowledge")).body.includes("Your question"));
-check("administrator can verify the audit log", (await admin.text("/admin?tab=audit")).body.includes("Check the log has not been altered"));
+{
+  const page = (await admin.text("/admin?tab=audit")).body;
+  check("administrator can verify the audit log, with a receipt kept outside the system", page.includes("Check the log has not been altered") && page.includes("Receipt from an earlier check"));
+}
 check("account page offers two-step sign-in", (await doc.text("/account")).body.includes("Two-step sign-in"));
 
 // Hospital, billing, stock and interface routes, by role

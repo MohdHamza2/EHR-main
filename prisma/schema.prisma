@@ -1283,6 +1283,7 @@ model UnfiledResult {
   reason     String // as the import described it, including the reported text where there was one
   messageId  String
   facility   String   @default("")
+  position   Int      @default(0) // its place among the unfiled results of that message
   receivedAt DateTime @default(now())
 
   resolvedAt     DateTime?
@@ -1290,7 +1291,8 @@ model UnfiledResult {
   resolvedByName String?
   resolution     String? // what was done: entered by hand, repeat requested, not needed
 
-  @@unique([messageId, facility, testName])
+  // the same message sent again adds nothing; another patient's message with a reused number is still kept
+  @@unique([messageId, facility, patientId, position])
   @@index([resolvedAt, receivedAt])
   @@index([patientId])
 }
@@ -1371,6 +1373,7 @@ model MedicationAdministration {
   instruction String?
   status      String // GIVEN | HELD | REFUSED
   reason      String? // why it was held, refused or given early
+  secondCheck String? // high-alert medicines only: who checked, or why nobody could
 
   recordedAt     DateTime @default(now())
   recordedById   String?

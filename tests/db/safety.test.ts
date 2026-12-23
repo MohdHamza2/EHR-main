@@ -7,7 +7,7 @@ import { setRestricted, breakGlass } from "@/server/access";
 import * as admin from "@/server/admin";
 import { workCounts } from "@/server/dashboard";
 import * as ward from "@/server/inpatient";
-import { importHl7, resolveUnfiled, unfiledResults } from "@/server/lab";
+import { importHl7, resolveUnfiled, unfiledHistory, unfiledResults } from "@/server/lab";
 import * as nursing from "@/server/nursing";
 import { ownStays } from "@/server/portal";
 
@@ -49,26 +49,43 @@ describe("a result the laboratory sent that could not be filed", () => {
     expect((await mine(who["nurse.priya"])).filter((u) => u.testName === "Blood culture")).toHaveLength(1);
   });
 
-  it("counts in the menu, and only clinical roles can see or close it", async () => {
+  it("keeps two results with one name, a name with a colon in it, and another patient's message that reuses a number", async () => {
+    const two = oru("SAFE3", "OBX|1|ST|11475-1^Culture: blood^LN||Staphylococcus aureus||||||F", "OBX|2|ST|11475-1^Culture: blood^LN||Escherichia coli||||||F");
+    await expect(importHl7(who.lab, { message: two })).rejects.toEqual(status(400));
+    const kept = (await mine(who["dr.rao"])).filter((u) => u.testName === "Culture: blood");
+    expect(kept.map((u) => u.reason).sort()).toEqual(['"Escherichia coli" is not a plain number', '"Staphylococcus aureus" is not a plain number']);
+    const asha = await db.patient.findFirstOrThrow({ where: { firstName: "Asha" } });
+    const hers = two.replace(farhan.mrn, asha.mrn).replace(farhan.dob, asha.dateOfBirth.toISOString().slice(0, 10).replace(/-/g, "")); // the same control number, another patient
+    await expect(importHl7(who.lab, { message: hers })).rejects.toEqual(status(400));
+    expect(await db.unfiledResult.count({ where: { patientId: asha.id, messageId: "SAFE3" } })).toBe(2);
+    await db.unfiledResult.deleteMany({ where: { patientId: asha.id } });
+    const long = "Mixed growth. ".repeat(30); // a long report is kept well past its first line, and marked where it is cut
+    await expect(importHl7(who.lab, { message: oru("SAFE4", `OBX|1|ST|630-4^Sputum culture^LN||${long}||||||F`) })).rejects.toEqual(status(400));
+    expect((await mine(who["dr.rao"])).find((u) => u.testName === "Sputum culture")!.reason).toMatch(/^"Mixed growth\. Mixed growth\..{200,}cut short/);
+    await expect(importHl7(who.lab, { message: oru("SAFE5") }), "nothing to tell anyone about").rejects.not.toThrow(/clinicians have been told/);
+  });
+
+  it("counts in the menu; clinicians see it, and a physician closes it by saying what was done", async () => {
     const before = (await workCounts(who["dr.rao"])).unackResults!;
     const abnormal = await db.labResult.count({ where: { isAbnormal: true, acknowledgedAt: null, patient: { deletedAt: null } } });
-    expect(before - abnormal).toBeGreaterThanOrEqual(3);
+    expect(before - abnormal).toBeGreaterThanOrEqual(6);
     for (const a of [who.lab, who.frontdesk, who.pharmacy, who.admin]) await expect(unfiledResults(a)).rejects.toEqual(status(403));
-    const culture = (await mine(who["dr.rao"])).find((u) => u.testName === "Blood culture")!;
-    await expect(resolveUnfiled(who.lab, culture.id, { resolution: "Entered by hand" })).rejects.toEqual(status(403));
-    await expect(resolveUnfiled(who["nurse.priya"], culture.id, { resolution: "ok" })).rejects.toThrow(); // must say what was done
-    await resolveUnfiled(who["nurse.priya"], culture.id, { resolution: "Read the report: no growth. Noted in the chart." });
+    const culture = (await mine(who["nurse.priya"])).find((u) => u.testName === "Blood culture")!; // a nurse sees it
+    for (const a of [who.lab, who["nurse.priya"]]) await expect(resolveUnfiled(a, culture.id, { resolution: "Entered by hand" }), "like acknowledging a result, this is a physician's step").rejects.toEqual(status(403));
+    await expect(resolveUnfiled(who["dr.rao"], culture.id, { resolution: "ok" })).rejects.toThrow(); // must say what was done
+    await resolveUnfiled(who["dr.rao"], culture.id, { resolution: "Read the report: no growth. Noted in the chart." });
     await expect(resolveUnfiled(who["dr.rao"], culture.id, { resolution: "Seen again later" })).rejects.toEqual(status(409));
     expect((await workCounts(who["dr.rao"])).unackResults).toBe(before - 1);
-    expect(await db.unfiledResult.findUniqueOrThrow({ where: { id: culture.id } })).toMatchObject({ resolvedByName: who["nurse.priya"].name, resolution: "Read the report: no growth. Noted in the chart." });
+    expect(await unfiledHistory(who["nurse.priya"], farhan.id)).toEqual([expect.objectContaining({ testName: "Blood culture", resolvedByName: who["dr.rao"].name, resolution: "Read the report: no growth. Noted in the chart." })]); // the note stays readable
   });
 
   it("says whose result is waiting on a restricted record, not what it is", async () => {
     await setRestricted(who["dr.rao"], farhan.id, true);
     const seen = (await mine(who["nurse.priya"]))[0];
-    expect(seen).toMatchObject({ hidden: true, testName: "", reason: "" });
+    expect(seen).toMatchObject({ hidden: true, testName: "", reason: "", facility: "" });
+    await expect(unfiledHistory(who["nurse.priya"], farhan.id)).rejects.toEqual(status(423));
     await expect(unfiledResults(who["nurse.priya"], farhan.id)).rejects.toEqual(status(423));
-    await expect(resolveUnfiled(who["nurse.priya"], seen.id, { resolution: "Entered by hand" })).rejects.toEqual(status(423));
+    await expect(resolveUnfiled(who["dr.rao"], seen.id, { resolution: "Entered by hand" }), "even the physician must open the record first").rejects.toEqual(status(423));
     await breakGlass(who["dr.rao"], farhan.id, { reason: "Lifting the restriction after the test" });
     await setRestricted(who["dr.rao"], farhan.id, false);
   });
@@ -101,19 +118,27 @@ describe("a high-alert medicine", () => {
     await expect(nursing.confirmDoseCheck(doctor(), check.id)).rejects.toEqual(status(409)); // once
     await expect(nursing.recordDose(doctor(), stayId, insulin, { status: "GIVEN" }), "the checker recording it themselves is not independent").rejects.toEqual(status(409));
     expect((await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === insulin)!.check).toMatchObject({ checkedBy: doctor().name, askedByMe: true });
-    const dose = await nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN" });
-    expect(dose.status).toBe("GIVEN");
+    await expect(nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN", reason: "Any reason written for another question" }), "an ordinary reason does not waive the check").resolves.toMatchObject({ status: "GIVEN", secondCheck: `second check by ${doctor().name}` });
+    const dose = await db.medicationAdministration.findFirstOrThrow({ where: { medicationRequestId: insulin }, orderBy: { recordedAt: "desc" } });
     expect((await db.doseCheck.findUniqueOrThrow({ where: { id: check.id } })).usedAt).not.toBeNull();
     expect((await db.auditEvent.findFirstOrThrow({ where: { resourceId: dose.id, action: "mar.given" } })).outcomeDescription).toContain(`second check by ${doctor().name}`);
   });
 
-  it("uses a check once, and records plainly when a dose is given with no second person available", async () => {
+  it("uses a check once; a reason for something else never waives it; and a dose with no second person says so on the dose", async () => {
     await db.medicationAdministration.deleteMany({ where: { medicationRequestId: insulin } }); // so the next dose is not also "early"
     await expect(nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN" }), "the earlier check was used up").rejects.toEqual(status(409));
-    const dose = await nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN", reason: "Night shift, no second nurse on the ward; checked twice alone" });
-    expect((await db.auditEvent.findFirstOrThrow({ where: { resourceId: dose.id, action: "mar.given" } })).outcomeDescription).toContain("NO second check");
-    // holding or refusing needs no second check, and an ordinary medicine never asks for one
+    await expect(nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN", reason: "Prescriber confirmed the early dose by phone" }), "the reason box is for other questions").rejects.toEqual(status(409));
+    // a check that was confirmed is spent when the dose is then held: the patient's state changed
+    const spare = await nursing.requestDoseCheck(nurse(), stayId, insulin);
+    await nursing.confirmDoseCheck(doctor(), spare.id);
+    expect((await nursing.requestDoseCheck(nurse(), stayId, insulin)).id, "no second, spare check while one is ready").toBe(spare.id);
     await nursing.recordDose(nurse(), stayId, insulin, { status: "HELD", reason: "Blood sugar 3.4 mmol/L" });
+    await expect(nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN", reason: "Sugar now 9.1 mmol/L, prescriber agrees" })).rejects.toEqual(status(409));
+    const dose = await nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN", reason: "Sugar now 9.1 mmol/L, prescriber agrees", soloReason: "Night shift, no second nurse or doctor on the ward" });
+    expect(dose.secondCheck).toBe("NO second check: Night shift, no second nurse or doctor on the ward");
+    expect((await nursing.nursingChart(nurse(), stayId)).history[0].secondCheck).toContain("NO second check");
+    expect((await db.auditEvent.findFirstOrThrow({ where: { resourceId: dose.id, action: "mar.given" } })).outcomeDescription).toContain("NO second check");
+    // an ordinary medicine never asks for a check
     const plain = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "paracetamol", medicationDisplay: "Paracetamol 500 mg tablet", dosageInstruction: "1-0-1" } });
     await expect(nursing.requestDoseCheck(nurse(), stayId, plain.id)).rejects.toEqual(status(400));
     expect((await nursing.recordDose(nurse(), stayId, plain.id, { status: "GIVEN" })).status).toBe("GIVEN");
@@ -135,18 +160,24 @@ describe("what a patient sees of a hospital stay", () => {
 });
 
 describe("account resets and the audit log", () => {
-  it("needs two administrators to reset both the password and two-step sign-in of one account", async () => {
+  it("needs two administrators to reset both the password and two-step sign-in of one account, however long one waits", async () => {
     const second = await db.user.create({ data: { email: "second.admin@sanativa.health", name: "Second Admin", role: "ADMIN", password: "x" } });
-    const target = await db.user.create({ data: { email: "target.nurse@sanativa.health", name: "Target Nurse", role: "NURSE", password: "x" } });
+    const target = await db.user.create({ data: { email: "target.nurse@sanativa.health", name: "Target Nurse", role: "NURSE", password: "x", totpSecret: "x", totpEnabledAt: new Date() } });
     const other: Actor = { id: second.id, name: second.name, role: "ADMIN", patientId: null };
     await admin.resetPassword(who.admin, target.id);
-    await expect(admin.resetTwoFactor(who.admin, target.id), "the same administrator, within a day").rejects.toEqual(status(403));
-    await admin.resetTwoFactor(other, target.id);
-    await expect(admin.resetPassword(other, target.id)).rejects.toEqual(status(403));
+    await expect(admin.resetTwoFactor(who.admin, target.id), "the same administrator").rejects.toEqual(status(403));
+    await db.user.update({ where: { id: target.id }, data: { passwordResetAt: new Date(Date.now() - 40 * 24 * 3600_000) } });
+    await expect(admin.resetTwoFactor(who.admin, target.id), "waiting does not lift it").rejects.toEqual(status(403));
+    await admin.resetTwoFactor(other, target.id); // a second person can
+    await expect(admin.resetPassword(other, target.id), "and now the second person is held too").rejects.toEqual(status(403));
     await admin.resetPassword(who.admin, target.id); // each may repeat their own half
-    await db.user.update({ where: { id: target.id }, data: { passwordResetAt: new Date(Date.now() - 25 * 3600_000) } });
-    await admin.resetTwoFactor(who.admin, target.id); // a day later it is allowed again
-    expect(await db.auditEvent.count({ where: { action: "user.takeover.refused", resourceId: target.id } })).toBe(2);
+    // The owner takes the account back: sets their own password, then sets up two-step again. Both holds are gone.
+    await db.user.update({ where: { id: target.id }, data: { mustChangePassword: false } });
+    await admin.resetTwoFactor(who.admin, target.id);
+    await expect(admin.resetPassword(who.admin, target.id)).rejects.toEqual(status(403));
+    await db.user.update({ where: { id: target.id }, data: { totpSecret: "y", totpEnabledAt: new Date(Date.now() + 1000) } });
+    await admin.resetPassword(who.admin, target.id);
+    expect(await db.auditEvent.count({ where: { action: "user.takeover.refused", resourceId: target.id } })).toBe(4);
   });
 
   it("checks the log against a receipt kept outside the database", async () => {

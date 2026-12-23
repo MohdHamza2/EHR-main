@@ -17,8 +17,9 @@ URL=${URL%%\?*}
 # this machine could read. Node (already needed by the application) splits it out of the address.
 if command -v node >/dev/null 2>&1; then
   export PGPASSWORD
-  PGPASSWORD=$(URL_IN="$URL" node -e 'process.stdout.write(decodeURIComponent(new URL(process.env.URL_IN).password))')
-  URL=$(URL_IN="$URL" node -e 'const u = new URL(process.env.URL_IN); u.password = ""; process.stdout.write(u.toString())')
+  # A malformed address must not be echoed in an error: it holds the password
+  PGPASSWORD=$(URL_IN="$URL" node -e 'try { process.stdout.write(decodeURIComponent(new URL(process.env.URL_IN).password)) } catch { process.exit(3) }') || { echo "DATABASE_URL could not be read as an address. Check it (special characters in the password must be percent-encoded)."; exit 1; }
+  URL=$(URL_IN="$URL" node -e 'try { const u = new URL(process.env.URL_IN); u.password = ""; process.stdout.write(u.toString()) } catch { process.exit(3) }') || { echo "DATABASE_URL could not be read as an address."; exit 1; }
 else
   echo "Node was not found, so the database password stays in the address passed to pg_dump. Run this where only administrators can sign in."
 fi
@@ -63,5 +64,5 @@ if [ -n "$PASS" ]; then
 else
   echo "Backup written to $FILE and restored cleanly. It is NOT encrypted: set BACKUP_PASSPHRASE to encrypt it."
 fi
-if [ -n "$RECEIPT" ]; then echo "$RECEIPT" > "$FILE.audit-receipt.txt"; echo "Audit receipt $RECEIPT saved beside the backup. Paste it into Administration > Audit log to prove no later entry was removed."; fi
-if [ -n "${BACKUP_KEEP_DAYS:-}" ]; then find "$OUT" -maxdepth 1 -name 'sanativa-*.dump*' -mtime +"$BACKUP_KEEP_DAYS" -delete; fi
+if [ -n "$RECEIPT" ]; then echo "$RECEIPT" > "$FILE.audit-receipt.txt"; echo "Audit receipt $RECEIPT saved beside the backup. Paste it into Administration > Audit log to prove that no entry up to this one was removed or rewritten. Receipts are not deleted with old backups."; fi
+if [ -n "${BACKUP_KEEP_DAYS:-}" ]; then find "$OUT" -maxdepth 1 -name 'sanativa-*.dump*' ! -name '*.audit-receipt.txt' -mtime +"$BACKUP_KEEP_DAYS" -delete; fi

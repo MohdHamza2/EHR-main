@@ -68,18 +68,24 @@ export function describeFrequency(f: Frequency | null): string {
   return plain ? `${plain} (every ${h} hours)` : `every ${h} hours`;
 }
 
-// A starter set of ISMP high-alert classes, matched on the generic name in the prescription. Injected potassium and magnesium only.
-const HIGH_ALERT: [RegExp, string][] = [
-  [/\binsulin\b/, "insulin"],
-  [/\b(warfarin|heparin|enoxaparin|dalteparin|fondaparinux|apixaban|rivaroxaban|dabigatran|edoxaban)\b/, "anticoagulant"],
-  [/\b(morphine|fentanyl|oxycodone|hydromorphone|pethidine|meperidine|methadone|buprenorphine|tramadol|codeine)\b/, "opioid"],
+// A starter set of ISMP high-alert classes, matched on the words of the prescription (name and instructions together).
+// Generic names and the brand names most often written instead of them. A brand that is not here gets no check: the
+// list is a floor, not the whole of a ward's policy. Potassium, magnesium and digoxin count only when injected.
+const INJECTED = /\b(inj|injection|injectable|infusion|iv|ivi|intravenous|intravenously|concentrate|ampoule|ampoules|amp|vial|drip|bolus)\b/;
+const HIGH_ALERT: [RegExp, string, injectedOnly?: boolean][] = [
+  [/\b(insulin|glargine|detemir|degludec|aspart|lispro|glulisine|lantus|basalog|toujeo|tresiba|levemir|humalog|novorapid|novomix|mixtard|actrapid|huminsulin|insulatard|apidra|ryzodeg)\b/, "insulin"],
+  [/\b(warfarin|acenocoumarol|nicoumalone|acitrom|heparin|enoxaparin|clexane|lovenox|dalteparin|fragmin|fondaparinux|apixaban|eliquis|rivaroxaban|xarelto|dabigatran|pradaxa|edoxaban)\b/, "anticoagulant"],
+  [/\b(morphine|fentanyl|oxycodone|hydromorphone|pethidine|meperidine|methadone|buprenorphine|tramadol|codeine|tapentadol|pentazocine)\b/, "opioid"],
   [/\bmethotrexate\b/, "methotrexate"],
-  [/\bpotassium (chloride|phosphate)\b.*\b(inj|injection|infusion|iv|intravenous|concentrate|ampoule|vial)\b/, "injected potassium"],
-  [/\bmagnesium sulph?ate\b.*\b(inj|injection|infusion|iv|intravenous|ampoule|vial)\b/, "injected magnesium"],
-  [/\bdigoxin\b.*\b(inj|injection|iv|intravenous|ampoule)\b/, "injected digoxin"],
+  [/\bpotassium (chloride|phosphate)\b|\bkcl\b/, "injected potassium", true],
+  [/\bmagnesium sul(ph|f)ate\b|\bmgso4\b/, "injected magnesium", true],
+  [/\bdigoxin\b/, "injected digoxin", true],
 ];
 /** The high-alert class of a medicine, or null. Such a dose needs a second person's independent check before it is recorded as given. */
-export const highAlert = (drug: string): string | null => HIGH_ALERT.find(([re]) => re.test(drug.toLowerCase()))?.[1] ?? null;
+export function highAlert(drug: string, instruction: string | null = ""): string | null {
+  const text = `${drug} ${instruction ?? ""}`.toLowerCase().replace(/\bi\.v\./g, "iv");
+  return HIGH_ALERT.find(([re, , injectedOnly]) => re.test(text) && (!injectedOnly || INJECTED.test(text)))?.[1] ?? null;
+}
 /** How long a second check stays usable. A working window for the bedside, not a clinical limit. */
 export const CHECK_VALID_MINUTES = 30;
 

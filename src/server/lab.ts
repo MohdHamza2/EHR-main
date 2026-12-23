@@ -113,25 +113,25 @@ export async function importHl7(actor: Actor, raw: unknown) {
     await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", outcome: "failure", detail: `message ${m.controlId.slice(0, 40)}: patient not matched` });
     throw new AppError("No patient matches both the record number and the date of birth in this message. Nothing was imported; check the identifiers with the laboratory.", 400);
   }
-  const skipped = [...m.skipped];
+  const skipped = [...m.skipped], notFiled = [...m.notFiled];
   const usable = m.observations.flatMap((o) => {
     const known = knownTest(o.name, o.system === "LN" ? o.code : undefined);
     if (!known || sameUnit(o.unit, known.unit)) return [{ ...o, notes: undefined as string | undefined }];
     const c = convertToCatalogue(known, o.value, o.unit); // only pairs on the published list; the original value goes into the note
     if (c) return [{ ...o, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: c.note }];
-    skipped.push(`${o.name}: reported in "${o.unit || "no unit"}", this record uses ${known.unit} and that unit is not converted; enter it by hand`);
+    const why = `reported in "${o.unit || "no unit"}", this record uses ${known.unit} and that unit is not converted; enter it by hand`;
+    skipped.push(`${o.name}: ${why}`);
+    notFiled.push({ name: o.name, reason: why });
     return [];
   });
   const order = m.placerOrder ? await db.labOrder.findFirst({ where: { id: m.placerOrder, patientId: patient.id, status: { in: ["ORDERED", "COLLECTED"] } } }) : null;
   // What could not be filed goes on the clinicians' list, so a result is never missing without anyone knowing. A repeat of the message adds nothing.
-  const unfiled = skipped.map((t) => {
-    const cut = t.indexOf(": ");
-    return { patientId: patient.id, orderId: order?.id, testName: (cut > 0 ? t.slice(0, cut) : "Result").slice(0, 120), reason: (cut > 0 ? t.slice(cut + 2) : t).slice(0, 300), messageId: m.controlId, facility: m.facility || "" };
-  });
+  // The place in the message is part of the key: two results with one name (two organisms) are both kept, and the same message sent again adds nothing
+  const unfiled = notFiled.map((n, position) => ({ patientId: patient.id, orderId: order?.id, testName: n.name.slice(0, 120), reason: n.reason.slice(0, 400), messageId: m.controlId, facility: m.facility || "", position }));
   if (usable.length === 0) {
     await db.unfiledResult.createMany({ data: unfiled, skipDuplicates: true });
     await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, outcome: "failure", detail: `message ${m.controlId.slice(0, 40)}: nothing filed, ${unfiled.length} put on the clinicians' list` });
-    throw new AppError(`${m.observations.length === 0 ? "The message has no numeric results to import." : "Nothing could be imported."} ${skipped.join("; ")}. The clinicians have been told on their results list.`.replace("  ", " "), 400);
+    throw new AppError(`${m.observations.length === 0 ? "The message has no numeric results to import." : "Nothing could be imported."} ${skipped.join("; ")}${unfiled.length ? ". The clinicians have been told on their results list." : ""}`.trim().slice(0, 900), 400);
   }
   const now = new Date();
   let open = false;
@@ -167,14 +167,24 @@ export async function unfiledResults(actor: Actor, patientId?: string) {
   if (!patientId) await audit(actor, { type: "read", action: "results.unfiled.view", resourceType: "UnfiledResult" });
   // A restricted record this person has not opened: whose result is waiting, not what it is
   const closed = await closedRecords(actor, rows.map((r) => r.patientId));
-  return rows.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", reason: "" } : { ...r, hidden: false }));
+  return rows.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", reason: "", facility: "" } : { ...r, hidden: false }));
+}
+
+/** What was done about the unfiled results on one chart, newest first, so the note a physician left stays readable. */
+export async function unfiledHistory(actor: Actor, patientId: string) {
+  authorize(actor, "clinical:read");
+  await assertChartAccess(actor, patientId);
+  return db.unfiledResult.findMany({ where: { patientId, resolvedAt: { not: null } }, orderBy: { resolvedAt: "desc" }, take: 20, select: { id: true, testName: true, reason: true, receivedAt: true, resolvedAt: true, resolvedByName: true, resolution: true } });
 }
 
 const resolveInput = z.object({ resolution: z.string().trim().min(5, "Say what was done, for example: entered by hand, or repeat requested").max(300) });
 
-/** Take a result off that list by recording what was done about it. Only once: the first person's note stands. */
+/**
+ * Take a result off that list by recording what was done about it. Only once: the first person's note stands.
+ * A physician's step, like acknowledging an abnormal result: nobody has yet judged what an unfiled result means.
+ */
 export async function resolveUnfiled(actor: Actor, id: string, raw: unknown) {
-  authorize(actor, "labs:write");
+  authorize(actor, "labs:acknowledge");
   const i = resolveInput.parse(raw);
   const row = await db.unfiledResult.findUnique({ where: { id }, select: { patientId: true } });
   if (!row) throw notFound("Entry not found.");

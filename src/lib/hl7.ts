@@ -20,6 +20,8 @@ export interface Hl7Result {
   observations: Hl7Observation[];
   /** Results that are not a plain number (text, cultures, ">100"): listed so nothing is dropped silently. */
   skipped: string[];
+  /** The same results, name and reason apart, for the clinicians' list. */
+  notFiled: { name: string; reason: string }[];
 }
 
 export class Hl7Error extends Error {}
@@ -74,23 +76,25 @@ export function parseOru(text: string): Hl7Result {
 
   const obr = seg("OBR")[0];
   const obrTime = hl7Date(obr?.[7] ?? "");
-  const observations: Hl7Observation[] = [], skipped: string[] = [];
+  const observations: Hl7Observation[] = [], skipped: string[] = [], notFiled: { name: string; reason: string }[] = [];
+  const skip = (name: string, reason: string) => { skipped.push(`${name}: ${reason}`); notFiled.push({ name, reason }); };
   if (seg("OBX").length > MAX_OBSERVATIONS) throw new Hl7Error(`The message has more than ${MAX_OBSERVATIONS} results. Split it and import each part.`);
   for (const obx of seg("OBX")) {
     const name = (comp(obx[3], 2) || comp(obx[3], 1) || "unnamed").slice(0, 120);
     const raw = unescape(obx[5] ?? "").trim();
     const status = (obx[11] ?? "").trim();
-    if (["X", "D", "W", "I", "N"].includes(status)) { skipped.push(`${name}: not a final result (status ${status})`); continue; }
-    if (!/^-?\d+(?:\.\d+)?$/.test(raw)) { skipped.push(`${name}: "${raw.slice(0, 40)}" is not a plain number`); continue; }
+    if (["X", "D", "W", "I", "N"].includes(status)) { skip(name, `not a final result (status ${status})`); continue; }
+    if (!/^-?\d+(?:\.\d+)?$/.test(raw)) { skip(name, `"${raw.length > 240 ? `${raw.slice(0, 240)}… (cut short: read the laboratory's own report)` : raw}" is not a plain number`); continue; }
     observations.push({ code: comp(obx[3], 1), name, system: comp(obx[3], 3), value: Number(raw), unit: comp(obx[6], 1), ...hl7Range(unescape(obx[7] ?? "")), at: hl7Date(obx[14] ?? "") ?? obrTime });
   }
   return {
-    controlId: (mshF[9] ?? "").trim(),
-    facility: comp(mshF[3], 1),
+    controlId: (mshF[9] ?? "").trim().slice(0, 120),
+    facility: comp(mshF[3], 1).slice(0, 120),
     patient: { mrn, familyName: comp(pid[5], 1), givenName: comp(pid[5], 2), dateOfBirth: dob && `${(pid[7] ?? "").slice(0, 4)}-${(pid[7] ?? "").slice(4, 6)}-${(pid[7] ?? "").slice(6, 8)}` },
     placerOrder: comp(obr?.[2], 1) || undefined,
     observations,
     skipped,
+    notFiled,
   };
 }
 

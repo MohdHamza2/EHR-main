@@ -1,6 +1,7 @@
 import { randomBytes, randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
@@ -69,25 +70,33 @@ export async function setUserActive(actor: Actor, id: string, active: boolean) {
 }
 
 /**
- * Taking over an account needs both its password and its two-step sign-in. One administrator may reset one of them,
- * not both within a day; the other needs a second administrator (or the server's command line, which is logged).
+ * Taking over an account needs both its password and its two-step sign-in. One administrator may reset one of them;
+ * the other stays closed to that same administrator until the account's owner has shown they hold the account again
+ * (set their own password after a reset, or set up two-step again after it was removed). Waiting does not lift it:
+ * a second administrator does, or the server's command line (scripts/reset-two-factor.ts), which is logged.
  */
-async function twoPeople(actor: Actor, id: string, byField: "passwordResetById" | "totpResetById", atField: "passwordResetAt" | "totpResetAt", message: string) {
-  const u = await db.user.findUnique({ where: { id }, select: { passwordResetById: true, passwordResetAt: true, totpResetById: true, totpResetAt: true } });
-  const at = u?.[atField];
-  if (u?.[byField] === actor.id && at && at.getTime() > Date.now() - 24 * 3600_000) {
-    await audit(actor, { type: "update", action: "user.takeover.refused", resourceType: "User", resourceId: id, outcome: "failure" });
-    throw new AppError(message, 403);
-  }
+async function resetByOne<T>(actor: Actor, id: string, about: "password" | "two-step", change: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  const done = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${id} FOR UPDATE`; // the check and the change are one step
+    const u = await tx.user.findUnique({ where: { id }, select: { passwordResetById: true, mustChangePassword: true, totpResetById: true, totpResetAt: true, totpEnabledAt: true } });
+    if (!u) throw notFound("User not found.");
+    const held = about === "two-step"
+      ? u.passwordResetById === actor.id && u.mustChangePassword // they issued the temporary password and it is still the password
+      : u.totpResetById === actor.id && !(u.totpEnabledAt && u.totpResetAt && u.totpEnabledAt > u.totpResetAt); // they removed two-step and the owner has not set it up again
+    return held ? null : { value: await change(tx) };
+  });
+  if (done) return done.value;
+  await audit(actor, { type: "update", action: "user.takeover.refused", resourceType: "User", resourceId: id, outcome: "failure", detail: `second reset (${about}) by the same administrator` });
+  throw new AppError(about === "two-step"
+    ? "You issued this person's temporary password and they have not yet changed it. A different administrator must remove two-step sign-in, so that no one person can take over an account."
+    : "You removed this person's two-step sign-in and they have not set it up again. A different administrator must reset the password, so that no one person can take over an account.", 403);
 }
 
 export async function resetPassword(actor: Actor, id: string): Promise<{ email: string; password: string }> {
   authorize(actor, "users:manage");
   if (id === actor.id) throw new AppError("Use Password in the menu to change your own password.", 400);
-  await twoPeople(actor, id, "totpResetById", "totpResetAt", "You removed this person's two-step sign-in in the last 24 hours. A different administrator must reset the password, so that no one person can take over an account.");
-  const password = tempPassword();
-  const user = await db.user.update({ where: { id }, data: { password: await bcrypt.hash(password, ROUNDS), mustChangePassword: true, passwordResetById: actor.id, passwordResetAt: new Date(), failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } } }).catch(() => null);
-  if (!user) throw notFound("User not found.");
+  const password = tempPassword(), hash = await bcrypt.hash(password, ROUNDS);
+  const user = await resetByOne(actor, id, "password", (tx) => tx.user.update({ where: { id }, data: { password: hash, mustChangePassword: true, passwordResetById: actor.id, passwordResetAt: new Date(), failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } } }));
   await audit(actor, { type: "update", action: "user.password.reset", resourceType: "User", resourceId: id });
   return { email: user.email, password };
 }
@@ -182,9 +191,7 @@ export async function disableTwoFactor(actor: Actor, raw: unknown) {
 export async function resetTwoFactor(actor: Actor, id: string) {
   authorize(actor, "users:manage");
   if (id === actor.id) throw new AppError("Another administrator must reset your two-step sign-in.", 400);
-  await twoPeople(actor, id, "passwordResetById", "passwordResetAt", "You reset this person's password in the last 24 hours. A different administrator must remove two-step sign-in, so that no one person can take over an account.");
-  const user = await db.user.update({ where: { id }, data: { totpResetById: actor.id, totpResetAt: new Date(), totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } }).catch(() => null);
-  if (!user) throw notFound("User not found.");
+  await resetByOne(actor, id, "two-step", (tx) => tx.user.update({ where: { id }, data: { totpResetById: actor.id, totpResetAt: new Date(), totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } }));
   await audit(actor, { type: "update", action: "user.2fa.reset", resourceType: "User", resourceId: id });
 }
 
@@ -209,7 +216,7 @@ export async function verifyAuditChain(actor: Actor, receipt?: string) {
   // differently, the newest entries were cut off or the log was rebuilt, which the chain alone cannot show.
   let kept: "ok" | "missing" | "changed" | "unreadable" | undefined;
   if (receipt?.trim()) {
-    const m = /^(\d{1,12}):([0-9a-f]{16,64})$/i.exec(receipt.trim());
+    const m = /^(\d{1,9}):([0-9a-f]{16,64})$/i.exec(receipt.trim());
     const entry = m && await db.auditEvent.findFirst({ where: { seq: Number(m[1]) }, select: { hash: true } });
     kept = !m ? "unreadable" : !entry ? "missing" : entry.hash?.startsWith(m[2].toLowerCase()) ? "ok" : "changed";
     if (kept === "missing" || kept === "changed") await audit(actor, { type: "read", action: "audit.verify", resourceType: "AuditEvent", outcome: "failure", detail: `receipt for entry ${m![1]}: ${kept}` });

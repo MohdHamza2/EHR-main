@@ -39,14 +39,14 @@ export default async function ResultsPage() {
       </div>
       {unfiled.length > 0 && (
         <section className="panel space-y-3" aria-labelledby="unfiled">
-          <h2 id="unfiled">Sent by a laboratory but not filed ({unfiled.length})</h2>
-          <p className="hint">These results arrived from an outside laboratory and could not be put in the record: a result in words, a unit this record does not use, or a result that is not final. They are not in the chart. Read the laboratory&apos;s report, enter the result by hand if it is needed, and note here what you did.</p>
+          <h2 id="unfiled">Sent by a laboratory but not filed ({unfiled.length}{unfiled.length === 100 ? " or more" : ""})</h2>
+          <p className="hint">These results arrived from an outside laboratory and could not be put in the record: a result in words, a unit this record does not use, or a result that is not final. They are not in the chart. Read the laboratory&apos;s report, enter the result by hand if it is needed, and a physician notes here what was done.{unfiled.length === 100 ? " Only the 100 oldest are shown: more are waiting behind them." : ""}</p>
           <ul className="divide-y">
             {unfiled.map((u) => (
               <li key={u.id} className="space-y-2 py-3">
                 <p><Link href={`/patients/${u.patient.id}?tab=results`} className="font-medium text-primary hover:underline">{u.patient.firstName} {u.patient.lastName}</Link> <span className="hint">{u.patient.mrn} · received {formatDate(u.receivedAt)}{u.facility ? ` from ${u.facility}` : ""}</span></p>
                 {u.hidden ? <p className="hint">Restricted record: open the chart to see what is waiting.</p> : <p><strong>{u.testName}</strong>: {u.reason}</p>}
-                {can(actor, "labs:write") && !u.hidden && (
+                {can(actor, "labs:acknowledge") && !u.hidden && (
                   <ActionForm action={resolveUnfiledAction.bind(null, u.id)} submit="Mark as dealt with" variant="outline" className="flex flex-wrap items-end gap-2">
                     <input name="resolution" required minLength={5} maxLength={300} aria-label={`What was done about ${u.testName} for ${u.patient.firstName} ${u.patient.lastName}`} className="field min-w-64 flex-1" placeholder="What was done: entered by hand, repeat requested, not needed" />
                   </ActionForm>
