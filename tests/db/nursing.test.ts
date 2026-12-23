@@ -70,6 +70,31 @@ describe("the medicines round", () => {
   });
 });
 
+describe("shift handover and the printed prescription", () => {
+  it("saves a nurse's handover on the stay and refuses people who do not run the ward", async () => {
+    const text = "Situation: admitted for the nursing round test. Assessment: stable. Recommendation: repeat observations at 18:00.";
+    await expect(nursing.saveHandover(who.frontdesk, stayId, { handover: text })).rejects.toEqual(status(403));
+    await expect(nursing.saveHandover(who["nurse.priya"], stayId, { handover: "too short" })).rejects.toThrow();
+    await nursing.saveHandover(who["nurse.priya"], stayId, { handover: text, aiDrafted: "true" });
+    const chart = await nursing.nursingChart(who["nurse.priya"], stayId);
+    expect(chart.handovers[0]).toMatchObject({ text, aiDrafted: true, writtenByName: who["nurse.priya"].name });
+    await expect(nursing.draftHandover(who.frontdesk, stayId)).rejects.toEqual(status(403));
+  });
+
+  it("builds the prescription sheet for clinicians and for the patient's own portal only", async () => {
+    const { prescriptionSheet } = await import("@/server/clinical");
+    const { ownPrescription } = await import("@/server/portal");
+    const sheet = await prescriptionSheet(who["dr.rao"], asha);
+    expect(sheet.allergies).toContain("Penicillin");
+    expect(sheet.medicines.map((m) => m.medicationDisplay)).toEqual(expect.arrayContaining(["Metformin 500 mg tablet", "Telmisartan 40 mg tablet"]));
+    await expect(prescriptionSheet(who.frontdesk, asha)).rejects.toEqual(status(403));
+    await expect(prescriptionSheet(who.pharmacy, asha)).rejects.toEqual(status(403));
+    const own = await ownPrescription(who["asha.verma"]);
+    expect(own.patient.id).toBe(asha);
+    await expect(ownPrescription(who["dr.rao"])).rejects.toEqual(status(403));
+  });
+});
+
 describe("the fluid chart", () => {
   it("adds up intake and output, and flags low urine output against the patient's weight", async () => {
     await db.admission.update({ where: { id: stayId }, data: { admittedAt: new Date(Date.now() - 10 * HOUR) } });

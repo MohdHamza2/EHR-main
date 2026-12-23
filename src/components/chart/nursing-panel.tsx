@@ -1,7 +1,9 @@
 import { formatDateTime, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Pill, type Tone } from "@/components/tone";
-import { recordDoseAction, recordFluidAction, removeFluidAction } from "@/app/actions";
+import { LetterEditor } from "@/components/chart/letter-editor";
+import { BRAND } from "@/lib/brand";
+import { draftHandoverAction, rateAiAction, recordDoseAction, recordFluidAction, removeFluidAction, saveHandoverAction } from "@/app/actions";
 import { FLUID_IN, FLUID_OUT, FLUID_ROUTES, isIntake, URINE_LOW_ML_KG_H, URINE_WINDOW_HOURS, type DoseState } from "@/lib/clinical/nursing";
 import { DOSE_STATUS, type nursingChart } from "@/server/nursing";
 
@@ -12,7 +14,7 @@ const STATE: Record<DoseState, [Tone, string]> = {
 const DOSE_TONE: Record<string, Tone> = { GIVEN: "green", HELD: "amber", REFUSED: "red" };
 
 /** The medicines round and the fluid balance chart of one stay. Forms appear only for people who may record. */
-export function NursingPanel({ stayId, chart, canGive, canChart }: { stayId: string; chart: Awaited<ReturnType<typeof nursingChart>>; canGive: boolean; canChart: boolean }) {
+export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, canDraft }: { stayId: string; chart: Awaited<ReturnType<typeof nursingChart>>; canGive: boolean; canChart: boolean; canHandover: boolean; canDraft: boolean }) {
   const { lines, history, fluids, balance, urine } = chart;
   return (
     <>
@@ -93,6 +95,21 @@ export function NursingPanel({ stayId, chart, canGive, canChart }: { stayId: str
           </table>
         )}
       </section>
+
+      {(chart.handovers.length > 0 || (chart.open && canHandover)) && (
+        <section className="panel space-y-3" aria-labelledby="handover">
+          <h2 id="handover">Shift handover</h2>
+          {chart.handovers.map((h) => (
+            <article key={h.id} className="rounded-md border p-3 text-sm">
+              <p className="hint">{formatDateTime(h.writtenAt)} · {h.writtenByName}{h.aiDrafted ? " · started from an AI draft, then reviewed" : ""}</p>
+              <p className="mt-1 whitespace-pre-wrap">{h.text}</p>
+            </article>
+          ))}
+          {chart.open && canHandover && (
+            <LetterEditor save={saveHandoverAction.bind(null, stayId)} draft={canDraft ? draftHandoverAction.bind(null, stayId) : undefined} rate={rateAiAction} name="handover" label="Handover for the next shift (situation, background, assessment, recommendation)" submit="Save handover" assistant={BRAND.assistant} rows={7} />
+          )}
+        </section>
+      )}
     </>
   );
 }

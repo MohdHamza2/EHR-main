@@ -288,7 +288,7 @@ function MedicationsTab({ chart, actor }: TabProps) {
         </section>
       )}
       <section className="panel" aria-labelledby="active-meds">
-        <h2 id="active-meds" className="mb-2">Current medicines</h2>
+        <div className="mb-2 flex items-center justify-between gap-2"><h2 id="active-meds">Current medicines</h2>{chart.medications.length > 0 && <Link href={`/patients/${chart.id}/prescription`} className="text-sm font-medium text-primary hover:underline">Print prescription</Link>}</div>
         {chart.medications.length === 0 ? <Empty>None.</Empty> : (
           <ul className="divide-y text-sm">
             {chart.medications.map((m) => (

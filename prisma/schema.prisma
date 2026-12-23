@@ -1316,6 +1316,7 @@ model Admission {
   transfers BedTransfer[]
   doses     MedicationAdministration[]
   fluids    FluidEntry[]
+  handovers Handover[]
 
   @@index([status])
   @@index([patientId])
@@ -1343,6 +1344,24 @@ model MedicationAdministration {
 
   @@index([admissionId, recordedAt])
   @@index([medicationRequestId, recordedAt])
+}
+
+// A nurse's handover of one patient to the next shift. Added, never edited.
+model Handover {
+  id String @id @default(cuid())
+
+  admissionId String
+  admission   Admission @relation(fields: [admissionId], references: [id])
+  patientId   String
+
+  text      String
+  aiDrafted Boolean @default(false) // started from an AI draft, then reviewed by the nurse who saved it
+
+  writtenById   String?
+  writtenByName String
+  writtenAt     DateTime @default(now())
+
+  @@index([admissionId, writtenAt])
 }
 
 // One line of the fluid balance chart.

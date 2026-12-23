@@ -9,7 +9,11 @@ import { AppError, notFound } from "@/lib/errors";
 import { VITALS } from "@/lib/clinical/catalog";
 import { checkPrescription } from "@/lib/clinical/medSafety";
 import { doseStatus, FLUID_ROUTES, fluidBalance, frequencyOf, isIntake, tooEarly, urineOutput, type FluidRoute } from "@/lib/clinical/nursing";
+import { news2 } from "@/lib/clinical/scores";
+import { identityOf } from "@/lib/ai/deidentify";
+import { draftLetter } from "@/lib/ai/tasks";
 import { assertChartAccess } from "./access";
+import { chartFacts, chartForTask, toScoreInput } from "./chart";
 import { safetyContext } from "./clinical";
 
 const DAY = 24 * 3600 * 1000;
@@ -18,7 +22,7 @@ const optional = (max: number) => z.string().trim().max(max).optional().transfor
 
 /** The stay, after the restricted-record check. Every function here starts with it. */
 async function stayOf(actor: Actor, stayId: string) {
-  const stay = await db.admission.findFirst({ where: { id: stayId, patient: { deletedAt: null } }, select: { id: true, patientId: true, status: true, admittedAt: true } });
+  const stay = await db.admission.findFirst({ where: { id: stayId, patient: { deletedAt: null } }, select: { id: true, patientId: true, status: true, admittedAt: true, reason: true, diagnosis: true, bed: { select: { label: true, ward: { select: { name: true } } } } } });
   if (!stay) throw notFound("Stay not found.");
   await assertChartAccess(actor, stay.patientId);
   return stay;
@@ -32,12 +36,13 @@ export async function nursingChart(actor: Actor, stayId: string) {
   authorize(actor, "inpatient:read");
   const stay = await stayOf(actor, stayId);
   const now = new Date();
-  const [meds, doses, fluids, weight, ctx] = await Promise.all([
+  const [meds, doses, fluids, weight, ctx, handovers] = await Promise.all([
     db.medicationRequest.findMany({ where: { patientId: stay.patientId, status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: { id: true, medicationDisplay: true, dosageInstruction: true } }),
     db.medicationAdministration.findMany({ where: { admissionId: stay.id }, orderBy: { recordedAt: "desc" }, take: 400 }),
     db.fluidEntry.findMany({ where: { admissionId: stay.id, at: { gte: new Date(now.getTime() - DAY) } }, orderBy: { at: "desc" } }),
     db.observation.findFirst({ where: { patientId: stay.patientId, code: VITALS.weightKg.code, status: "FINAL" }, orderBy: { effectiveDateTime: "desc" }, select: { valueQuantity: true } }),
     safetyContext(stay.patientId),
+    db.handover.findMany({ where: { admissionId: stay.id }, orderBy: { writtenAt: "desc" }, take: 3 }),
   ]);
   const lines = meds.map((m) => {
     const mine = doses.filter((d) => d.medicationRequestId === m.id);
@@ -53,7 +58,7 @@ export async function nursingChart(actor: Actor, stayId: string) {
   const weightKg = weight?.valueQuantity == null ? undefined : Number(weight.valueQuantity);
   await audit(actor, { type: "read", action: "nursing.chart.view", resourceType: "Admission", resourceId: stay.id, patientId: stay.patientId });
   return {
-    open: stay.status === "ADMITTED", lines, history: doses.slice(0, 25),
+    open: stay.status === "ADMITTED", lines, history: doses.slice(0, 25), handovers,
     fluids: fluids.map((f) => ({ id: f.id, route: f.route, volumeMl: f.volumeMl, at: f.at, by: f.recordedByName, mine: f.recordedById === actor.id })),
     balance: fluidBalance(rows, now), weightKg, urine: urineOutput(rows, weightKg, now),
   };
@@ -125,6 +130,60 @@ export async function removeFluid(actor: Actor, id: string) {
   if (row.recordedById !== actor.id || stay.status !== "ADMITTED") throw new AppError("Only the person who charted an entry can remove it, and only during the stay.", 403);
   await db.fluidEntry.delete({ where: { id } });
   await audit(actor, { type: "delete", action: "nursing.fluid.remove", resourceType: "FluidEntry", resourceId: id, patientId: stay.patientId });
+}
+
+// ─── Shift handover ───────────────────────────────────────────────────────────
+const handoverInput = z.object({ handover: z.string().trim().min(20, "Write the handover: at least a sentence").max(8000), aiDrafted: z.preprocess((v) => v === "true" || v === true, z.boolean()) });
+
+/** Save the handover for the next shift. It is the nurse's own note: an AI draft only fills the box. */
+export async function saveHandover(actor: Actor, stayId: string, raw: unknown) {
+  authorize(actor, "inpatient:manage");
+  const i = handoverInput.parse(raw);
+  const stay = await stayOf(actor, stayId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so there is no next shift to hand over to.", 409);
+  const row = await db.handover.create({ data: { admissionId: stay.id, patientId: stay.patientId, text: i.handover, aiDrafted: i.aiDrafted, writtenById: actor.id, writtenByName: actor.name } });
+  await audit(actor, { type: "create", action: "nursing.handover.save", resourceType: "Handover", resourceId: row.id, patientId: stay.patientId, detail: i.aiDrafted ? "started from an AI draft" : undefined });
+  return row;
+}
+
+const STATE_WORDS = { due: "a dose is due now", overdue: "a dose is overdue", "not-due": "no dose due yet", "as-needed": "given only when needed", done: "single dose given", unscheduled: "no timing on the prescription" } as const;
+
+/** An AI first draft of the handover, built only from the stay, the latest observations, the medicines round, the fluid chart and the chart facts. */
+export async function draftHandover(actor: Actor, stayId: string) {
+  authorize(actor, "inpatient:manage");
+  authorize(actor, "ai:use");
+  const stay = await stayOf(actor, stayId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended.", 409);
+  const now = new Date();
+  const [chart, meds, doses, fluids] = await Promise.all([
+    chartForTask(stay.patientId),
+    db.medicationRequest.findMany({ where: { patientId: stay.patientId, status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: { id: true, medicationDisplay: true, dosageInstruction: true } }),
+    db.medicationAdministration.findMany({ where: { admissionId: stay.id }, orderBy: { recordedAt: "desc" }, take: 400 }),
+    db.fluidEntry.findMany({ where: { admissionId: stay.id, at: { gte: new Date(now.getTime() - DAY) } } }),
+  ]);
+  const time = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
+  const latest = chart.vitals[0];
+  const score = latest && news2(toScoreInput(latest));
+  const rows = fluids.map((f) => ({ route: f.route, volumeMl: f.volumeMl, at: f.at }));
+  const balance = fluidBalance(rows, now);
+  const urine = urineOutput(rows, chart.vitals.find((v) => v.values.weightKg !== undefined)?.values.weightKg, now);
+  const facts = [
+    { id: "S1", text: `In ${stay.bed.ward.name}, bed ${stay.bed.label}, admitted on ${time(stay.admittedAt)}. Reason for admission: ${stay.reason}` },
+    ...(stay.diagnosis ? [{ id: "S2", text: `Working diagnosis: ${stay.diagnosis}` }] : []),
+    ...(latest ? [{ id: "O1", text: `Latest observations at ${time(latest.at)}: ${Object.entries(latest.values).map(([k, v]) => `${VITALS[k as keyof typeof VITALS].label} ${v} ${VITALS[k as keyof typeof VITALS].unit}`).join(", ")}. NEWS2 early-warning score ${score!.score}, ${score!.risk} risk` }] : [{ id: "O1", text: "No observations are recorded" }]),
+    ...meds.map((m, k) => {
+      const mine = doses.filter((d) => d.medicationRequestId === m.id);
+      const given = mine.find((d) => d.status === "GIVEN");
+      const state = doseStatus(frequencyOf(m.dosageInstruction), mine[0]?.recordedAt, given?.recordedAt, now).state;
+      return { id: `M${k + 1}`, text: `${m.medicationDisplay}${m.dosageInstruction ? `, ${m.dosageInstruction}` : ""}: ${STATE_WORDS[state]}${given ? `; last given at ${time(given.recordedAt)}` : "; not given yet during this stay"}` };
+    }),
+    ...doses.filter((d) => d.status !== "GIVEN" && d.recordedAt.getTime() > now.getTime() - DAY).slice(0, 6).map((d, k) => ({ id: `D${k + 1}`, text: `${d.drug} was ${d.status === "HELD" ? "held" : "refused by the patient"} at ${time(d.recordedAt)}${d.reason ? `: ${d.reason}` : ""}` })),
+    ...(rows.length ? [{ id: "F1", text: `Fluids in the last 24 hours: in ${balance.intake} mL, out ${balance.output} mL, balance ${balance.balance} mL` }] : []),
+    ...(urine?.low ? [{ id: "F2", text: `Urine output ${urine.mlPerKgHour} mL/kg/h over the last 6 hours, which is below the 0.5 mL/kg/h kidney-injury limit` }] : []),
+    ...chartFacts(chart),
+  ];
+  await audit(actor, { type: "ai", action: "nursing.handover.ai-draft", resourceType: "Admission", resourceId: stay.id, patientId: stay.patientId });
+  return draftLetter({ userId: actor.id, patientId: stay.patientId, identity: identityOf(chart) }, "handover", facts);
 }
 
 /** For the bed board: per open stay, how many scheduled doses are due and overdue right now. Counts only. */

@@ -241,3 +241,33 @@ export async function addImmunization(actor: Actor, patientId: string, raw: unkn
   const im = await db.immunization.create({ data: { patientId, ...i, recordedById: actor.id } });
   await audit(actor, { type: "create", action: "immunization.add", resourceType: "Immunization", resourceId: im.id, patientId });
 }
+
+// ─── The printed prescription ─────────────────────────────────────────────────
+/** What a prescription sheet shows. Callers authorize and audit; the patient portal uses it for the patient's own record. */
+export async function prescriptionData(patientId: string) {
+  const patient = await db.patient.findFirst({
+    where: { id: patientId, deletedAt: null },
+    select: {
+      id: true, firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true,
+      allergies: { where: { clinicalStatus: "ACTIVE", verificationStatus: { not: "ENTERED_IN_ERROR" } }, select: { codeDisplay: true } },
+      medications: { where: { status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: { id: true, medicationDisplay: true, dosageInstruction: true, duration: true, authoredOn: true, requesterId: true } },
+    },
+  });
+  if (!patient) throw notFound("Patient not found.");
+  const ids = [...new Set(patient.medications.flatMap((m) => (m.requesterId ? [m.requesterId] : [])))];
+  const users = ids.length ? await db.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, practitioner: { select: { credentials: true, identifier: true } } } }) : [];
+  const by = new Map(users.map((u) => [u.id, { name: u.name, credentials: u.practitioner?.credentials ?? null, registration: u.practitioner?.identifier ?? null }]));
+  const { medications, allergies, ...who } = patient;
+  return {
+    patient: who, allergies: allergies.map((a) => a.codeDisplay), printedAt: new Date(),
+    medicines: medications.map(({ requesterId, ...m }) => ({ ...m, prescriber: requesterId ? by.get(requesterId) ?? null : null })),
+  };
+}
+
+export async function prescriptionSheet(actor: Actor, patientId: string) {
+  authorize(actor, "clinical:read");
+  await assertChartAccess(actor, patientId);
+  const sheet = await prescriptionData(patientId);
+  await audit(actor, { type: "read", action: "prescription.print", resourceType: "Patient", resourceId: patientId, patientId });
+  return sheet;
+}

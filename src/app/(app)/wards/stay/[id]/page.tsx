@@ -50,7 +50,7 @@ export default async function StayPage({ params }: { params: Promise<{ id: strin
         </section>
       )}
 
-      {(open || nursing.history.length > 0 || nursing.fluids.length > 0) && <div className="no-print space-y-4"><NursingPanel stayId={stay.id} chart={nursing} canGive={can(actor, "meds:administer")} canChart={can(actor, "clinical:write")} /></div>}
+      {(open || nursing.history.length > 0 || nursing.fluids.length > 0 || nursing.handovers.length > 0) && <div className="no-print space-y-4"><NursingPanel stayId={stay.id} chart={nursing} canGive={can(actor, "meds:administer")} canChart={can(actor, "clinical:write")} canHandover={can(actor, "inpatient:manage")} canDraft={can(actor, "ai:use")} /></div>}
 
       {!open && (
         <section className="panel space-y-3" aria-labelledby="summary">

@@ -4,6 +4,7 @@ import { ownPatientId, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
 import { identityOf } from "@/lib/ai/deidentify";
 import { explainResult, plainResult } from "@/lib/ai/tasks";
+import { prescriptionData } from "./clinical";
 
 /** Who opened my record: every staff access to this patient's data, newest first. */
 export async function accessLog(actor: Actor) {
@@ -27,4 +28,12 @@ export async function explainOwnResult(actor: Actor, labId: string) {
   const { patient, ...result } = lab;
   const answer = await explainResult({ userId: actor.id, patientId, identity: identityOf(patient) }, result, patient.preferredLanguage);
   return { text: answer?.value ?? plainResult(result), byAi: !!answer };
+}
+
+/** The patient's own current prescription, to print or show at a pharmacy. */
+export async function ownPrescription(actor: Actor) {
+  const patientId = ownPatientId(actor);
+  const sheet = await prescriptionData(patientId);
+  await audit(actor, { type: "read", action: "portal.prescription.view", resourceType: "Patient", resourceId: patientId, patientId });
+  return sheet;
 }
