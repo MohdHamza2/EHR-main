@@ -26,6 +26,10 @@ const schema = z.object({
   AI_STT_URL: z.string().default(""),
   AI_STT_MODEL: z.string().default("whisper-1"),
   // Shared secret for machines that post laboratory messages to /api/hl7 (an analyser or the lab's interface engine). Empty turns the endpoint off.
+  // The clinic's own details, printed at the top of prescriptions, summaries and bills. All optional.
+  CLINIC_ADDRESS: z.string().max(300).default(""),
+  CLINIC_PHONE: z.string().max(40).default(""),
+  CLINIC_REGISTRATION: z.string().max(80).default(""),
   HL7_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "HL7_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
   DICOMWEB_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "DICOMWEB_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
   FIRST_ADMIN_EMAIL: z.string().default("").refine((v) => v === "" || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), "FIRST_ADMIN_EMAIL must be an email address"),

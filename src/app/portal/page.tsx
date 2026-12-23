@@ -57,7 +57,7 @@ export default async function PortalHome() {
       <section className="panel space-y-2" aria-labelledby="visits">
         <h2 id="visits">After my visits</h2>
         {chart.notes.filter((n) => n.patientSummary).length === 0 ? <Empty>Visit summaries from your doctor will appear here.</Empty> : (
-          <ul className="divide-y text-sm">{chart.notes.filter((n) => n.patientSummary).map((n) => <li key={n.id} className="py-2"><p className="hint">{formatDate(n.signedAt)} · {n.authorName}</p><p className="whitespace-pre-wrap">{n.patientSummary}</p></li>)}</ul>
+          <ul className="divide-y text-sm">{chart.notes.filter((n) => n.patientSummary).map((n) => <li key={n.id} className="py-2"><p className="hint">{formatDate(n.signedAt)} · {n.authorName} · <Link href={`/portal/visit/${n.id}`} className="font-medium text-primary hover:underline">Open to print</Link></p><p className="whitespace-pre-wrap">{n.patientSummary}</p></li>)}</ul>
         )}
       </section>
 
@@ -95,7 +95,7 @@ export default async function PortalHome() {
                 <details className="text-sm">
                   <summary className="cursor-pointer font-medium text-primary">Read the discharge summary{s.dischargedByName ? ` written by ${s.dischargedByName}` : ""}</summary>
                   <p className="mt-2 whitespace-pre-wrap">{s.dischargeSummary}</p>
-                  <p className="hint mt-2">This was written for you and your own doctor. If any of it is unclear, send a message from this page and ask.</p>
+                  <p className="hint mt-2">This was written for you and your own doctor. If any of it is unclear, send a message from this page and ask. <Link href={`/portal/stay/${s.id}`} className="font-medium text-primary hover:underline">Open to print</Link></p>
                 </details>
               </li>
             ))}

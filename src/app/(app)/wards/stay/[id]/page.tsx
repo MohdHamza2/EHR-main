@@ -6,7 +6,6 @@ import { BRAND } from "@/lib/brand";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionForm } from "@/components/action-form";
 import { Callout, Pill } from "@/components/tone";
-import { PrintButton } from "@/components/rate-ai";
 import { LetterEditor } from "@/components/chart/letter-editor";
 import { dischargeAction, draftDischargeAction, rateAiAction, transferAction } from "@/app/actions";
 import { DISPOSITIONS, freeBeds, getStay } from "@/server/inpatient";
@@ -54,7 +53,7 @@ export default async function StayPage({ params }: { params: Promise<{ id: strin
 
       {!open && (
         <section className="panel space-y-3" aria-labelledby="summary">
-          <div className="flex items-center justify-between gap-2"><h2 id="summary">Discharge summary</h2><PrintButton /></div>
+          <div className="flex items-center justify-between gap-2"><h2 id="summary">Discharge summary</h2><Link href={`/wards/stay/${stay.id}/summary`} className="no-print rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-muted">Print for the patient</Link></div>
           <p className="text-sm">Discharged {formatDateTime(stay.dischargedAt)} by {stay.dischargedByName} · {DISPOSITIONS[stay.disposition as keyof typeof DISPOSITIONS] ?? stay.disposition} · {stay.days} day{stay.days === 1 ? "" : "s"} in hospital</p>
           <p className="whitespace-pre-wrap text-sm">{stay.dischargeSummary}</p>
           {stay.followUp && <p className="text-sm"><span className="font-medium">Follow-up:</span> {stay.followUp}</p>}

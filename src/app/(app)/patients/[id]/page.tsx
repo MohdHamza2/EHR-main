@@ -496,6 +496,7 @@ function NotesTab({ chart, actor }: TabProps) {
                   <dl className="mt-3 space-y-2 text-sm">
                     {(["subjective", "objective", "assessment", "plan"] as const).map((s) => n[s] && <div key={s}><dt className="font-medium capitalize">{s}</dt><dd className="whitespace-pre-wrap">{n[s]}</dd></div>)}
                     {n.patientSummary && <div><dt className="font-medium">Summary for the patient</dt><dd className="whitespace-pre-wrap">{n.patientSummary}</dd></div>}
+                    {n.status === "SIGNED" && <div><Link href={`/patients/${chart.id}/visit/${n.id}`} className="font-medium text-primary hover:underline">Print the visit summary for the patient</Link></div>}
                   </dl>
                   {n.status === "DRAFT" && (
                     <div className="mt-3 flex gap-2">

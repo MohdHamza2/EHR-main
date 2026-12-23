@@ -290,7 +290,7 @@ export async function prescriptionData(patientId: string) {
     select: {
       id: true, firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true,
       allergies: { where: { clinicalStatus: "ACTIVE", verificationStatus: { not: "ENTERED_IN_ERROR" } }, select: { codeDisplay: true } },
-      medications: { where: { status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: { id: true, medicationDisplay: true, dosageInstruction: true, duration: true, authoredOn: true, requesterId: true } },
+      medications: { where: { status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: { id: true, medicationDisplay: true, dosageInstruction: true, duration: true, authoredOn: true, requesterId: true, doseAmount: true, doseUnit: true, route: true, frequency: true, scheduledTimes: true, asNeeded: true, minIntervalHours: true, durationDays: true } },
     },
   });
   if (!patient) throw notFound("Patient not found.");

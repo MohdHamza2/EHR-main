@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FREQUENCIES, parseTimes, sigFrequency, sigOf, sigProblem, sigText, sigTextIn, type Sig } from "./sig";
+import { DOSE_UNITS, FREQUENCIES, ROUTES, parseTimes, sigFrequency, sigOf, sigProblem, sigText, sigTextIn, type Sig } from "./sig";
 import { alertClass, highAlert, slotStatus, UNRECOGNISED } from "./nursing";
 import { checkPrescription, COMMON_GENERICS, nameForChecks, recognised } from "./medSafety";
 
@@ -61,6 +61,13 @@ describe("structured instruction", () => {
     expect(sigTextIn(prn, "hi")).toContain("6 घंटे");
     expect(sigTextIn(prn, "te")).toContain("6 గంటలు");
     expect(sigTextIn(sig({ doseAmount: 1, doseUnit: "tablet", frequency: "BD", scheduledTimes: ["08:00", "20:00"] }), "hi")).toBe("1 गोली, मुँह से, दिन में दो बार (समय: 08:00, 20:00)");
+  });
+
+  it("has a Hindi and a Telugu phrase for every route, frequency and unit it can be asked for", () => {
+    for (const lang of ["hi", "te"] as const) for (const route of Object.keys(ROUTES)) for (const [code, f] of Object.entries(FREQUENCIES)) for (const doseUnit of DOSE_UNITS) {
+      const t = sigTextIn(sig({ route, frequency: code, doseUnit, scheduledTimes: [...(f.times ?? [])], durationDays: 3 }), lang);
+      expect(t, `${lang} ${route} ${code} ${doseUnit}`).not.toMatch(/undefined|null|NaN/);
+    }
   });
 
   it("treats a prescription without the fields as written in words", () => {
