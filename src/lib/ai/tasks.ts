@@ -215,6 +215,7 @@ If the passages do not answer the question, return {"relevant":[],"statements":[
 const letterShape = z.object({ statements: z.array(z.object({ section: z.string().default(""), text: z.string().min(1), facts: z.array(z.string()).default([]) })).default([]) });
 export const LETTERS = {
   discharge: { purpose: "a hospital discharge summary for the patient's own doctor", sections: ["Reason for admission", "Hospital course", "Condition and findings", "Medicines", "Follow-up"] },
+  handover: { purpose: "a nursing shift handover for the nurse taking over this patient, in SBAR form", sections: ["Situation", "Background", "Assessment", "Recommendation"] },
   referral: { purpose: "a referral letter to a specialist", sections: ["Reason for referral", "Relevant history", "Medicines and allergies", "Recent results", "Question for the specialist"] },
 } as const;
 export interface LetterDraft {
@@ -235,7 +236,7 @@ export function draftLetter(who: Who, kind: keyof typeof LETTERS, facts: Fact[])
     task: "letter",
     json: true,
     maxTokens: 1400,
-    system: `You draft ${purpose}. A physician will correct and sign it. ${GROUND}
+    system: `You draft ${purpose}. The clinician who asked will correct and sign it. ${GROUND}
 Write short factual sentences from the numbered FACTS, each under one of these sections, in this order: ${sections.join("; ")}.
 Return JSON: {"statements":[{"section":"${sections[0]}","text":"one sentence","facts":["H1","C2"]}]}
 Every statement must list the ids of the facts it is based on. Copy numbers, doses and dates exactly. Leave a section out when the facts say nothing for it.

@@ -7,6 +7,7 @@ import { AppError, notFound } from "@/lib/errors";
 import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, LAB_TESTS, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
 import { blocking, checkPrescription, type SafetyAlert } from "@/lib/clinical/medSafety";
 import { sameUnit } from "@/lib/hl7";
+import { convertToCatalogue } from "@/lib/clinical/units";
 import { chartForTask, derive } from "./chart";
 import { assertChartAccess, closedRecords } from "./access";
 
@@ -168,7 +169,7 @@ const labInput = z.object({
 /** The catalogue entry for a result, by name or LOINC code. */
 export const knownTest = (name: string, loinc?: string) => findLabTest(name) ?? (loinc ? LAB_TESTS.find((t) => t.loinc === loinc) : undefined);
 
-export interface LabEntry { testName: string; loinc?: string; value: number; unit?: string; low?: number; high?: number; collectedAt: Date; orderId?: string; performingLab?: string; sourceMessageId?: string }
+export interface LabEntry { testName: string; loinc?: string; value: number; unit?: string; low?: number; high?: number; collectedAt: Date; orderId?: string; performingLab?: string; sourceMessageId?: string; notes?: string }
 
 /**
  * The one place a result row is built: the catalogue supplies the name, unit, reference range and critical limits,
@@ -182,7 +183,7 @@ export function labResultData(patientId: string, recordedById: string, i: LabEnt
   return {
     patientId, testName: known?.name ?? i.testName, loincCode: known?.loinc ?? i.loinc, value: i.value, unit: i.unit || known?.unit || "",
     referenceLow: range.low, referenceHigh: range.high, interpretation, isAbnormal: interpretation !== "normal", isCritical: interpretation === "critical",
-    collectedAt: i.collectedAt, recordedById, orderId: i.orderId, performingLab: i.performingLab, sourceMessageId: i.sourceMessageId,
+    collectedAt: i.collectedAt, recordedById, orderId: i.orderId, performingLab: i.performingLab, sourceMessageId: i.sourceMessageId, notes: i.notes,
   };
 }
 
@@ -190,10 +191,16 @@ export async function addLabResult(actor: Actor, patientId: string, raw: unknown
   authorize(actor, "labs:write");
   const i = labInput.parse(raw);
   const known = knownTest(i.testName);
-  if (known && i.unit && !sameUnit(i.unit, known.unit)) throw new AppError(`${known.name} is recorded here in ${known.unit}. Convert the value and enter it in ${known.unit}, or leave the unit empty.`, 400);
+  let entry: LabEntry = i;
+  if (known && i.unit && !sameUnit(i.unit, known.unit)) {
+    // A unit on the conversion list is converted and the original kept in the note; anything else is refused.
+    const c = convertToCatalogue(known, i.value, i.unit);
+    if (!c) throw new AppError(`${known.name} is recorded here in ${known.unit}, and "${i.unit}" is not a unit this system converts. Convert the value and enter it in ${known.unit}, or leave the unit empty.`, 400);
+    entry = { ...i, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: c.note }; // the sender's range was in the sender's unit
+  }
   await ensurePatient(patientId);
   await assertChartAccess(actor, patientId);
-  const lab = await db.labResult.create({ data: labResultData(patientId, actor.id, i) });
+  const lab = await db.labResult.create({ data: labResultData(patientId, actor.id, entry) });
   await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: lab.interpretation });
   return lab;
 }
@@ -233,4 +240,34 @@ export async function addImmunization(actor: Actor, patientId: string, raw: unkn
   await assertChartAccess(actor, patientId);
   const im = await db.immunization.create({ data: { patientId, ...i, recordedById: actor.id } });
   await audit(actor, { type: "create", action: "immunization.add", resourceType: "Immunization", resourceId: im.id, patientId });
+}
+
+// ─── The printed prescription ─────────────────────────────────────────────────
+/** What a prescription sheet shows. Callers authorize and audit; the patient portal uses it for the patient's own record. */
+export async function prescriptionData(patientId: string) {
+  const patient = await db.patient.findFirst({
+    where: { id: patientId, deletedAt: null },
+    select: {
+      id: true, firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true,
+      allergies: { where: { clinicalStatus: "ACTIVE", verificationStatus: { not: "ENTERED_IN_ERROR" } }, select: { codeDisplay: true } },
+      medications: { where: { status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: { id: true, medicationDisplay: true, dosageInstruction: true, duration: true, authoredOn: true, requesterId: true } },
+    },
+  });
+  if (!patient) throw notFound("Patient not found.");
+  const ids = [...new Set(patient.medications.flatMap((m) => (m.requesterId ? [m.requesterId] : [])))];
+  const users = ids.length ? await db.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, practitioner: { select: { credentials: true, identifier: true } } } }) : [];
+  const by = new Map(users.map((u) => [u.id, { name: u.name, credentials: u.practitioner?.credentials ?? null, registration: u.practitioner?.identifier ?? null }]));
+  const { medications, allergies, ...who } = patient;
+  return {
+    patient: who, allergies: allergies.map((a) => a.codeDisplay), printedAt: new Date(),
+    medicines: medications.map(({ requesterId, ...m }) => ({ ...m, prescriber: requesterId ? by.get(requesterId) ?? null : null })),
+  };
+}
+
+export async function prescriptionSheet(actor: Actor, patientId: string) {
+  authorize(actor, "clinical:read");
+  await assertChartAccess(actor, patientId);
+  const sheet = await prescriptionData(patientId);
+  await audit(actor, { type: "read", action: "prescription.print", resourceType: "Patient", resourceId: patientId, patientId });
+  return sheet;
 }

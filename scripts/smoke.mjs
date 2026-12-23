@@ -53,7 +53,7 @@ const ramesh = list.body.match(/\/patients\/(c[a-z0-9]{20,})/)?.[1];
 const asha = (await doc.text("/patients?q=verma")).body.match(/\/patients\/(c[a-z0-9]{20,})/)?.[1];
 check("physician finds patients", !!ramesh && !!asha);
 const chart = await doc.text(`/patients/${ramesh}`);
-check("physician sees the clinical chart with NEWS2", chart.body.includes("NEWS2") && chart.body.includes("Warfarin"));
+check("physician sees the clinical chart with NEWS2", (chart.body.includes("NEWS2") || chart.body.includes("no early-warning score")) && chart.body.includes("Warfarin")); // demo vitals older than a day show the "no score" line instead
 const bundle = await (await doc.call(`/api/fhir/Patient/${ramesh}/$everything`)).json();
 check("physician exports a FHIR bundle", bundle.resourceType === "Bundle" && bundle.entry?.length > 5);
 check("physician's Today list shows the deteriorating patient", (await doc.text("/")).body.includes("Iyer"));
@@ -149,6 +149,14 @@ check("physician and administrator read AI quality", (await doc.text("/ai")).bod
 check("nurse cannot read AI quality", !(await nurse.text("/ai")).body.includes("Dictation (speech to text)"));
 check("patient sees their own bills page", (await pt.text("/portal/bills")).body.includes("My bills"));
 check("patient cannot open billing or wards", (await pt.text("/billing")).status === 307 && (await pt.text("/wards")).status === 307);
+
+// Version 1.3: prescription sheet, the imaging interface
+const dicomweb = (await fetch(base + "/api/dicomweb/studies", { method: "POST", body: "x", headers: { authorization: "Bearer not-the-key", "content-type": "multipart/related; boundary=b" } })).status;
+check("DICOMweb store refuses a wrong key (or is switched off)", dicomweb === 401 || dicomweb === 404);
+check("physician prints a prescription", ((b) => b.includes("Prescription") && b.includes("Telmisartan") && b.includes("Penicillin"))((await doc.text(`/patients/${asha}/prescription`)).body));
+check("front desk and pharmacist cannot open a prescription sheet", !(await desk.text(`/patients/${asha}/prescription`)).body.includes("Telmisartan") && !(await pharm.text(`/patients/${asha}/prescription`)).body.includes("Telmisartan"));
+check("patient prints only their own prescription", ((b) => b.includes("Telmisartan") && !b.includes("Warfarin"))((await pt.text("/portal/prescription")).body) && (await pt.text(`/patients/${ramesh}/prescription`)).status === 307);
+check("staff are kept out of the portal prescription", (await doc.text("/portal/prescription")).status === 307);
 
 // Sign-in rate limit, including with the header that used to skip the request gate
 let limited = false;

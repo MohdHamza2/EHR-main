@@ -11,7 +11,7 @@ What Sanativa can exchange with other systems today. Everything listed under "wo
 | One kind of resource for a patient | `GET /api/fhir/Patient/{id}/{Type}` |
 | A patient's own copy | "Download my record" in the portal |
 
-Types: Patient, Observation (vitals and results, LOINC coded where the catalogue has a code), Condition (ICD-10), AllergyIntolerance, MedicationRequest, MedicationDispense, Immunization, Encounter (visits and hospital stays), ServiceRequest (test orders), ImagingStudy and DiagnosticReport.
+Types: Patient, Observation (vitals and results, LOINC coded where the catalogue has a code), Condition (ICD-10), AllergyIntolerance, MedicationRequest, MedicationDispense, MedicationAdministration (doses given, held or refused during a stay), Immunization, Encounter (visits and hospital stays), ServiceRequest (test orders), ImagingStudy and DiagnosticReport.
 
 The caller must be signed in with a role that may export clinical data; a restricted record answers 423 until a reason is given. There is no search, no write, and no SMART-on-FHIR app launch.
 
@@ -26,11 +26,15 @@ The caller must be signed in with a role that may export clinical data; a restri
 
 **Inbound interface.** Set `HL7_API_KEY` (32 or more characters). The sender posts the message as the request body with `Authorization: Bearer <key>`. The answer is an HL7 acknowledgement: `AA` accepted (also for a message already received, so a resend is harmless), `AR` rejected with the reason (unknown patient, date of birth mismatch, malformed message), `AE` if the server failed. Without the setting the address answers 404. Results are matched to the patient by record number **and** date of birth, attached to the open order when the order number is echoed, checked against the test catalogue's units, and critical values are flagged like results typed at the bench.
 
-Transport is HTTPS only. The classic MLLP socket that many laboratory analysers speak is not built; an interface engine such as Mirth Connect can bridge MLLP to this address.
+Transport is HTTPS. For an analyser that only speaks the classic MLLP socket, run the bridge on the same machine as the application: `HL7_API_KEY=... node scripts/mllp-listener.mjs` (port 2575, `MLLP_PORT` to change). It forwards each framed message to `/api/hl7` and frames the acknowledgement back; it stores and decides nothing. MLLP has no encryption or sign-in, so the bridge listens on `127.0.0.1` unless `MLLP_HOST` is set, and must only ever face a private laboratory network. It passes its own framing self-test (`--self-test`, run in CI) and has not been connected to a real analyser.
+
+**Units.** A result in the catalogue's unit is filed as it is. A result in a unit on the published list in `src/lib/clinical/units.ts` (for example creatinine in µmol/L) is converted, and the original value and factor are kept in the result's note. Any other unit is skipped and named in the acknowledgement.
 
 ## DICOM
 
-Import of DICOM Part 10 files through the browser, described in [RADIOLOGY.md](RADIOLOGY.md). No network services (C-STORE, query/retrieve, DICOMweb).
+Import of DICOM Part 10 files through the browser, and receipt from a scanner gateway or PACS over DICOMweb, both described in [RADIOLOGY.md](RADIOLOGY.md).
+
+**DICOMweb store (STOW-RS, PS3.18 section 10.5).** Set `DICOMWEB_API_KEY` (32 or more characters). The sender posts `multipart/related; type="application/dicom"` to `POST /api/dicomweb/studies` with `Authorization: Bearer <key>`, one study per request, at most 200 images of 8 MB and 64 MB in all; a larger study is sent in several requests and joins the same study. Every image must carry the record number (0010,0020) and date of birth (0010,0030), and both must match one patient, or nothing is stored (409). The answer is DICOM JSON listing the stored instances. A repeat stores nothing twice. No query or retrieve (QIDO-RS, WADO-RS) and no C-STORE; a free gateway such as Orthanc can receive C-STORE from a scanner and forward over DICOMweb, and must be set to send uncompressed images.
 
 ## Terminology
 

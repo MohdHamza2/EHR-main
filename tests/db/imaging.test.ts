@@ -82,3 +82,25 @@ describe("DICOM upload", () => {
     expect(types("DiagnosticReport").find((r) => r.id === `report-${studyId}`)).toMatchObject({ status: "final", conclusion: "Test object, not a patient." });
   });
 });
+
+describe("a study sent by a scanner gateway (DICOMweb)", () => {
+  it("files it only when the record number and the date of birth both match one patient", async () => {
+    const { receiveDicom, DICOM_INTERFACE } = await import("@/server/imaging");
+    const { phantomStudy } = await import("@/lib/dicom-fixture");
+    const p = await db.patient.findFirstOrThrow({ where: { firstName: "Ramesh" } });
+    const dob = p.dateOfBirth.toISOString().slice(0, 10).replace(/-/g, "");
+    await expect(receiveDicom(DICOM_INTERFACE, phantomStudy(p.mrn, 2, 32, 771))).rejects.toMatchObject({ status: 400 }); // no date of birth
+    await expect(receiveDicom(DICOM_INTERFACE, phantomStudy(p.mrn, 2, 32, 771, "19000101"))).rejects.toMatchObject({ status: 409 }); // wrong date of birth
+    await expect(receiveDicom(DICOM_INTERFACE, [...phantomStudy(p.mrn, 1, 32, 771, dob), ...phantomStudy(p.mrn, 1, 32, 772, dob)])).rejects.toMatchObject({ status: 400 }); // two studies
+    expect(await db.imagingStudy.count({ where: { studyInstanceUid: { in: ["2.25.9000000771", "2.25.9000000772"] } } })).toBe(0);
+
+    const r = await receiveDicom(DICOM_INTERFACE, phantomStudy(p.mrn, 3, 32, 771, dob));
+    expect(r).toMatchObject({ stored: 3, skipped: 0, studyInstanceUid: "2.25.9000000771" });
+    expect(r.instances).toHaveLength(3);
+    expect((await receiveDicom(DICOM_INTERFACE, phantomStudy(p.mrn, 3, 32, 771, dob))).stored).toBe(0); // a repeat adds nothing
+    const study = await db.imagingStudy.findFirstOrThrow({ where: { studyInstanceUid: "2.25.9000000771" }, include: { _count: { select: { images: true } } } });
+    expect(study).toMatchObject({ patientId: p.id, source: "DICOM", status: "AWAITING_REPORT" });
+    expect(study._count.images).toBe(3);
+    expect(await db.auditEvent.count({ where: { action: "imaging.dicom.receive", outcome: "failure" } })).toBe(1);
+  });
+});

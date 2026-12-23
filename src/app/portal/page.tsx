@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requireUser } from "@/lib/auth/session";
 import { BRAND } from "@/lib/brand";
 import { formatDate } from "@/lib/utils";
@@ -22,7 +23,7 @@ export default async function PortalHome() {
       <h1>Hello, {chart.firstName}</h1>
 
       <section className="panel space-y-2" aria-labelledby="meds">
-        <h2 id="meds">My medicines</h2>
+        <div className="flex items-center justify-between gap-2"><h2 id="meds">My medicines</h2>{chart.medications.length > 0 && <Link href="/portal/prescription" className="text-sm font-medium text-primary hover:underline">Print my prescription</Link>}</div>
         {chart.medications.length === 0 ? <Empty>No current medicines.</Empty> : (
           <ul className="divide-y text-sm">
             {chart.medications.map((m) => (

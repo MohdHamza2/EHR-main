@@ -62,4 +62,20 @@
   .no-print {
     display: none !important;
   }
+  /* A sheet meant for paper: black on white, no card chrome, never split a medicine across pages */
+  .print-sheet {
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    color: #000;
+    background: #fff;
+    font-size: 11pt;
+  }
+  .print-sheet li,
+  .print-sheet tr {
+    break-inside: avoid;
+  }
+}
+@page {
+  margin: 14mm;
 }

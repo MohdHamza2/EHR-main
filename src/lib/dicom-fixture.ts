@@ -29,7 +29,7 @@ const join = (parts: Uint8Array[]) => {
 };
 
 export interface SyntheticDicom {
-  patientId: string; patientName?: string; studyUid: string; seriesUid?: string; sopUid: string;
+  patientId: string; patientName?: string; birthDate?: string; studyUid: string; seriesUid?: string; sopUid: string;
   modality?: string; bodyPart?: string; description?: string; studyDate?: string; accession?: string; instanceNumber?: number;
   rows: number; columns: number; pixels: Uint16Array | Int16Array; signed?: boolean; inverted?: boolean;
   slope?: number; intercept?: number; windowCenter?: number; windowWidth?: number; transferSyntax?: string; samplesPerPixel?: number;
@@ -45,7 +45,7 @@ export function writeDicom(s: SyntheticDicom): Uint8Array {
   const data = join(([
     [0x00080016, "UI", sopClass], [0x00080018, "UI", s.sopUid], [0x00080020, "DA", s.studyDate ?? "20260115"], ...optional(0x00080050, "SH", s.accession),
     [0x00080060, "CS", s.modality ?? "CT"], ...optional(0x00081030, "LO", s.description),
-    [0x00100010, "PN", s.patientName ?? "SYNTHETIC^PHANTOM"], [0x00100020, "LO", s.patientId], ...optional(0x00180015, "CS", s.bodyPart),
+    [0x00100010, "PN", s.patientName ?? "SYNTHETIC^PHANTOM"], [0x00100020, "LO", s.patientId], ...optional(0x00100030, "DA", s.birthDate), ...optional(0x00180015, "CS", s.bodyPart),
     [0x0020000d, "UI", s.studyUid], [0x0020000e, "UI", s.seriesUid ?? `${s.studyUid}.1`], ...optional(0x00200013, "IS", s.instanceNumber),
     [0x00280002, "US", s.samplesPerPixel ?? 1], [0x00280004, "CS", s.inverted ? "MONOCHROME1" : "MONOCHROME2"], [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
     [0x00280030, "DS", "0.7\\0.7"], [0x00280100, "US", 16], [0x00280101, "US", 16], [0x00280102, "US", 15], [0x00280103, "US", s.signed ? 1 : 0],
@@ -69,10 +69,10 @@ export function phantomSlice(size: number, slice: number, slices: number): Int16
 }
 
 /** A whole synthetic study, ready to upload: `slices` CT-like images for one made-up examination of the given record number. */
-export function phantomStudy(patientId: string, slices = 5, size = 128, seed = 1): Uint8Array[] {
+export function phantomStudy(patientId: string, slices = 5, size = 128, seed = 1, birthDate?: string): Uint8Array[] {
   const studyUid = `2.25.${9000000000 + seed}`;
   return Array.from({ length: slices }, (_, n) => writeDicom({
-    patientId, studyUid, sopUid: `${studyUid}.1.${n + 1}`, instanceNumber: n + 1, modality: "CT", bodyPart: "CHEST", description: "Synthetic phantom, not a patient",
+    patientId, birthDate, studyUid, sopUid: `${studyUid}.1.${n + 1}`, instanceNumber: n + 1, modality: "CT", bodyPart: "CHEST", description: "Synthetic phantom, not a patient",
     rows: size, columns: size, pixels: phantomSlice(size, n, slices), signed: true, windowCenter: 40, windowWidth: 400,
   }));
 }

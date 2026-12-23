@@ -13,6 +13,7 @@ import * as pharmacy from "@/server/pharmacy";
 import * as referrals from "@/server/referrals";
 import { orderLabs } from "@/server/lab";
 import { saveNote } from "@/server/notes";
+import { saveImagingReport } from "@/server/imaging";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
@@ -102,6 +103,9 @@ describe("restricted records", () => {
     await expect(referrals.createReferral(dr, pt.lakshmi, {})).rejects.toEqual(status(RESTRICTED));
     await expect(orderLabs(dr, pt.lakshmi, {})).rejects.toEqual(status(RESTRICTED));
     await expect(saveNote(dr, pt.lakshmi, {}, false)).rejects.toEqual(status(RESTRICTED));
+    const scan = await db.imagingStudy.create({ data: { patientId: pt.lakshmi, modality: "XR", bodyPart: "Chest", performedAt: new Date(), uploadedById: dr.id } });
+    await expect(saveImagingReport(dr, scan.id, { findings: "Clear lung fields on both sides.", impression: "Normal" }, true), "a study id is not a way round it").rejects.toEqual(status(RESTRICTED));
+    await db.imagingStudy.delete({ where: { id: scan.id } });
 
     // on the ward board the patient and the early-warning score stay visible, the reason for admission does not
     const bed = (await ward.freeBeds(who["nurse.priya"]))[0].id;
@@ -124,7 +128,7 @@ describe("restricted records", () => {
     await breakGlass(dr, pt.lakshmi, { reason: "Discharging her and lifting the restriction" });
     await ward.discharge(dr, stay.id, summary);
     await setRestricted(dr, pt.lakshmi, false);
-    expect((await ward.staysOf(dr, pt.lakshmi)).length).toBe(1);
+    expect((await ward.staysOf(dr, pt.lakshmi)).some((s) => s.id === stay.id)).toBe(true); // not a count: she may also hold the stay from the race for a bed above
   });
 
   it("does not draft a reply from a restricted chart", async () => {

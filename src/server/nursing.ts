@@ -1,0 +1,215 @@
+// The ward nurse's work on one hospital stay: the medicines round (medication administration record) and the
+// fluid balance chart. The rules for "due", "early" and "low urine output" are in lib/clinical/nursing.ts.
+// Records are only added: a dose line is never edited, and a fluid line can be removed only by whoever charted it.
+import { z } from "zod";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { authorize, type Actor } from "@/lib/auth/session";
+import { AppError, notFound } from "@/lib/errors";
+import { VITALS } from "@/lib/clinical/catalog";
+import { checkPrescription, blocking } from "@/lib/clinical/medSafety";
+import { doseStatus, FLUID_ROUTES, fluidBalance, frequencyOf, isIntake, tooEarly, urineOutput, type FluidRoute } from "@/lib/clinical/nursing";
+import { news2 } from "@/lib/clinical/scores";
+import { identityOf } from "@/lib/ai/deidentify";
+import { draftLetter } from "@/lib/ai/tasks";
+import { assertChartAccess } from "./access";
+import { chartFacts, chartForTask, toScoreInput } from "./chart";
+import { safetyContext } from "./clinical";
+
+const DAY = 24 * 3600 * 1000;
+export const DOSE_STATUS = { GIVEN: "Given", HELD: "Held", REFUSED: "Refused by patient" } as const;
+const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
+
+/** The stay, after the restricted-record check. Every function here starts with it. */
+async function stayOf(actor: Actor, stayId: string) {
+  const stay = await db.admission.findFirst({ where: { id: stayId, patient: { deletedAt: null } }, select: { id: true, patientId: true, status: true, admittedAt: true, reason: true, diagnosis: true, bed: { select: { label: true, ward: { select: { name: true } } } } } });
+  if (!stay) throw notFound("Stay not found.");
+  await assertChartAccess(actor, stay.patientId);
+  return stay;
+}
+
+/** An allergy on file that names this drug or its class. Only allergies: interactions were judged when it was prescribed. */
+// The same line as prescribing draws: the "moderate" cephalosporin-with-penicillin caution does not stop a dose, a documented or same-class allergy does.
+const allergyTo = (drug: string, allergies: string[]) => blocking(checkPrescription(drug, { activeMedications: [], conditionCodes: [], allergies })).find((a) => a.kind === "allergy");
+
+/** Everything the stay page shows a nurse: each prescribed medicine with where its next dose stands, the last doses, and the fluid chart. */
+export async function nursingChart(actor: Actor, stayId: string) {
+  authorize(actor, "inpatient:read");
+  const stay = await stayOf(actor, stayId);
+  const now = new Date();
+  const [meds, doses, fluids, weight, ctx, handovers] = await Promise.all([
+    db.medicationRequest.findMany({ where: { patientId: stay.patientId, status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: { id: true, medicationDisplay: true, dosageInstruction: true } }),
+    db.medicationAdministration.findMany({ where: { admissionId: stay.id }, orderBy: { recordedAt: "desc" }, take: 400 }),
+    db.fluidEntry.findMany({ where: { admissionId: stay.id, at: { gte: new Date(now.getTime() - DAY) } }, orderBy: { at: "desc" } }),
+    db.observation.findFirst({ where: { patientId: stay.patientId, code: VITALS.weightKg.code, status: "FINAL" }, orderBy: { effectiveDateTime: "desc" }, select: { valueQuantity: true } }),
+    safetyContext(stay.patientId),
+    db.handover.findMany({ where: { admissionId: stay.id }, orderBy: { writtenAt: "desc" }, take: 3 }),
+  ]);
+  const lines = meds.map((m) => {
+    const mine = doses.filter((d) => d.medicationRequestId === m.id);
+    const given = mine.filter((d) => d.status === "GIVEN");
+    const status = doseStatus(frequencyOf(m.dosageInstruction), mine[0]?.recordedAt, given[0]?.recordedAt, now);
+    return {
+      id: m.id, drug: m.medicationDisplay, instruction: m.dosageInstruction, state: status.state, dueAt: status.dueAt, early: tooEarly(status, now),
+      lastGiven: given[0] && { at: given[0].recordedAt, by: given[0].recordedByName }, givenIn24h: given.filter((d) => d.recordedAt.getTime() > now.getTime() - DAY).length,
+      allergy: allergyTo(m.medicationDisplay, ctx.allergies)?.title,
+    };
+  });
+  const rows = fluids.map((f) => ({ route: f.route, volumeMl: f.volumeMl, at: f.at }));
+  const weightKg = weight?.valueQuantity == null ? undefined : Number(weight.valueQuantity);
+  await audit(actor, { type: "read", action: "nursing.chart.view", resourceType: "Admission", resourceId: stay.id, patientId: stay.patientId });
+  return {
+    open: stay.status === "ADMITTED", lines, history: doses.slice(0, 25), handovers,
+    fluids: fluids.map((f) => ({ id: f.id, route: f.route, volumeMl: f.volumeMl, at: f.at, by: f.recordedByName, mine: f.recordedById === actor.id })),
+    balance: fluidBalance(rows, now), weightKg, urine: urineOutput(rows, weightKg, now),
+  };
+}
+
+const doseInput = z.object({ status: z.enum(Object.keys(DOSE_STATUS) as [keyof typeof DOSE_STATUS]), reason: optional(300) });
+
+/**
+ * Record one dose as given, held or refused.
+ * A dose is not recorded as given when the drug matches an allergy on file (the prescriber must review it), and a dose
+ * earlier than the schedule allows needs a stated reason. The prescription row is locked, so two nurses recording the
+ * same dose at the same moment are taken one after the other and the second sees the first.
+ */
+export async function recordDose(actor: Actor, stayId: string, medicationRequestId: string, raw: unknown) {
+  authorize(actor, "meds:administer");
+  const i = doseInput.parse(raw);
+  const stay = await stayOf(actor, stayId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so doses can no longer be recorded on it.", 409);
+  if (i.status !== "GIVEN" && !i.reason) throw new AppError("Say why the dose was not given.", 400);
+  const { allergies } = await safetyContext(stay.patientId);
+  const dose = await db.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "MedicationRequest" WHERE id = ${medicationRequestId} AND "patientId" = ${stay.patientId} AND status = 'ACTIVE' FOR UPDATE`;
+    if (locked.length === 0) throw new AppError("That prescription is no longer active. Reload the page.", 409);
+    const med = await tx.medicationRequest.findUniqueOrThrow({ where: { id: medicationRequestId }, select: { medicationDisplay: true, dosageInstruction: true, note: true } });
+    if (i.status === "GIVEN") {
+      const allergy = allergyTo(med.medicationDisplay, allergies);
+      // The prescriber's own documented override of this alert is on the prescription. Then the dose can be charted, with the nurse's reason, so the record shows what was really given.
+      const overridden = !!allergy && !!med.note?.startsWith("Safety override by") && med.note.includes(allergy.title);
+      if (allergy && !overridden) throw new AppError(`Not recorded. ${allergy.title}. Do not give it; ask the prescriber to review the prescription, and record the dose as held.`, 409);
+      if (allergy && !i.reason) throw new AppError(`${allergy.title}. The prescriber overrode this alert when prescribing. To record the dose as given, write the reason, for example that you confirmed it with the prescriber.`, 409);
+      const [last, lastGiven] = await Promise.all([
+        tx.medicationAdministration.findFirst({ where: { admissionId: stay.id, medicationRequestId }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true } }),
+        tx.medicationAdministration.findFirst({ where: { admissionId: stay.id, medicationRequestId, status: "GIVEN" }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true, recordedByName: true } }),
+      ]);
+      const status = doseStatus(frequencyOf(med.dosageInstruction), last?.recordedAt, lastGiven?.recordedAt);
+      if (status.state === "done") throw new AppError(`This single dose was already given by ${lastGiven!.recordedByName}.`, 409);
+      if (tooEarly(status) && !i.reason) throw new AppError(`The last dose was given at ${lastGiven!.recordedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} by ${lastGiven!.recordedByName}, so this one is early. If the prescriber asked for it, give the reason.`, 409);
+    }
+    return tx.medicationAdministration.create({
+      data: { admissionId: stay.id, patientId: stay.patientId, medicationRequestId, drug: med.medicationDisplay, instruction: med.dosageInstruction, status: i.status, reason: i.reason, recordedById: actor.id, recordedByName: actor.name },
+    });
+  });
+  await audit(actor, { type: "create", action: `mar.${i.status.toLowerCase()}`, resourceType: "MedicationAdministration", resourceId: dose.id, patientId: stay.patientId, detail: i.reason ? "with a reason" : undefined });
+  return dose;
+}
+
+const fluidInput = z.object({
+  route: z.enum(Object.keys(FLUID_ROUTES) as [FluidRoute]),
+  volumeMl: z.coerce.number().int("Whole millilitres").min(1, "Enter the volume in mL").max(5000, "More than 5 litres in one entry: check the number"),
+  at: z.preprocess((v) => v || undefined, z.coerce.date().optional()),
+});
+
+export async function recordFluid(actor: Actor, stayId: string, raw: unknown) {
+  authorize(actor, "clinical:write");
+  authorize(actor, "inpatient:read");
+  const i = fluidInput.parse(raw);
+  const stay = await stayOf(actor, stayId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so the fluid chart is closed.", 409);
+  const at = i.at ?? new Date();
+  if (at.getTime() > Date.now() + 5 * 60_000 || at < stay.admittedAt) throw new AppError("The time must be during this stay and not in the future.", 400);
+  const row = await db.fluidEntry.create({ data: { admissionId: stay.id, patientId: stay.patientId, route: i.route, volumeMl: i.volumeMl, at, recordedById: actor.id, recordedByName: actor.name } });
+  await audit(actor, { type: "create", action: "nursing.fluid.add", resourceType: "FluidEntry", resourceId: row.id, patientId: stay.patientId, detail: isIntake(i.route) ? "intake" : "output" });
+  return row;
+}
+
+/** Take back a line charted by mistake. Only the person who charted it, and only while the stay is open. */
+export async function removeFluid(actor: Actor, id: string) {
+  authorize(actor, "clinical:write");
+  const row = await db.fluidEntry.findUnique({ where: { id }, select: { admissionId: true, recordedById: true, route: true, volumeMl: true, at: true } });
+  if (!row) throw notFound("Entry not found.");
+  const stay = await stayOf(actor, row.admissionId);
+  if (row.recordedById !== actor.id || stay.status !== "ADMITTED") throw new AppError("Only the person who charted an entry can remove it, and only during the stay.", 403);
+  await db.fluidEntry.delete({ where: { id } });
+  await audit(actor, { type: "delete", action: "nursing.fluid.remove", resourceType: "FluidEntry", resourceId: id, patientId: stay.patientId, detail: `${row.route} ${row.volumeMl} mL charted for ${row.at.toISOString()}` }); // the row is gone; the audit entry is what remains of it
+}
+
+// ─── Shift handover ───────────────────────────────────────────────────────────
+const handoverInput = z.object({ handover: z.string().trim().min(20, "Write the handover: at least a sentence").max(8000), aiDrafted: z.preprocess((v) => v === "true" || v === true, z.boolean()) });
+
+/** Save the handover for the next shift. It is the nurse's own note: an AI draft only fills the box. */
+export async function saveHandover(actor: Actor, stayId: string, raw: unknown) {
+  authorize(actor, "inpatient:manage");
+  const i = handoverInput.parse(raw);
+  const stay = await stayOf(actor, stayId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so there is no next shift to hand over to.", 409);
+  const row = await db.handover.create({ data: { admissionId: stay.id, patientId: stay.patientId, text: i.handover, aiDrafted: i.aiDrafted, writtenById: actor.id, writtenByName: actor.name } });
+  await audit(actor, { type: "create", action: "nursing.handover.save", resourceType: "Handover", resourceId: row.id, patientId: stay.patientId, detail: i.aiDrafted ? "started from an AI draft" : undefined });
+  return row;
+}
+
+const STATE_WORDS = { due: "a dose is due now", overdue: "a dose is overdue", "not-due": "no dose due yet", "as-needed": "given only when needed", done: "single dose given", unscheduled: "no timing on the prescription" } as const;
+
+/** An AI first draft of the handover, built only from the stay, the latest observations, the medicines round, the fluid chart and the chart facts. */
+export async function draftHandover(actor: Actor, stayId: string) {
+  authorize(actor, "inpatient:manage");
+  authorize(actor, "ai:use");
+  const stay = await stayOf(actor, stayId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended.", 409);
+  const now = new Date();
+  const [chart, meds, doses, fluids] = await Promise.all([
+    chartForTask(stay.patientId),
+    db.medicationRequest.findMany({ where: { patientId: stay.patientId, status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: { id: true, medicationDisplay: true, dosageInstruction: true } }),
+    db.medicationAdministration.findMany({ where: { admissionId: stay.id }, orderBy: { recordedAt: "desc" }, take: 400 }),
+    db.fluidEntry.findMany({ where: { admissionId: stay.id, at: { gte: new Date(now.getTime() - DAY) } } }),
+  ]);
+  const time = (d: Date) => d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }); // the clinic's clock (TZ), as on the screen, not UTC
+  const latest = chart.vitals[0];
+  const score = latest && news2(toScoreInput(latest));
+  const rows = fluids.map((f) => ({ route: f.route, volumeMl: f.volumeMl, at: f.at }));
+  const balance = fluidBalance(rows, now);
+  const urine = urineOutput(rows, chart.vitals.find((v) => v.values.weightKg !== undefined)?.values.weightKg, now);
+  const facts = [
+    { id: "S1", text: `In ${stay.bed.ward.name}, bed ${stay.bed.label}, admitted on ${time(stay.admittedAt)}. Reason for admission: ${stay.reason}` },
+    ...(stay.diagnosis ? [{ id: "S2", text: `Working diagnosis: ${stay.diagnosis}` }] : []),
+    ...(latest ? [{ id: "O1", text: `Latest observations at ${time(latest.at)}: ${Object.entries(latest.values).map(([k, v]) => `${VITALS[k as keyof typeof VITALS].label} ${v} ${VITALS[k as keyof typeof VITALS].unit}`).join(", ")}. NEWS2 early-warning score ${score!.score}, ${score!.risk} risk` }] : [{ id: "O1", text: "No observations are recorded" }]),
+    ...meds.map((m, k) => {
+      const mine = doses.filter((d) => d.medicationRequestId === m.id);
+      const given = mine.find((d) => d.status === "GIVEN");
+      const state = doseStatus(frequencyOf(m.dosageInstruction), mine[0]?.recordedAt, given?.recordedAt, now).state;
+      return { id: `M${k + 1}`, text: `${m.medicationDisplay}${m.dosageInstruction ? `, ${m.dosageInstruction}` : ""}: ${STATE_WORDS[state]}${given ? `; last given at ${time(given.recordedAt)}` : "; not given yet during this stay"}` };
+    }),
+    ...doses.filter((d) => d.status !== "GIVEN" && d.recordedAt.getTime() > now.getTime() - DAY).slice(0, 6).map((d, k) => ({ id: `D${k + 1}`, text: `${d.drug} was ${d.status === "HELD" ? "held" : "refused by the patient"} at ${time(d.recordedAt)}${d.reason ? `: ${d.reason}` : ""}` })),
+    ...(rows.length ? [{ id: "F1", text: `Fluids in the last 24 hours: in ${balance.intake} mL, out ${balance.output} mL, balance ${balance.balance} mL` }] : []),
+    ...(urine?.low ? [{ id: "F2", text: `Urine output ${urine.mlPerKgHour} mL/kg/h over the last 6 hours, which is below the 0.5 mL/kg/h kidney-injury limit` }] : []),
+    ...chartFacts(chart),
+  ];
+  await audit(actor, { type: "ai", action: "nursing.handover.ai-draft", resourceType: "Admission", resourceId: stay.id, patientId: stay.patientId });
+  return draftLetter({ userId: actor.id, patientId: stay.patientId, identity: identityOf(chart) }, "handover", facts);
+}
+
+/** For the bed board: per open stay, how many scheduled doses are due and overdue right now. Counts only. */
+export async function roundSummary(actor: Actor) {
+  authorize(actor, "inpatient:read");
+  const stays = await db.admission.findMany({ where: { status: "ADMITTED" }, select: { id: true, patientId: true } });
+  if (stays.length === 0) return {} as Record<string, { due: number; overdue: number }>;
+  const [meds, doses] = await Promise.all([
+    db.medicationRequest.findMany({ where: { patientId: { in: stays.map((s) => s.patientId) }, status: "ACTIVE" }, select: { id: true, patientId: true, dosageInstruction: true } }),
+    db.medicationAdministration.findMany({ where: { admissionId: { in: stays.map((s) => s.id) } }, orderBy: { recordedAt: "desc" }, distinct: ["medicationRequestId", "status"], select: { admissionId: true, medicationRequestId: true, status: true, recordedAt: true } }),
+  ]);
+  const now = new Date();
+  const out: Record<string, { due: number; overdue: number }> = {};
+  for (const s of stays) {
+    const count = { due: 0, overdue: 0 };
+    for (const m of meds.filter((x) => x.patientId === s.patientId)) {
+      const mine = doses.filter((d) => d.admissionId === s.id && d.medicationRequestId === m.id); // newest first
+      const state = doseStatus(frequencyOf(m.dosageInstruction), mine[0]?.recordedAt, mine.find((d) => d.status === "GIVEN")?.recordedAt, now).state;
+      if (state === "due" || state === "overdue") count[state]++;
+    }
+    out[s.id] = count;
+  }
+  await audit(actor, { type: "read", action: "nursing.round.summary", resourceType: "Admission" });
+  return out;
+}

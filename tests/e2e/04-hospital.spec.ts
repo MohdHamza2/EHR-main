@@ -95,6 +95,7 @@ test("a restricted record asks for a reason before it opens, and the patient can
 
   await doctor.getByLabel("Why do you need this record?").fill("Removing the restriction after the test");
   await doctor.getByRole("button", { name: "Open the record" }).click();
+  await expect(doctor.getByRole("heading", { level: 1 })).toContainText("Farhan Khan"); // the reason is saved before the next page is asked for
   await doctor.goto(`/patients/${id}?tab=record`);
   await doctor.getByRole("button", { name: "Remove the restriction" }).click();
   await expect(doctor.getByRole("button", { name: "Restrict this record" })).toBeVisible();

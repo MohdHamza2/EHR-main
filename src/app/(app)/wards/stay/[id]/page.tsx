@@ -10,6 +10,8 @@ import { PrintButton } from "@/components/rate-ai";
 import { LetterEditor } from "@/components/chart/letter-editor";
 import { dischargeAction, draftDischargeAction, rateAiAction, transferAction } from "@/app/actions";
 import { DISPOSITIONS, freeBeds, getStay } from "@/server/inpatient";
+import { nursingChart } from "@/server/nursing";
+import { NursingPanel } from "@/components/chart/nursing-panel";
 
 export const metadata = { title: "Hospital stay" };
 
@@ -22,6 +24,7 @@ export default async function StayPage({ params }: { params: Promise<{ id: strin
   });
   const open = stay.status === "ADMITTED";
   const beds = open && can(actor, "inpatient:manage") ? await freeBeds(actor) : [];
+  const nursing = await nursingChart(actor, id);
   const p = stay.patient;
   return (
     <div className="mx-auto max-w-4xl space-y-4">
@@ -46,6 +49,8 @@ export default async function StayPage({ params }: { params: Promise<{ id: strin
           <ul className="space-y-1 text-sm">{stay.transfers.map((t) => <li key={t.id}>{formatDateTime(t.movedAt)}: {t.fromLabel} → {t.toLabel}{t.reason ? ` (${t.reason})` : ""} · {t.movedByName}</li>)}</ul>
         </section>
       )}
+
+      {(open || nursing.history.length > 0 || nursing.fluids.length > 0 || nursing.handovers.length > 0) && <div className="no-print space-y-4"><NursingPanel stayId={stay.id} chart={nursing} canGive={can(actor, "meds:administer")} canChart={can(actor, "clinical:write")} canHandover={can(actor, "inpatient:manage")} canDraft={can(actor, "ai:use")} /></div>}
 
       {!open && (
         <section className="panel space-y-3" aria-labelledby="summary">

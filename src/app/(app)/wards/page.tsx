@@ -5,6 +5,7 @@ import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, NEWS_TONE, Pill } from "@/components/tone";
 import { addBedsAction, createWardAction, setBedStatusAction } from "@/app/actions";
 import { bedBoard, WARD_KINDS, wardSetup } from "@/server/inpatient";
+import { roundSummary } from "@/server/nursing";
 
 export const metadata = { title: "Wards" };
 const kind = (k: string) => WARD_KINDS[k as keyof typeof WARD_KINDS] ?? k;
@@ -13,6 +14,7 @@ export default async function WardsPage() {
   const actor = await requireUser();
   if (!can(actor, "inpatient:read") && !can(actor, "wards:manage")) authorize(actor, "inpatient:read"); // neither job: refuse, not an empty page
   const [board, setup] = await Promise.all([can(actor, "inpatient:read") ? bedBoard(actor) : null, can(actor, "wards:manage") ? wardSetup(actor) : null]);
+  const round = board ? await roundSummary(actor) : {};
   const manage = can(actor, "inpatient:manage");
   const stays = board?.flatMap((w) => w.beds.flatMap((b) => (b.stay ? [b.stay] : []))) ?? [];
   const late = stays.filter((s) => s.overdue).length, unwell = stays.filter((s) => s.last && s.last.news2.risk !== "low").length;
@@ -51,6 +53,7 @@ export default async function WardsPage() {
                     <p className="flex flex-wrap gap-1">
                       {b.stay.last ? <Pill tone={NEWS_TONE[b.stay.last.news2.risk]}>NEWS2 {b.stay.last.news2.score}{b.stay.last.news2.missing.length ? " (incomplete)" : ""}</Pill> : <Pill tone="amber">no observations in 24 h</Pill>}
                       {b.stay.overdue && b.stay.last && <Pill tone="red">observations overdue</Pill>}
+                      {round[b.stay.id]?.overdue ? <Pill tone="red">{round[b.stay.id].overdue} dose{round[b.stay.id].overdue === 1 ? "" : "s"} overdue</Pill> : round[b.stay.id]?.due ? <Pill tone="amber">{round[b.stay.id].due} dose{round[b.stay.id].due === 1 ? "" : "s"} due</Pill> : null}
                     </p>
                     <p className="flex gap-3 pt-1">
                       <Link href={`/wards/stay/${b.stay.id}`} className="font-medium text-primary hover:underline">Open stay</Link>

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
 
-const PUBLIC = [/^\/login$/, /^\/api\/auth\//, /^\/api\/health$/, /^\/api\/fhir\/metadata$/, /^\/api\/hl7$/]; // /api/hl7 is for laboratory systems: it checks its own key
+const PUBLIC = [/^\/login$/, /^\/api\/auth\//, /^\/api\/health$/, /^\/api\/fhir\/metadata$/, /^\/api\/hl7$/, /^\/api\/dicomweb\/studies$/]; // the two machine interfaces (laboratory, imaging) check their own keys
 
 // shortcut: per-process memory, so the limit is per server instance. Move to Redis when running more than one.
 const attempts = new Map<string, number[]>();
@@ -70,8 +70,10 @@ export async function proxy(req: NextRequest) {
 
 export const config = {
   matcher: [
-    { source: "/((?!_next/static|_next/image|favicon.ico).*)", missing: [{ type: "header", key: "next-router-prefetch" }] },
+    { source: "/((?!_next/static|_next/image|favicon.ico|api/dicomweb/studies).*)", missing: [{ type: "header", key: "next-router-prefetch" }] },
     { source: "/login" }, // so a request body can never reach the sign-in page by adding a prefetch header
-    { source: "/api/:path*" }, // API and sign-in requests are always checked, whatever headers the caller adds
+    // API and sign-in requests are always checked, whatever headers the caller adds. The one exception is the imaging interface: it checks
+    // its own key, and running the proxy would buffer and cut every study at proxyClientMaxBodySize (16 MB).
+    { source: "/api/((?!dicomweb/studies).*)" },
   ],
 };
