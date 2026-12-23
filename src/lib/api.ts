@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { currentUser, type Actor } from "@/lib/auth/session";
@@ -31,4 +32,34 @@ export async function api<T>(fn: (actor: Actor) => Promise<T>, headers: Record<s
   } catch (e) {
     return failure(e);
   }
+}
+
+/** The request body, read only up to `max` bytes: null when it is larger. A body with no stated length cannot fill the server's memory. */
+export async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
+  if (Number(req.headers.get("content-length") ?? 0) > max) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
+}
+
+/** True when the request carries "Authorization: Bearer <key>" for a non-empty key. Compared in constant time. */
+export function bearerMatches(req: Request, key: string): boolean {
+  const given = /^Bearer (.+)$/.exec(req.headers.get("authorization") ?? "")?.[1] ?? "";
+  const digest = (v: string) => createHash("sha256").update(v).digest();
+  return key !== "" && timingSafeEqual(digest(given), digest(key));
 }

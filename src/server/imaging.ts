@@ -8,7 +8,7 @@ import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { imagingDraft } from "@/lib/ai/tasks";
-import { defaultWindow, DicomError, readDicom, windowImage } from "@/lib/dicom";
+import { defaultWindow, DicomError, readDicom, windowImage, type DicomMeta } from "@/lib/dicom";
 import { imageType } from "@/lib/image";
 import { greyPng } from "@/lib/png";
 import { pastDate } from "./clinical";
@@ -51,6 +51,14 @@ export async function uploadDicom(actor: Actor, patientId: string, raw: unknown,
   if (parsed.some((p) => p.meta.patientId && p.meta.patientId !== patient.mrn)) throw new AppError(`These files carry a different patient number from this record (${patient.mrn}). Nothing was stored. Check you have the right patient.`, 400);
   if (parsed.some((p) => !p.meta.patientId) && !confirmed) throw new AppError("These files carry no patient number. Tick the box to confirm you checked they belong to this patient.", 400);
 
+  return fileStudy(actor, patientId, parsed, "imaging.dicom.upload");
+}
+
+type ParsedDicom = { bytes: Uint8Array; meta: DicomMeta };
+
+/** Stores the images of one study under one patient. Callers have authorized, confirmed the patient and bounded the sizes. */
+async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[], action: string) {
+  const first = parsed[0].meta;
   const elsewhere = await db.imagingStudy.findFirst({ where: { studyInstanceUid: first.studyInstanceUid, patientId: { not: patientId } }, select: { id: true } });
   if (elsewhere) throw new AppError("This study is already filed under another patient. Nothing was stored.", 409);
   const existing = await db.imagingStudy.findFirst({ where: { patientId, studyInstanceUid: first.studyInstanceUid }, select: { id: true, status: true, images: { select: { sopInstanceUid: true } } } });
@@ -82,9 +90,42 @@ export async function uploadDicom(actor: Actor, patientId: string, raw: unknown,
       if (e.code === "P2002") throw new AppError("This study is being filed by another upload right now. Reload the page, then add any images still missing.", 409);
       throw e;
     });
-  await audit(actor, { type: "create", action: "imaging.dicom.upload", resourceType: "ImagingStudy", resourceId: study.id, patientId, detail: `${first.modality || "unknown modality"}: ${fresh.length} image(s) stored, ${parsed.length - fresh.length} already on file` });
+  await audit(actor, { type: "create", action, resourceType: "ImagingStudy", resourceId: study.id, patientId, detail: `${first.modality || "unknown modality"}: ${fresh.length} image(s) stored, ${parsed.length - fresh.length} already on file` });
   return { id: study.id, stored: fresh.length, skipped: parsed.length - fresh.length };
 }
+
+/** The scanner gateway or PACS that sends studies over DICOMweb. It can only file images; it reads nothing. */
+export const DICOM_INTERFACE: Actor = { id: "dicom-interface", name: "Imaging interface (DICOMweb)", role: "NURSE" }; // the smallest staff role that may file images; the constant is used only by the receive route
+
+/**
+ * Files a study sent by a machine (DICOMweb STOW-RS). There is no person to confirm the patient, so every image must
+ * carry both the record number and the date of birth, and both must match one patient: two identifiers, as for
+ * laboratory messages. One study per request; anything that cannot be filed faithfully refuses the whole request.
+ */
+export async function receiveDicom(actor: Actor, files: Uint8Array[]) {
+  authorize(actor, "imaging:write");
+  if (files.length < 1) throw new AppError("The request holds no DICOM files.", 400);
+  if (files.length > MAX_DICOM_INSTANCES) throw new AppError(`Send at most ${MAX_DICOM_INSTANCES} images in one request.`, 400);
+  if (files.some((f) => f.length > MAX_DICOM_BYTES)) throw new AppError("Each DICOM file must be 8 MB or smaller.", 400);
+  const parsed = files.map((bytes, n) => {
+    try {
+      return { bytes, meta: readDicom(bytes).meta };
+    } catch (e) {
+      throw new AppError(`Image ${n + 1}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
+    }
+  });
+  const first = parsed[0].meta;
+  if (parsed.some((p) => p.meta.studyInstanceUid !== first.studyInstanceUid)) throw new AppError("Send one study in each request.", 400);
+  if (!first.patientId || !first.patientBirthDate || parsed.some((p) => p.meta.patientId !== first.patientId || p.meta.patientBirthDate !== first.patientBirthDate)) throw new AppError("Every image must carry the same patient number (0010,0020) and date of birth (0010,0030). Nothing was stored.", 400);
+  const patient = await db.patient.findFirst({ where: { mrn: first.patientId, deletedAt: null }, select: { id: true, dateOfBirth: true } });
+  if (!patient || patient.dateOfBirth.toISOString().slice(0, 10) !== first.patientBirthDate) {
+    await audit(actor, { type: "create", action: "imaging.dicom.receive", resourceType: "ImagingStudy", outcome: "failure", detail: "patient not matched" });
+    throw new AppError("No patient matches both the record number and the date of birth in these images. Nothing was stored.", 409);
+  }
+  const r = await fileStudy(actor, patient.id, parsed, "imaging.dicom.receive");
+  return { ...r, studyInstanceUid: first.studyInstanceUid, instances: parsed.map((p) => ({ sopClassUid: p.meta.sopClassUid, sopInstanceUid: p.meta.sopInstanceUid })) };
+}
+
 
 const studyInput = z.object({
   modality: z.enum(["XR", "CT", "MR", "US", "OTHER"]),

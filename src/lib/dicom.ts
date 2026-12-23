@@ -10,7 +10,9 @@ export const UNCOMPRESSED: Record<string, string> = { "1.2.840.10008.1.2": "Impl
 export const MAX_SIDE = 4096;
 
 export interface DicomMeta {
-  patientId: string; studyInstanceUid: string; seriesUid: string; sopInstanceUid: string;
+  patientId: string; studyInstanceUid: string; seriesUid: string; sopInstanceUid: string; sopClassUid: string;
+  /** yyyy-mm-dd, when the file carries one: the second identifier a machine must match before a study is filed */
+  patientBirthDate?: string;
   modality: string; bodyPart: string; description: string; accessionNumber: string;
   /** yyyy-mm-dd, when the file carries a valid study date */
   studyDate?: string;
@@ -57,13 +59,14 @@ export function readDicom(bytes: Uint8Array): { meta: DicomMeta; pixels: Pixels 
   // Copied, so the values are aligned for a 16-bit view whatever offset they had in the file
   const raw = bytes.slice(el.dataOffset, el.dataOffset + length);
   const pixels = bitsAllocated === 8 ? raw : signed ? new Int16Array(raw.buffer) : new Uint16Array(raw.buffer);
+  const isoDay = (v: string) => (/^\d{8}$/.test(v) && !Number.isNaN(Date.parse(`${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}`)) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : undefined);
   const day = text("x00080020"), spacing = text("x00280030").split("\\").map(Number);
-  const studyDate = /^\d{8}$/.test(day) && !Number.isNaN(Date.parse(`${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6)}`)) ? `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6)}` : undefined;
+  const studyDate = isoDay(day);
   const width = num(d.string("x00281051"));
   return {
     pixels,
     meta: {
-      ...uids, patientId: text("x00100020"), modality: text("x00080060").toUpperCase(), bodyPart: text("x00180015"), description: text("x00081030") || text("x0008103e"), accessionNumber: text("x00080050"),
+      ...uids, sopClassUid: text("x00080016"), patientBirthDate: isoDay(text("x00100030")), patientId: text("x00100020"), modality: text("x00080060").toUpperCase(), bodyPart: text("x00180015"), description: text("x00081030") || text("x0008103e"), accessionNumber: text("x00080050"),
       studyDate, instanceNumber: num(d.string("x00200013")), sliceLocation: num(d.string("x00201041")), sliceThickness: num(d.string("x00180050")),
       pixelSpacing: spacing.length === 2 && spacing.every((n) => n > 0) ? [spacing[0], spacing[1]] : undefined,
       rows, columns, bitsAllocated, signed, inverted: photometric === "MONOCHROME1",
