@@ -128,3 +128,14 @@ describe("recovery codes", () => {
     expect(looksLikeRecoveryCode("abcde-fghij")).toBe(true);
   });
 });
+
+import { readSettings } from "./env";
+describe("two-step sign-in for staff", () => {
+  const base = { DATABASE_URL: "postgresql://localhost/x", NEXTAUTH_SECRET: "x".repeat(32) };
+  it("is required unless it is switched off by name, and a mistyped value is refused, not read as off", () => {
+    expect(readSettings(base)).toMatchObject({ success: true, data: { REQUIRE_STAFF_2FA: true } });
+    expect(readSettings({ ...base, REQUIRE_STAFF_2FA: "true" })).toMatchObject({ data: { REQUIRE_STAFF_2FA: true } });
+    expect(readSettings({ ...base, REQUIRE_STAFF_2FA: "false" })).toMatchObject({ data: { REQUIRE_STAFF_2FA: false } });
+    expect(readSettings({ ...base, REQUIRE_STAFF_2FA: "no" }).success).toBe(false);
+  });
+});

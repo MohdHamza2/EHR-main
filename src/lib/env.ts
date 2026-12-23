@@ -37,11 +37,13 @@ const schema = z.object({
 
 export type Env = z.infer<typeof schema>;
 let cached: Env | undefined;
+/** The settings as read from a set of variables, without the cache or the production checks. */
+export const readSettings = (source: Record<string, string | undefined>) => schema.safeParse(source);
 
 /** Validated environment. Lazy so `next build` works without runtime secrets. */
 export function env(): Env {
   if (cached) return cached;
-  const parsed = schema.safeParse(process.env);
+  const parsed = readSettings(process.env);
   if (!parsed.success) {
     throw new Error("Invalid environment:\n" + parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n"));
   }

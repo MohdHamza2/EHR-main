@@ -15,6 +15,7 @@ test("the visit summary, discharge summary and bill print on one layout, for sta
   await patient.emulateMedia({ media: "print" });
   await expect(patient.getByRole("link", { name: "← Back" })).toBeHidden(); // the menu and buttons stay off the paper
   await expect(patient.getByRole("button", { name: "Print" })).toBeHidden();
+  await expect(patient.getByText("This portal is not monitored around the clock")).toBeHidden();
   await patient.screenshot({ path: "test-results/evidence/visit-summary-print.png", fullPage: true });
   await patient.emulateMedia({ media: "screen" });
 
