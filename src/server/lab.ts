@@ -9,6 +9,7 @@ import { assertChartAccess } from "./access";
 import { findLabTest } from "@/lib/clinical/catalog";
 import { BRAND } from "@/lib/brand";
 import { buildOml, parseOru, sameUnit } from "@/lib/hl7";
+import { convertToCatalogue } from "@/lib/clinical/units";
 import { knownTest, labResultData } from "./clinical";
 
 const orderInput = z.object({
@@ -91,8 +92,9 @@ export async function enterResults(actor: Actor, id: string, raw: Record<string,
  * Import one HL7 v2 result message (ORU^R01) from an outside laboratory or analyser.
  * The patient must match on record number AND date of birth: two identifiers, so a mistyped number cannot file
  * results in the wrong chart. A message without a valid date of birth is refused.
- * A catalogue test reported in another unit is refused, never converted: creatinine in µmol/L read as mg/dL would
- * drive kidney function and drug-dose alerts from a wrong number.
+ * A catalogue test reported in another unit is converted only when the pair is on the published list in
+ * lib/clinical/units.ts, and the original value is kept in the note. Any other unit is refused: creatinine in
+ * µmol/L read as mg/dL would drive kidney function and drug-dose alerts from a wrong number.
  */
 export async function importHl7(actor: Actor, raw: unknown) {
   authorize(actor, "labs:process");
@@ -113,11 +115,13 @@ export async function importHl7(actor: Actor, raw: unknown) {
     throw new AppError("No patient matches both the record number and the date of birth in this message. Nothing was imported; check the identifiers with the laboratory.", 400);
   }
   const skipped = [...m.skipped];
-  const usable = m.observations.filter((o) => {
+  const usable = m.observations.flatMap((o) => {
     const known = knownTest(o.name, o.system === "LN" ? o.code : undefined);
-    if (!known || sameUnit(o.unit, known.unit)) return true;
-    skipped.push(`${o.name}: reported in "${o.unit || "no unit"}", this record uses ${known.unit}; convert it and enter it by hand`);
-    return false;
+    if (!known || sameUnit(o.unit, known.unit)) return [{ ...o, notes: undefined as string | undefined }];
+    const c = convertToCatalogue(known, o.value, o.unit); // only pairs on the published list; the original value goes into the note
+    if (c) return [{ ...o, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: c.note }];
+    skipped.push(`${o.name}: reported in "${o.unit || "no unit"}", this record uses ${known.unit} and that unit is not converted; enter it by hand`);
+    return [];
   });
   if (usable.length === 0) throw new AppError(`Nothing could be imported. ${skipped.join("; ")}`, 400);
   const order = m.placerOrder ? await db.labOrder.findFirst({ where: { id: m.placerOrder, patientId: patient.id, status: { in: ["ORDERED", "COLLECTED"] } } }) : null;
@@ -126,7 +130,7 @@ export async function importHl7(actor: Actor, raw: unknown) {
   const rows = await db.$transaction(async (tx) => {
     await tx.inboundMessage.create({ data: { controlId: m.controlId, facility: m.facility || "" } }); // unique: a second copy of this message fails here and nothing of it is saved
     const saved = await Promise.all(usable.map((o) => tx.labResult.create({
-      data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: order?.id, performingLab: m.facility || undefined, sourceMessageId: m.controlId }),
+      data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: order?.id, performingLab: m.facility || undefined, sourceMessageId: m.controlId, notes: o.notes }),
     })));
     if (order) {
       // The order closes only when every test it asked for has a result; a partial message leaves the rest on the bench queue.

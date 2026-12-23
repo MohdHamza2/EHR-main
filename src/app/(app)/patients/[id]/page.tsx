@@ -375,7 +375,7 @@ function ResultsTab({ chart, actor }: TabProps) {
               {chart.labResults.map((r) => (
                 <tr key={r.id}>
                   <td className="py-2">{formatDate(r.collectedAt)}</td><td>{r.testName}</td>
-                  <td><strong>{r.value} {r.unit}</strong> <Pill tone={RESULT_TONE[r.interpretation]}>{r.interpretation}</Pill></td>
+                  <td><strong>{r.value} {r.unit}</strong> <Pill tone={RESULT_TONE[r.interpretation]}>{r.interpretation}</Pill>{r.notes && <span className="hint block">{r.notes}</span>}</td>
                   <td className="hint">{r.referenceLow ?? "–"} to {r.referenceHigh ?? "–"}</td>
                   <td>{!r.isAbnormal ? <span className="hint">Not needed</span> : r.acknowledgedAt ? <span className="hint">{r.acknowledgedByName} · {formatDate(r.acknowledgedAt)}</span>
                     : can(actor, "labs:acknowledge") ? <ActionButton action={act.acknowledgeLabAction.bind(null, r.id)}>Acknowledge</ActionButton> : <Pill tone="amber">waiting for a physician</Pill>}</td>

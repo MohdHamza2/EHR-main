@@ -1,0 +1,98 @@
+import { formatDateTime, formatTime } from "@/lib/utils";
+import { ActionButton, ActionForm } from "@/components/action-form";
+import { Callout, Pill, type Tone } from "@/components/tone";
+import { recordDoseAction, recordFluidAction, removeFluidAction } from "@/app/actions";
+import { FLUID_IN, FLUID_OUT, FLUID_ROUTES, isIntake, URINE_LOW_ML_KG_H, URINE_WINDOW_HOURS, type DoseState } from "@/lib/clinical/nursing";
+import { DOSE_STATUS, type nursingChart } from "@/server/nursing";
+
+const STATE: Record<DoseState, [Tone, string]> = {
+  due: ["amber", "due now"], overdue: ["red", "overdue"], "not-due": ["slate", "not due yet"],
+  "as-needed": ["blue", "as needed"], done: ["green", "given"], unscheduled: ["slate", "no timing on the prescription"],
+};
+const DOSE_TONE: Record<string, Tone> = { GIVEN: "green", HELD: "amber", REFUSED: "red" };
+
+/** The medicines round and the fluid balance chart of one stay. Forms appear only for people who may record. */
+export function NursingPanel({ stayId, chart, canGive, canChart }: { stayId: string; chart: Awaited<ReturnType<typeof nursingChart>>; canGive: boolean; canChart: boolean }) {
+  const { lines, history, fluids, balance, urine } = chart;
+  return (
+    <>
+      <section className="panel space-y-3" aria-labelledby="round">
+        <h2 id="round">Medicines round</h2>
+        {lines.length === 0 ? <p className="hint">No active prescriptions. A physician prescribes from the chart.</p> : (
+          <ul className="divide-y">
+            {lines.map((l) => (
+              <li key={l.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="font-medium">{l.drug}{l.instruction && <span className="font-normal"> · {l.instruction}</span>}</p>
+                  <Pill tone={STATE[l.state][0]}>{STATE[l.state][1]}{l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}</Pill>
+                </div>
+                <p className="hint">{l.lastGiven ? `Last given ${formatDateTime(l.lastGiven.at)} by ${l.lastGiven.by}` : "Not given yet during this stay"}{l.givenIn24h > 0 ? ` · ${l.givenIn24h} dose${l.givenIn24h === 1 ? "" : "s"} in the last 24 hours` : ""}</p>
+                {l.allergy && <Callout tone="red" title={l.allergy}>Do not give. Ask the prescriber to review this prescription and record the dose as held.</Callout>}
+                {chart.open && canGive && l.state !== "done" && (
+                  <ActionForm action={recordDoseAction.bind(null, stayId, l.id)} submit="Record dose" variant="outline" className="space-y-2">
+                    <div className="grid gap-2 sm:grid-cols-[10rem_1fr]">
+                      <select name="status" aria-label={`What happened with ${l.drug}`} className="field" defaultValue={l.allergy ? "HELD" : "GIVEN"}>
+                        {Object.entries(DOSE_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                      </select>
+                      <input name="reason" maxLength={300} aria-label={`Reason for ${l.drug}`} className="field" placeholder={l.early ? "This dose is early: give the reason" : "Reason (needed if held or refused)"} />
+                    </div>
+                  </ActionForm>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {history.length > 0 && (
+          <details>
+            <summary className="cursor-pointer text-sm font-medium text-primary">Doses recorded during this stay ({history.length}{history.length === 25 ? ", newest" : ""})</summary>
+            <ul className="mt-2 space-y-1 text-sm">
+              {history.map((d) => (
+                <li key={d.id}>{formatDateTime(d.recordedAt)} · {d.drug} · <Pill tone={DOSE_TONE[d.status] ?? "slate"}>{DOSE_STATUS[d.status as keyof typeof DOSE_STATUS] ?? d.status}</Pill> · {d.recordedByName}{d.reason ? ` · ${d.reason}` : ""}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </section>
+
+      <section className="panel space-y-3" aria-labelledby="fluids">
+        <h2 id="fluids">Fluid balance, last 24 hours</h2>
+        <dl className="grid grid-cols-3 gap-3 text-sm">
+          <div><dt className="hint">In</dt><dd className="text-lg font-semibold">{balance.intake} mL</dd></div>
+          <div><dt className="hint">Out</dt><dd className="text-lg font-semibold">{balance.output} mL</dd></div>
+          <div><dt className="hint">Balance</dt><dd className="text-lg font-semibold">{balance.balance > 0 ? "+" : ""}{balance.balance} mL</dd></div>
+        </dl>
+        {urine?.low && <Callout tone="red" title={`Low urine output: ${urine.mlPerKgHour} mL/kg/h over the last ${URINE_WINDOW_HOURS} hours`}>Below {URINE_LOW_ML_KG_H} mL/kg/h for {URINE_WINDOW_HOURS} hours meets the KDIGO urine criterion for acute kidney injury. Tell the physician and check that all urine has been charted.</Callout>}
+        {urine && !urine.low && <p className="hint">Urine output {urine.mlPerKgHour} mL/kg/h over the last {URINE_WINDOW_HOURS} hours (weight {chart.weightKg} kg).</p>}
+        {!urine && <p className="hint">{chart.weightKg ? `Urine output is judged once urine has been charted for ${URINE_WINDOW_HOURS} hours.` : "Record the patient's weight with the observations to have urine output checked against the kidney-injury limit."}</p>}
+        {chart.open && canChart && (
+          <ActionForm action={recordFluidAction.bind(null, stayId)} submit="Add to chart" variant="outline">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div><label className="label" htmlFor="fluid-route">What</label>
+                <select id="fluid-route" name="route" required className="field">
+                  <optgroup label="In">{Object.entries(FLUID_IN).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</optgroup>
+                  <optgroup label="Out">{Object.entries(FLUID_OUT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</optgroup>
+                </select></div>
+              <div><label className="label" htmlFor="fluid-volume">Volume (mL)</label><input id="fluid-volume" name="volumeMl" type="number" min={1} max={5000} step={1} required inputMode="numeric" className="field" /></div>
+              <div><label className="label" htmlFor="fluid-at">Time <span className="hint">(empty means now)</span></label><input id="fluid-at" name="at" type="datetime-local" className="field" /></div>
+            </div>
+          </ActionForm>
+        )}
+        {fluids.length > 0 && (
+          <table className="w-full text-sm">
+            <thead><tr className="border-b text-left"><th className="py-2 font-medium">Time</th><th className="font-medium">What</th><th className="font-medium">Volume</th><th className="font-medium">Charted by</th><th><span className="sr-only">Remove</span></th></tr></thead>
+            <tbody className="divide-y">
+              {fluids.map((f) => (
+                <tr key={f.id}>
+                  <td className="py-2">{formatDateTime(f.at)}</td>
+                  <td>{isIntake(f.route) ? "In" : "Out"} · {FLUID_ROUTES[f.route as keyof typeof FLUID_ROUTES] ?? f.route}</td>
+                  <td>{f.volumeMl} mL</td><td>{f.by}</td>
+                  <td className="text-right">{chart.open && f.mine && <ActionButton action={removeFluidAction.bind(null, f.id)} confirm="Remove this entry from the fluid chart?">Remove</ActionButton>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </>
+  );
+}

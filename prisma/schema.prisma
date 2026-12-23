@@ -773,6 +773,7 @@ model MedicationRequest {
   // Dispensing
   numberOfRepeatsAllowed Int?
   dispenses              Dispense[]
+  administrations        MedicationAdministration[]
 
   // Notes
   note String?
@@ -1313,9 +1314,53 @@ model Admission {
   followUp         String?
 
   transfers BedTransfer[]
+  doses     MedicationAdministration[]
+  fluids    FluidEntry[]
 
   @@index([status])
   @@index([patientId])
+}
+
+// One line of the medication administration record: a prescribed dose a nurse gave, held or the patient refused.
+// Rows are only ever added; a mistake is corrected by a further row, never by editing.
+model MedicationAdministration {
+  id String @id @default(cuid())
+
+  admissionId         String
+  admission           Admission         @relation(fields: [admissionId], references: [id])
+  patientId           String
+  medicationRequestId String
+  medicationRequest   MedicationRequest @relation(fields: [medicationRequestId], references: [id])
+
+  drug        String // as prescribed at the time, so the record reads the same if the order is later changed
+  instruction String?
+  status      String // GIVEN | HELD | REFUSED
+  reason      String? // why it was held, refused or given early
+
+  recordedAt     DateTime @default(now())
+  recordedById   String?
+  recordedByName String
+
+  @@index([admissionId, recordedAt])
+  @@index([medicationRequestId, recordedAt])
+}
+
+// One line of the fluid balance chart.
+model FluidEntry {
+  id String @id @default(cuid())
+
+  admissionId String
+  admission   Admission @relation(fields: [admissionId], references: [id])
+  patientId   String
+
+  route    String // ORAL | IV | TUBE (in) · URINE | VOMIT | DRAIN | STOOL | OTHER_OUT (out)
+  volumeMl Int
+
+  at             DateTime @default(now()) // when it happened
+  recordedById   String?
+  recordedByName String
+
+  @@index([admissionId, at])
 }
 
 model BedTransfer {
