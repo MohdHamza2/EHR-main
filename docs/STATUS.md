@@ -76,7 +76,7 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | AI evaluation | unchanged from 1.1, see [AI.md](AI.md) |
 | Security review of the 1.2.0 code | 23 findings, none critical: 20 fixed, 1 partly, 2 open; 2 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | Security review of the 1.3.0 code | 11 findings, none critical: 9 fixed, 1 partly, 1 accepted; 1 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
-| Security review of the 1.4.0 code | 13 findings, none critical: 11 fixed, 2 partly; see [SECURITY.md](SECURITY.md) |
+| Security review of the 1.4.0 code | 13 findings, none critical: 11 fixed, 2 partly; 1 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | GitHub checks | run on the pull request; read the result there |
 
 ## Not checked

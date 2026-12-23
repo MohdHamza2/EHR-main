@@ -21,7 +21,7 @@ Branch `feat/closed-loop-safety`, on top of 1.3.0. Nothing from 1.3.0 was remove
 
 ### Security
 
-- A fifth independent review read the 1.4.0 code: no critical findings, 4 high, 3 medium, 6 low; 11 fixed, 2 partly. All four high findings were in the new work and were fixed before this version was offered: unfiled results could be dropped when two had the same name, an ordinary "reason" could waive the second check, the high-alert list missed common wording ("Inj. potassium chloride", "sulfate", brand names), and the two-administrator rule could be passed by waiting a day or by two requests at the same moment. See [docs/SECURITY.md](docs/SECURITY.md).
+- A fifth independent review read the 1.4.0 code: no critical findings, 4 high, 3 medium, 6 low; 11 fixed, 2 partly. All four high findings were in the new work and were fixed before this version was offered (and one more, a spare second check left over when two people asked at once, was found by the automated reviewer on the pull request and fixed): unfiled results could be dropped when two had the same name, an ordinary "reason" could waive the second check, the high-alert list missed common wording ("Inj. potassium chloride", "sulfate", brand names), and the two-administrator rule could be passed by waiting a day or by two requests at the same moment. See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## 1.3.0 (23 December 2026): nursing round, fluid chart, handover, prescriptions on paper, imaging and analyser interfaces
 

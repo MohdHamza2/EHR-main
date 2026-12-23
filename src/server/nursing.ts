@@ -111,7 +111,8 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
         // Independent means a different person: the check must not have been confirmed by whoever is recording the dose
         const check = await tx.doseCheck.findFirst({ where: { admissionId: stay.id, medicationRequestId, usedAt: null, checkedAt: { gte: liveSince(new Date()) }, checkedById: { not: actor.id } }, orderBy: { checkedAt: "desc" } });
         if (!check && (i.soloReason?.length ?? 0) < 10) throw new AppError(`${med.medicationDisplay} is a high-alert medicine (${klass}). Ask a second nurse or doctor to check it independently before it is given. Only if nobody else can be reached, say why in the box "No second person available".`, 409);
-        if (check) await tx.doseCheck.update({ where: { id: check.id }, data: { usedAt: new Date() } });
+        // A recorded dose spends every check waiting for this prescription, not only the one it relied on: a spare must never authorise the next dose
+        if (check) await tx.doseCheck.updateMany({ where: { admissionId: stay.id, medicationRequestId, usedAt: null }, data: { usedAt: new Date() } });
         secondCheck = check ? `second check by ${check.checkedByName}` : `NO second check: ${i.soloReason}`;
       }
     }
@@ -132,10 +133,16 @@ export async function requestDoseCheck(actor: Actor, stayId: string, medicationR
   const med = await db.medicationRequest.findFirst({ where: { id: medicationRequestId, patientId: stay.patientId, status: "ACTIVE" }, select: { medicationDisplay: true, dosageInstruction: true } });
   if (!med) throw new AppError("That prescription is no longer active. Reload the page.", 409);
   if (!highAlert(med.medicationDisplay, med.dosageInstruction)) throw new AppError("This medicine is not on the high-alert list, so it needs no second check.", 400);
-  const live = liveSince(new Date()); // one waiting or one confirmed and unused is enough: no spares
-  const open = await db.doseCheck.findFirst({ where: { admissionId: stay.id, medicationRequestId, usedAt: null, OR: [{ checkedAt: null, requestedAt: { gte: live } }, { checkedAt: { gte: live } }] } });
-  if (open) return open;
-  const row = await db.doseCheck.create({ data: { admissionId: stay.id, patientId: stay.patientId, medicationRequestId, requestedById: actor.id, requestedByName: actor.name } });
+  // One waiting or one confirmed and unused is enough: no spares. The prescription row is locked, as when a dose is
+  // recorded, so two people asking at the same moment are taken one after the other and the second gets the first's request.
+  const { row, made } = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "MedicationRequest" WHERE id = ${medicationRequestId} FOR UPDATE`;
+    const live = liveSince(new Date());
+    const open = await tx.doseCheck.findFirst({ where: { admissionId: stay.id, medicationRequestId, usedAt: null, OR: [{ checkedAt: null, requestedAt: { gte: live } }, { checkedAt: { gte: live } }] } });
+    if (open) return { row: open, made: false };
+    return { row: await tx.doseCheck.create({ data: { admissionId: stay.id, patientId: stay.patientId, medicationRequestId, requestedById: actor.id, requestedByName: actor.name } }), made: true };
+  });
+  if (!made) return row;
   await audit(actor, { type: "create", action: "mar.check.request", resourceType: "DoseCheck", resourceId: row.id, patientId: stay.patientId });
   return row;
 }

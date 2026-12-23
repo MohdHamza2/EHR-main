@@ -138,6 +138,17 @@ describe("a high-alert medicine", () => {
     expect(dose.secondCheck).toBe("NO second check: Night shift, no second nurse or doctor on the ward");
     expect((await nursing.nursingChart(nurse(), stayId)).history[0].secondCheck).toContain("NO second check");
     expect((await db.auditEvent.findFirstOrThrow({ where: { resourceId: dose.id, action: "mar.given" } })).outcomeDescription).toContain("NO second check");
+    // Two people ask at the same moment: one request, not two. And a spare that did exist is spent by the dose, so it cannot authorise the next one.
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: insulin } });
+    const [a, b] = await Promise.all([nursing.requestDoseCheck(nurse(), stayId, insulin), nursing.requestDoseCheck(doctor(), stayId, insulin)]);
+    expect(a.id).toBe(b.id);
+    const extra = await db.doseCheck.create({ data: { admissionId: stayId, patientId: farhan.id, medicationRequestId: insulin, requestedById: nurse().id, requestedByName: nurse().name, checkedById: doctor().id, checkedByName: doctor().name, checkedAt: new Date() } });
+    const asker = a.requestedById === nurse().id ? nurse() : doctor(), other = asker === nurse() ? doctor() : nurse();
+    await nursing.confirmDoseCheck(other, a.id);
+    await nursing.recordDose(asker, stayId, insulin, { status: "GIVEN" });
+    expect((await db.doseCheck.findUniqueOrThrow({ where: { id: extra.id } })).usedAt, "the spare went with the dose").not.toBeNull();
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: insulin } });
+    await expect(nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN" }), "nothing is left to authorise another dose").rejects.toEqual(status(409));
     // an ordinary medicine never asks for a check
     const plain = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "paracetamol", medicationDisplay: "Paracetamol 500 mg tablet", dosageInstruction: "1-0-1" } });
     await expect(nursing.requestDoseCheck(nurse(), stayId, plain.id)).rejects.toEqual(status(400));
