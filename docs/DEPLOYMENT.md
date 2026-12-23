@@ -54,4 +54,6 @@ Monitoring and alerting beyond the health address, log shipping, automatic failo
 
 ## What was run
 
+For 1.3.0 the image was built again and started with PostgreSQL on Windows with Docker Desktop: all 10 migrations applied on an empty database, the health check passed, the first administrator was created, the imaging interface refused a wrong key (401) and the laboratory interface was off when no key was set (404). The containers and their volume were then removed. The paragraph below is the fuller 1.2.0 check.
+
 The Docker image was built and started with PostgreSQL on Windows with Docker Desktop: all 7 migrations applied, the health check passed, a first administrator was created exactly once and forced to change the password, and a restart did not create a second one. The Ollama container was not started in that check, and no reverse proxy or TLS was set up.

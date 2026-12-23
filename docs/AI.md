@@ -66,7 +66,7 @@ Not measured, because no speech model is installed. The pipeline was tested end 
 
 ### Discharge summaries, referral letters and shift handovers
 
-The nursing handover (1.3) is a third kind of letter: sections Situation, Background, Assessment, Recommendation, built from the stay, the latest observations and NEWS2, each medicine's place on the round, doses held or refused in the last day, the fluid balance and the chart facts. The model may not recommend anything that is not in those facts. The nurse edits and saves it; the saved note records that it started from a draft.
+The nursing handover (1.3) is a third kind of letter: sections Situation, Background, Assessment, Recommendation, built from the stay, the latest observations and NEWS2, each medicine's place on the round, doses held or refused in the last day, the fluid balance and the chart facts. The model may not recommend anything that is not in those facts. The nurse edits and saves it; the saved note records that it started from a draft. Run once on 23 Dec 2026 with qwen3:8b on a fictional stay: 35 seconds, the four sections, one unsupported statement removed by the evidence check. That shows the path works; it is not a measurement of quality, and there is no evaluation set for handovers yet.
 
 Use the same model, fact sheet and evidence check as the pre-visit brief. They have no evaluation set of their own yet, so the quality of a model-written letter is not measured. Without a model the screen falls back to writing by hand.
 

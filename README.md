@@ -82,12 +82,12 @@ To run it for real use (production build, Docker, first administrator, backups),
 | Browser tests (`npm run test:e2e`) | 30 passing in Chrome against the production build: the seven everyday workflows, every role, phone, tablet and desktop, accessibility (axe, WCAG 2.1 A and AA), keyboard use, page timings |
 | Production build | succeeds |
 | `scripts/smoke.mjs` | 81 access checks across all eight roles pass against the running production build |
-| Docker (run for 1.2.0, not repeated for 1.3.0) | image builds; app and database start; migrations apply; health check passes; a new install creates its first administrator once |
+| Docker (repeated for 1.3.0 on 23 Dec) | image builds; app and database start; migrations apply; health check passes; a new install creates its first administrator once |
 | Backup | `scripts/backup.sh` wrote a plain and an encrypted backup and restored each into a throwaway database with matching counts; a wrong passphrase failed |
 | `scripts/eval-ai.ts` with qwen3:8b | re-run, unchanged; see [docs/AI.md](docs/AI.md) |
 | Independent security review | four rounds. The fourth read the 1.3.0 code: no critical findings, 2 high, 6 medium, 3 low; 9 fixed, 1 partly fixed, 1 accepted and explained in [docs/SECURITY.md](docs/SECURITY.md) |
 
-Not checked: any real clinical data; the imaging AI draft and the DICOM viewer on real studies (synthetic images only); dictation with a real speech model (a stand-in service only); HL7 against a real laboratory system; ABDM (not built); the Ollama container and a TLS proxy in the Docker stack; load with many users; a screen reader used by a person; browsers other than Chrome. The full list is in [docs/STATUS.md](docs/STATUS.md).
+Not checked: any real clinical data; the imaging AI draft and the DICOM viewer on real studies (synthetic images only); dictation with a real speech model (a stand-in service only); HL7 against a real laboratory system; the imaging interface against a real scanner, gateway or PACS; the analyser bridge against a real analyser; the dose-timing rules on a real ward's prescriptions; a prescription printed on paper; ABDM (not built); the Ollama container and a TLS proxy in the Docker stack; load with many users; a screen reader used by a person; browsers other than Chrome. The full list is in [docs/STATUS.md](docs/STATUS.md).
 
 ## Documentation
 
