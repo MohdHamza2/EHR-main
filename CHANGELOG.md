@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.3.0 (23 December 2026): nursing round, fluid chart, handover, prescriptions on paper, imaging and analyser interfaces
+
+Branch `feat/care-continuity`, on top of 1.2.0. Nothing from 1.2.0 was removed; every earlier test still passes.
+
+### Added
+
+- **Medicines round (medication administration record).** On a hospital stay, each active prescription shows whether a dose is due, overdue or not due yet, worked out from the prescription text ("twice daily", "BD", "every 8 hours", "at night", "as needed", "stat") with the ISMP timing window. A nurse or physician records each dose as given, held or refused. A dose is refused as "given" when the drug matches an allergy on file, a second dose inside the interval needs a stated reason, a single dose cannot be given twice, and two people recording the same dose at the same moment are taken one after the other. The bed board shows doses due and overdue per patient.
+- **Fluid balance chart.** Intake and output by route, 24-hour totals and balance, and a flag when urine output is below 0.5 mL/kg/h over 6 hours (the KDIGO urine criterion for acute kidney injury), using the patient's recorded weight. It says nothing until urine has been charted for 6 hours.
+- **Shift handover.** A nurse's handover note on the stay, with an optional AI first draft in SBAR form built only from the stay, the latest observations, the medicines round, the fluid chart and the chart facts, with the same evidence check as letters. The nurse edits and saves it.
+- **Prescription on paper.** A print layout of the current medicines with allergies, prescriber and date, from the chart and from the patient's own portal.
+- **Outside results in another unit are converted, not refused**, for a published list of pairs (creatinine µmol/L, glucose and cholesterol mmol/L, haemoglobin g/L, HbA1c mmol/mol, urine ACR mg/mmol and others). The original value and the factor are kept in the result's note. Any other unit is still refused.
+- **Imaging interface (DICOMweb STOW-RS).** A scanner gateway or PACS can send a study to `POST /api/dicomweb/studies` with a key. It is filed only when the record number and the date of birth in the images both match one patient. Off unless `DICOMWEB_API_KEY` is set.
+- **Analyser bridge** (`scripts/mllp-listener.mjs`) for laboratory analysers that only speak HL7 over a raw socket (MLLP): it forwards each message to the existing HL7 address and returns the acknowledgement.
+- **Encrypted backups.** With `BACKUP_PASSPHRASE` set, `scripts/backup.sh` encrypts the file (GnuPG, AES-256), deletes the unencrypted dump and proves the encrypted file restores. `BACKUP_KEEP_DAYS` removes old backups.
+- **FHIR**: MedicationAdministration joins the export (given = completed; held or refused = not-done with the reason).
+- **A guide to the four decisions only the owner can make** ([docs/OWNER-DECISIONS.md](docs/OWNER-DECISIONS.md)): speech model, sample scans, medical model licence, ABDM registration.
+
+### Fixed
+
+- The checks on `main` failed after the 1.2.0 merge because a new advisory was published for a dependency of the charting library (`es-toolkit`, GHSA-mc5p-3gj7-h877, high). Updated; the audit is clean again.
+- A machine interface could be sent a body with no stated length and have all of it read into memory before the size check. Both interfaces now stop reading at their limit.
+
+### Security
+
+- A fourth independent review read the 1.3.0 code: no critical findings, 2 high, 6 medium, 3 low; 9 fixed, 1 partly, 1 accepted. The two high findings were in the new dose-timing rules (a weekly medicine could be read as daily; an as-needed medicine could be charted twice without warning) and were fixed before release. Writing an imaging report now asks for access to a restricted record. Table in [docs/SECURITY.md](docs/SECURITY.md).
+
 ## 1.2.0 (23 December 2026): hospital workflows, DICOM, dictation and browser tests
 
 Branch `feat/hospital-platform`, on top of 1.1.0. Nothing from 1.1.0 was removed; every earlier screen still works and is covered by the new browser tests.

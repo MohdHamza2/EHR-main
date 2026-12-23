@@ -10,11 +10,30 @@ describe("reading the timing of a prescription", () => {
   ])("%s -> every %s h", (text, hours) => expect(frequencyOf(text)).toEqual({ kind: "scheduled", everyHours: hours }));
 
   it("treats as-needed and single doses as not scheduled", () => {
-    expect(frequencyOf("1 g every 6 hours as needed for pain")).toEqual({ kind: "as-needed" });
+    expect(frequencyOf("1 g every 6 hours as needed for pain")).toEqual({ kind: "as-needed", minHours: 6 }); // still not a schedule: 6 hours is only the least gap
     expect(frequencyOf("PRN")).toEqual({ kind: "as-needed" });
     expect(frequencyOf("stat")).toEqual({ kind: "once" });
   });
 
+  it("never reads a weekly, monthly or changing schedule as a daily one", () => {
+    for (const t of ["Methotrexate 10 mg once weekly", "2.5 mg once a week", "once per week", "every week", "weekly"]) expect(frequencyOf(t), t).toEqual({ kind: "scheduled", everyHours: 168 });
+    for (const t of ["twice weekly", "three times a week", "2 times a week", "every 2 weeks", "once a month", "monthly injection", "stat then 250 mg daily", "500 mg daily followed by 250 mg daily"]) expect(frequencyOf(t), t).toBeNull();
+  });
+  it("does not mistake the length of a course for how often", () => {
+    expect(frequencyOf("1 capsule three times daily for 1 week")).toEqual({ kind: "scheduled", everyHours: 8 });
+    expect(frequencyOf("once daily for 1 month")).toEqual({ kind: "scheduled", everyHours: 24 });
+    expect(frequencyOf("twice daily x 5 days")).toEqual({ kind: "scheduled", everyHours: 12 });
+  });
+  it("keeps the interval the prescriber wrote on an as-needed medicine, and guards a repeat entry when there is none", () => {
+    expect(frequencyOf("1 g every 6 hours as needed")).toEqual({ kind: "as-needed", minHours: 6 });
+    expect(frequencyOf("every 4-6 hours prn")).toEqual({ kind: "as-needed", minHours: 4 });
+    const given = new Date("2026-12-23T08:00:00Z"), later = (h: number) => new Date(given.getTime() + h * 3600_000);
+    expect(tooEarly(doseStatus({ kind: "as-needed", minHours: 6 }, given, given, later(5)), later(5))).toBe(true);
+    expect(tooEarly(doseStatus({ kind: "as-needed", minHours: 6 }, given, given, later(6.1)), later(6.1))).toBe(false);
+    expect(tooEarly(doseStatus({ kind: "as-needed" }, given, given, later(0.2)), later(0.2))).toBe(true); // charted twice within minutes
+    expect(tooEarly(doseStatus(null, given, given, later(0.2)), later(0.2))).toBe(true); // timing this file cannot read, such as "1-0-1"
+    expect(tooEarly(doseStatus(null, given, given, later(1.5)), later(1.5))).toBe(false);
+  });
   it("says nothing when the text has no timing", () => {
     expect(frequencyOf("")).toBeNull();
     expect(frequencyOf(null)).toBeNull();

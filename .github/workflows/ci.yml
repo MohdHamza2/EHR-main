@@ -30,6 +30,8 @@ jobs:
       - run: npm run lint
       - run: npm run type-check
       - run: npm test
+      - name: Analyser bridge self-test (MLLP framing)
+        run: node scripts/mllp-listener.mjs --self-test
       - name: Database integration tests (their own throwaway database)
         run: bash scripts/test-db.sh
       - run: npx prisma migrate deploy

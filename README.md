@@ -20,6 +20,7 @@ An electronic health record for clinics and small hospitals, built around one id
 (m) => m
 - **Dictation**: record the visit or choose a recording, and the text lands in the scribe box to correct before drafting. Works once the clinic points it at a speech service; none is bundled.
 - **Wards**: a bed board showing who is in each bed, the day of stay, the latest early-warning score and whose observations are overdue; admit, move and discharge from the chart.
+- **Medicines round, fluid chart and handover** on every hospital stay: which doses are due or overdue (read from the prescription, with the published timing window), a stop when the drug matches an allergy or the dose would be a repeat, intake and output with a low-urine-output warning, and a shift handover the nurse writes or starts from a checked AI draft.
 - **Discharge summaries and referral letters**, written by hand or drafted from the chart with the same evidence check, then signed. Referrals stay on a list until the specialist answers.
 - **A verdict on every AI draft**: "usable" or "wrong", counted on an AI quality page so the clinic can see whether a model is earning its place.
 - **Inbox** of patient messages, triaged by red-flag rules in English, Hindi and Telugu, with an optional AI-drafted reply for review.
@@ -34,6 +35,7 @@ An electronic health record for clinics and small hospitals, built around one id
 - Appointment requests, refill requests.
 - **Who has seen my record**: every staff access, in plain language, including the reason given when a restricted record was opened.
 - **My bills**: issued and paid invoices.
+- **Print my prescription**: the current medicines with allergies and prescriber, to show at any pharmacy.
 - **Download my record** in FHIR format.
 
 **For the clinic**
@@ -45,6 +47,7 @@ An electronic health record for clinics and small hospitals, built around one id
 - **Billing**: a price list, invoices built from the care actually given (each visit, test, study, bed-day and medicine billable once), part payments, and nothing collected beyond what is owed.
 - **Restricted records**: a physician can mark a record so that anyone opening it must first type a reason; the access is timed, audited and shown to the patient.
 - **Laboratory interface**: an outside laboratory system can post results as HL7 v2 messages and gets a proper acknowledgement.
+- **Imaging interface**: a scanner gateway or PACS can send studies over DICOMweb; a study is filed only when the record number and date of birth both match. A small bridge serves analysers that only speak MLLP. Outside results in a listed unit are converted with the original value kept.
 - **Two-step sign-in** with any authenticator app (TOTP), optional per person or required for all staff, with single-use recovery codes for a lost phone.
 - Audit log of every access to patient data. If the audit record cannot be written, the action is refused. Each entry is chained to the one before it with a keyed fingerprint, and an administrator can check that nothing was edited, removed or inserted.
 - Account lockout, sign-in rate limit, 15-minute idle sign-out, one-time temporary passwords, sessions that end the moment a password changes or an account is deactivated.
@@ -70,19 +73,19 @@ To run it for real use (production build, Docker, first administrator, backups),
 
 ## How it was checked
 
-| Check | Result on 23 Dec 2026 (version 1.2.0) |
+| Check | Result on 23 Dec 2026 (version 1.3.0) |
 | --- | --- |
 | `npm audit` | 0 known vulnerabilities |
 | Lint and type-check | clean |
-| Unit tests (`npm test`) | 162 passing: scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking, HL7 building and parsing, DICOM reading and windowing, money, two-step and recovery codes, audit chain, de-identification, permissions, lockout |
-| Database tests (`bash scripts/test-db.sh`) | 21 passing on a freshly created, migrated and seeded database: stays, beds, billing, stock, referrals, restricted records, DICOM upload rules |
-| Browser tests (`npm run test:e2e`) | 27 passing in Chrome against the production build: the seven everyday workflows, every role, phone, tablet and desktop, accessibility (axe, WCAG 2.1 A and AA), keyboard use, page timings |
+| Unit tests (`npm test`) | 205 passing: scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking, HL7 building and parsing, DICOM reading and windowing, money, two-step and recovery codes, audit chain, de-identification, permissions, lockout |
+| Database tests (`bash scripts/test-db.sh`) | 37 passing on a freshly created, migrated and seeded database: stays, beds, billing, stock, referrals, restricted records, DICOM upload rules |
+| Browser tests (`npm run test:e2e`) | 30 passing in Chrome against the production build: the seven everyday workflows, every role, phone, tablet and desktop, accessibility (axe, WCAG 2.1 A and AA), keyboard use, page timings |
 | Production build | succeeds |
-| `scripts/smoke.mjs` | 76 access checks across all eight roles pass against the running production build |
-| Docker | image builds; app and database start; migrations apply; health check passes; a new install creates its first administrator once |
-| Backup | `scripts/backup.sh` wrote a backup and restored it into a throwaway database with matching counts |
+| `scripts/smoke.mjs` | 81 access checks across all eight roles pass against the running production build |
+| Docker (run for 1.2.0, not repeated for 1.3.0) | image builds; app and database start; migrations apply; health check passes; a new install creates its first administrator once |
+| Backup | `scripts/backup.sh` wrote a plain and an encrypted backup and restored each into a throwaway database with matching counts; a wrong passphrase failed |
 | `scripts/eval-ai.ts` with qwen3:8b | re-run, unchanged; see [docs/AI.md](docs/AI.md) |
-| Independent security review | three rounds. The third read the 1.2.0 code: no critical findings, 5 high, 5 medium, 13 low; 20 fixed, 1 partly fixed, 2 left open and explained in [docs/SECURITY.md](docs/SECURITY.md) |
+| Independent security review | four rounds. The fourth read the 1.3.0 code: no critical findings, 2 high, 6 medium, 3 low; 9 fixed, 1 partly fixed, 1 accepted and explained in [docs/SECURITY.md](docs/SECURITY.md) |
 
 Not checked: any real clinical data; the imaging AI draft and the DICOM viewer on real studies (synthetic images only); dictation with a real speech model (a stand-in service only); HL7 against a real laboratory system; ABDM (not built); the Ollama container and a TLS proxy in the Docker stack; load with many users; a screen reader used by a person; browsers other than Chrome. The full list is in [docs/STATUS.md](docs/STATUS.md).
 
@@ -96,6 +99,7 @@ Not checked: any real clinical data; the imaging AI draft and the DICOM viewer o
 - [docs/TESTING.md](docs/TESTING.md): the five test layers and how to run them
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): Docker, settings, first administrator, backups, upgrading
 - [docs/STATUS.md](docs/STATUS.md): what is finished, what was tested and how, what is still open
+- [docs/OWNER-DECISIONS.md](docs/OWNER-DECISIONS.md): the four things only the owner can decide, with exact steps and costs
 - [docs/BENCHMARK.md](docs/BENCHMARK.md): comparison with other record systems and the open models considered
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is deliberately not built yet
 - [CHANGELOG.md](CHANGELOG.md): what changed from the original project and why

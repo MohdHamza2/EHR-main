@@ -43,6 +43,6 @@ Off unless `AI_VISION_MODEL` names an image-capable model on the configured endp
 ## Not built
 
 - Compressed images (JPEG, JPEG 2000, JPEG-LS, RLE), colour images and multi-frame files such as cine loops and most ultrasound. Many scanners export compressed files by default; export uncompressed, or see the roadmap.
-- Receiving studies directly from a scanner or PACS (DICOM network services, DICOMweb). Files are uploaded by hand.
+- Query and retrieve (QIDO-RS, WADO-RS) and DICOM network services (C-STORE). Since 1.3 a gateway can send studies in over DICOMweb (see [INTEROPERABILITY.md](INTEROPERABILITY.md)); this was tested with synthetic studies built by the test suite, never with a real scanner, gateway or PACS.
 - Measurements, annotations, side-by-side comparison with earlier studies, 3D or multi-plane views.
 - Images are stored in the database (`// shortcut` in `src/server/imaging.ts`); move them to object storage before volumes grow.

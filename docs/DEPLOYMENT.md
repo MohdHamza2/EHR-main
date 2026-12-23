@@ -22,7 +22,7 @@ How to run Sanativa on one server. Read [SECURITY.md](SECURITY.md) and the "Need
 
 The app applies database migrations each time it starts. `GET /api/health` answers `{"status":"ok"}` when the app and database are up; Docker uses it as the health check.
 
-Optional settings, all off when empty: `REQUIRE_STAFF_2FA=true` (every staff account must set up two-step sign-in), `HL7_API_KEY` (inbound laboratory interface, see [INTEROPERABILITY.md](INTEROPERABILITY.md)), `AI_STT_URL` and `AI_STT_MODEL` (dictation through any OpenAI-compatible speech service such as a local Whisper server), `AI_VISION_MODEL` (imaging drafts, see [RADIOLOGY.md](RADIOLOGY.md)), `APP_PORT`.
+Optional settings, all off when empty: `REQUIRE_STAFF_2FA=true` (every staff account must set up two-step sign-in), `HL7_API_KEY` (inbound laboratory interface) and `DICOMWEB_API_KEY` (inbound imaging interface), both described in [INTEROPERABILITY.md](INTEROPERABILITY.md), `AI_STT_URL` and `AI_STT_MODEL` (dictation through any OpenAI-compatible speech service such as a local Whisper server), `AI_VISION_MODEL` (imaging drafts, see [RADIOLOGY.md](RADIOLOGY.md)), `APP_PORT`.
 
 ## Without Docker
 
@@ -41,6 +41,8 @@ npm start
 
 ## Backups
 
+- **Encrypt it:** set `BACKUP_PASSPHRASE` (20 or more characters, in the environment or `.env`). The file is then encrypted with GnuPG (AES-256), the unencrypted dump is deleted, and it is the encrypted file that is restored for the check. Keep a copy of the passphrase away from the server: without it the backup cannot be read. To read one by hand: `gpg --decrypt --output restore.dump sanativa-….dump.gpg`, then `pg_restore`.
+- **Schedule it:** on Linux, `0 2 * * * cd /srv/sanativa && BACKUP_KEEP_DAYS=30 bash scripts/backup.sh /var/backups/sanativa >> /var/log/sanativa-backup.log 2>&1` in the service account's crontab; on Windows, a daily Task Scheduler task running `bash scripts/backup.sh` from Git Bash. Then copy the folder to another machine or an encrypted bucket; this project does not do the off-site copy. The schedule itself was not left running on the development machine.
 - Local PostgreSQL: `bash scripts/backup.sh [folder]` writes one dump file and then proves it: the file is restored into a throwaway database and the row counts are compared. A backup that fails this check is reported and should not be relied on.
 - Docker: `docker compose exec -T db pg_dump -U postgres --format=custom sanativa_ehr > sanativa.dump`, and restore with `pg_restore` into an empty database.
 
@@ -48,7 +50,7 @@ Run it every night from the server's scheduler, keep the files on an encrypted d
 
 ## Not provided
 
-Monitoring and alerting beyond the health address, log shipping, automatic failover, a second site, and scheduled encrypted backups. These are on the roadmap and are the operator's responsibility until then.
+Monitoring and alerting beyond the health address, log shipping, automatic failover, a second site, and the off-site copy of backups. These are on the roadmap and are the operator's responsibility until then.
 
 ## What was run
 

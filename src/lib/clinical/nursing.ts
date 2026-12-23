@@ -5,28 +5,42 @@
 //  - How late or early a scheduled dose may be: ISMP Acute Care Guidelines for Timely Administration of Scheduled
 //    Medications (2011): doses given daily or less often within 2 hours of the scheduled time; doses given more often
 //    than daily (but not more often than every 4 hours) within 1 hour.
+//  - A prescription that gives no fixed interval (as needed with no interval, or wording this file cannot read) has no
+//    schedule, so no dosing rule is applied to it. The only check is a repeat-entry guard: a second "given" within
+//    REPEAT_GUARD_HOURS asks for a reason. That is a documentation check against charting one dose twice, not a clinical limit.
 //  - Low urine output: KDIGO Clinical Practice Guideline for Acute Kidney Injury (2012), section 2.1.2, stage 1:
 //    urine volume below 0.5 mL/kg/h for 6 to 12 hours.
 
-export type Frequency = { kind: "scheduled"; everyHours: number } | { kind: "as-needed" } | { kind: "once" };
+export type Frequency = { kind: "scheduled"; everyHours: number } | { kind: "as-needed"; /** the interval the prescriber wrote, as in "every 6 hours as needed" */ minHours?: number } | { kind: "once" };
 
 const WORDS: [RegExp, number][] = [
   [/\b(four times|4 times|qid|qds|6[- ]hourly)\b/, 6],
   [/\b(three times|thrice|3 times|tds|tid|8[- ]hourly)\b/, 8],
   [/\b(twice|two times|2 times|bd|bid|12[- ]hourly)\b/, 12],
-  [/\b(once (a )?week|weekly)\b/, 168],
   [/\b(alternate days?|every other day)\b/, 48],
   [/\b(once|daily|every day|od|qd|nocte|mane|at night|at bedtime|in the morning|every morning|every night|hs)\b/, 24],
 ];
 
 /** What the prescription text says about timing, or null when it says nothing a schedule can be built from. */
+const TIMES = /\b(?:twice|thrice|(?:two|three|four|five|six|\d+)\s*(?:times|x))\b/;
+/** "every 6 hours", "q8h", "every 4-6 hours" (the shorter end of a range). */
+function statedHours(s: string) {
+  const m = /\b(?:every|q)\s*(\d{1,2})(?:\s*(?:-|to)\s*\d{1,2})?\s*(?:h|hr|hrs|hours?|hourly)\b/.exec(s);
+  return m && +m[1] >= 1 && +m[1] <= 72 ? +m[1] : undefined;
+}
+
 export function frequencyOf(instruction: string | null | undefined): Frequency | null {
-  const s = (instruction ?? "").toLowerCase();
+  // How long the course runs ("for 1 week", "x 5 days") says nothing about how often
+  const s = (instruction ?? "").toLowerCase().replace(/\b(?:for|x)\s*(?:\d+|a|one|two|three|four|five|six|seven|ten)\s*(?:days?|weeks?|months?)\b/g, " ");
   if (!s.trim()) return null;
-  if (/\b(prn|as needed|as required|when required|if needed|sos)\b/.test(s)) return { kind: "as-needed" }; // wins over any interval: "every 6 hours as needed" is not a schedule
+  if (/\b(prn|as needed|as required|when required|if needed|sos)\b/.test(s)) return { kind: "as-needed", minHours: statedHours(s) }; // never a schedule; a stated interval is the least time between doses
+  // A schedule that changes part-way ("stat then daily") or runs by the month is not built here: it is shown as "no timing", never guessed
+  if (/\b(then|followed by|months?|monthly|fortnight(ly)?)\b/.test(s)) return null;
   if (/\b(stat|single dose|one dose only|once only)\b/.test(s)) return { kind: "once" };
-  const every = /\b(?:every|q)\s*(\d{1,2})\s*(?:h|hr|hrs|hours?|hourly)\b/.exec(s);
-  if (every && +every[1] >= 1 && +every[1] <= 72) return { kind: "scheduled", everyHours: +every[1] };
+  // Weekly medicines (methotrexate is the dangerous one): only a plain once a week is a schedule. "Twice weekly" must never read as twice a day.
+  if (/\bweek(ly|s)?\b/.test(s)) return (/\b(?:once|every|each|per|a)\s+week\b|\bweekly\b/.test(s) && !TIMES.test(s)) ? { kind: "scheduled", everyHours: 168 } : null;
+  const every = statedHours(s);
+  if (every) return { kind: "scheduled", everyHours: every };
   for (const [re, hours] of WORDS) if (re.test(s)) return { kind: "scheduled", everyHours: hours };
   return null;
 }
@@ -43,9 +57,13 @@ export interface DoseStatus { state: DoseState; dueAt?: Date; /** Before this mo
  * `lastHandled` is the latest record of any kind (given, held or refused): it closes that dose slot.
  * `lastGiven` is the latest dose actually given: the early-dose guard counts only from that.
  */
+// shortcut: a fixed 1-hour repeat-entry guard where the prescription gives no interval, upgrade when prescriptions carry a structured minimum interval
+export const REPEAT_GUARD_HOURS = 1;
+const after = (d: Date | undefined, hours: number) => d && new Date(d.getTime() + hours * HOUR);
+
 export function doseStatus(f: Frequency | null, lastHandled: Date | undefined, lastGiven: Date | undefined, now = new Date()): DoseStatus {
-  if (!f) return { state: "unscheduled" };
-  if (f.kind === "as-needed") return { state: "as-needed" };
+  if (!f) return { state: "unscheduled", earliest: after(lastGiven, REPEAT_GUARD_HOURS) };
+  if (f.kind === "as-needed") return { state: "as-needed", earliest: after(lastGiven, f.minHours ?? REPEAT_GUARD_HOURS) };
   if (f.kind === "once") return lastGiven ? { state: "done" } : { state: lastHandled ? "not-due" : "due" };
   const span = f.everyHours * HOUR, grace = graceHours(f.everyHours) * HOUR;
   const earliest = lastGiven && new Date(lastGiven.getTime() + span - grace);

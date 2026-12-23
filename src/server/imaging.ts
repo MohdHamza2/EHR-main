@@ -205,13 +205,15 @@ export async function saveImagingReport(actor: Actor, id: string, raw: unknown, 
   authorize(actor, "imaging:report");
   const i = reportInput.parse(raw);
   if (sign && (i.findings.length < 10 || i.impression.length < 3)) throw new AppError("A signed report needs findings and an impression.", 400);
+  const study = await db.imagingStudy.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true } });
+  if (!study) throw notFound("Study not found.");
+  await assertChartAccess(actor, study.patientId);
   // Conditional write: a signed report is final, even if two people save at once
   const { count } = await db.imagingStudy.updateMany({
     where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } },
     data: { findings: i.findings, impression: i.impression, ...(sign ? { status: "REPORTED", reportedById: actor.id, reportedByName: actor.name, reportedAt: new Date() } : {}) },
   });
   if (!count) throw new AppError("This study is already reported, or no longer exists.", 409);
-  const study = await db.imagingStudy.findUniqueOrThrow({ where: { id }, select: { patientId: true } });
   await audit(actor, { type: "update", action: sign ? "imaging.report.sign" : "imaging.report.draft", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId });
 }
 

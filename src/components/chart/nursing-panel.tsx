@@ -97,8 +97,8 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
       </section>
 
       {(chart.handovers.length > 0 || (chart.open && canHandover)) && (
-        <section className="panel space-y-3" aria-labelledby="handover">
-          <h2 id="handover">Shift handover</h2>
+        <section className="panel space-y-3" aria-labelledby="handover-title">
+          <h2 id="handover-title">Shift handover</h2>
           {chart.handovers.map((h) => (
             <article key={h.id} className="rounded-md border p-3 text-sm">
               <p className="hint">{formatDateTime(h.writtenAt)} · {h.writtenByName}{h.aiDrafted ? " · started from an AI draft, then reviewed" : ""}</p>

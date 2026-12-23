@@ -4,6 +4,11 @@ import { convertToCatalogue } from "./units";
 
 const t = (name: string) => findLabTest(name)!;
 
+it("keeps every digit when only the unit's name changes, so a critical value stays critical", () => {
+  expect(convertToCatalogue({ loinc: "2951-2", unit: "mmol/L", name: "Sodium" }, 119.6, "mEq/L")?.value).toBe(119.6);
+  expect(convertToCatalogue({ loinc: "2823-3", unit: "mmol/L", name: "Potassium" }, 6.05, "mEq/L")?.value).toBe(6.05);
+});
+
 describe("converting outside results", () => {
   // Worked values from the AMA table and the NGSP conversion table (48 mmol/mol = 6.5 %, 53 = 7.0 %).
   it.each([

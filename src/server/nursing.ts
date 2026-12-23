@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { VITALS } from "@/lib/clinical/catalog";
-import { checkPrescription } from "@/lib/clinical/medSafety";
+import { checkPrescription, blocking } from "@/lib/clinical/medSafety";
 import { doseStatus, FLUID_ROUTES, fluidBalance, frequencyOf, isIntake, tooEarly, urineOutput, type FluidRoute } from "@/lib/clinical/nursing";
 import { news2 } from "@/lib/clinical/scores";
 import { identityOf } from "@/lib/ai/deidentify";
@@ -29,7 +29,8 @@ async function stayOf(actor: Actor, stayId: string) {
 }
 
 /** An allergy on file that names this drug or its class. Only allergies: interactions were judged when it was prescribed. */
-const allergyTo = (drug: string, allergies: string[]) => checkPrescription(drug, { activeMedications: [], conditionCodes: [], allergies }).find((a) => a.kind === "allergy");
+// The same line as prescribing draws: the "moderate" cephalosporin-with-penicillin caution does not stop a dose, a documented or same-class allergy does.
+const allergyTo = (drug: string, allergies: string[]) => blocking(checkPrescription(drug, { activeMedications: [], conditionCodes: [], allergies })).find((a) => a.kind === "allergy");
 
 /** Everything the stay page shows a nurse: each prescribed medicine with where its next dose stands, the last doses, and the fluid chart. */
 export async function nursingChart(actor: Actor, stayId: string) {
@@ -82,10 +83,13 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
   const dose = await db.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "MedicationRequest" WHERE id = ${medicationRequestId} AND "patientId" = ${stay.patientId} AND status = 'ACTIVE' FOR UPDATE`;
     if (locked.length === 0) throw new AppError("That prescription is no longer active. Reload the page.", 409);
-    const med = await tx.medicationRequest.findUniqueOrThrow({ where: { id: medicationRequestId }, select: { medicationDisplay: true, dosageInstruction: true } });
+    const med = await tx.medicationRequest.findUniqueOrThrow({ where: { id: medicationRequestId }, select: { medicationDisplay: true, dosageInstruction: true, note: true } });
     if (i.status === "GIVEN") {
       const allergy = allergyTo(med.medicationDisplay, allergies);
-      if (allergy) throw new AppError(`Not recorded. ${allergy.title}. Do not give it; ask the prescriber to review the prescription, and record the dose as held.`, 409);
+      // The prescriber's own documented override of this alert is on the prescription. Then the dose can be charted, with the nurse's reason, so the record shows what was really given.
+      const overridden = !!allergy && !!med.note?.startsWith("Safety override by") && med.note.includes(allergy.title);
+      if (allergy && !overridden) throw new AppError(`Not recorded. ${allergy.title}. Do not give it; ask the prescriber to review the prescription, and record the dose as held.`, 409);
+      if (allergy && !i.reason) throw new AppError(`${allergy.title}. The prescriber overrode this alert when prescribing. To record the dose as given, write the reason, for example that you confirmed it with the prescriber.`, 409);
       const [last, lastGiven] = await Promise.all([
         tx.medicationAdministration.findFirst({ where: { admissionId: stay.id, medicationRequestId }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true } }),
         tx.medicationAdministration.findFirst({ where: { admissionId: stay.id, medicationRequestId, status: "GIVEN" }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true, recordedByName: true } }),
@@ -124,12 +128,12 @@ export async function recordFluid(actor: Actor, stayId: string, raw: unknown) {
 /** Take back a line charted by mistake. Only the person who charted it, and only while the stay is open. */
 export async function removeFluid(actor: Actor, id: string) {
   authorize(actor, "clinical:write");
-  const row = await db.fluidEntry.findUnique({ where: { id }, select: { admissionId: true, recordedById: true } });
+  const row = await db.fluidEntry.findUnique({ where: { id }, select: { admissionId: true, recordedById: true, route: true, volumeMl: true, at: true } });
   if (!row) throw notFound("Entry not found.");
   const stay = await stayOf(actor, row.admissionId);
   if (row.recordedById !== actor.id || stay.status !== "ADMITTED") throw new AppError("Only the person who charted an entry can remove it, and only during the stay.", 403);
   await db.fluidEntry.delete({ where: { id } });
-  await audit(actor, { type: "delete", action: "nursing.fluid.remove", resourceType: "FluidEntry", resourceId: id, patientId: stay.patientId });
+  await audit(actor, { type: "delete", action: "nursing.fluid.remove", resourceType: "FluidEntry", resourceId: id, patientId: stay.patientId, detail: `${row.route} ${row.volumeMl} mL charted for ${row.at.toISOString()}` }); // the row is gone; the audit entry is what remains of it
 }
 
 // ─── Shift handover ───────────────────────────────────────────────────────────
@@ -161,7 +165,7 @@ export async function draftHandover(actor: Actor, stayId: string) {
     db.medicationAdministration.findMany({ where: { admissionId: stay.id }, orderBy: { recordedAt: "desc" }, take: 400 }),
     db.fluidEntry.findMany({ where: { admissionId: stay.id, at: { gte: new Date(now.getTime() - DAY) } } }),
   ]);
-  const time = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
+  const time = (d: Date) => d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }); // the clinic's clock (TZ), as on the screen, not UTC
   const latest = chart.vitals[0];
   const score = latest && news2(toScoreInput(latest));
   const rows = fluids.map((f) => ({ route: f.route, volumeMl: f.volumeMl, at: f.at }));

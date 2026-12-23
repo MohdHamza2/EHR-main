@@ -25,7 +25,7 @@ export async function POST(req: Request) {
   };
   try {
     const r = await importHl7(HL7_INTERFACE, { message });
-    return reply("AA", `${r.imported} result${r.imported === 1 ? "" : "s"} imported${r.critical ? `, ${r.critical} critical` : ""}${r.skipped.length ? `, ${r.skipped.length} skipped` : ""}`, 200);
+    return reply("AA", `${r.imported} result${r.imported === 1 ? "" : "s"} imported${r.critical ? `, ${r.critical} critical` : ""}${r.skipped.length ? `, ${r.skipped.length} NOT filed: ${r.skipped.join("; ").slice(0, 300)}` : ""}`, 200);
   } catch (e) {
     // A repeat of a message we already hold is acknowledged, so the sender stops retrying; nothing is added twice.
     if (e instanceof AppError && e.status === 409) return reply("AA", e.message, 200);

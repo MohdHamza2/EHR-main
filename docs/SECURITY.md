@@ -106,7 +106,7 @@ A third independent reviewer read the 1.2.0 code (wards, billing, stock, restric
 | 18 | Low | Cancelling an invoice and releasing its services were two steps | Fixed: one transaction. |
 | 19 | Low | A POST to the sign-in page with a prefetch header skipped the request gate | Fixed. Verified with a request (405). |
 | 20 | Low | The audit log stored the first forwarded address, which the client controls | Fixed: the entry the proxy appended. |
-| 21 | Low | The HL7 endpoint reads a body sent without a length in full before measuring it | **Accepted.** Only a caller holding the key reaches that line. |
+| 21 | Low | The HL7 endpoint reads a body sent without a length in full before measuring it | **Fixed in 1.3.0.** Both machine interfaces stop reading at their size limit, with or without a stated length. |
 | 22 | Low | If the audit write failed, the first administrator existed but its password was never printed | Fixed: printed first. |
 | 23 | Low | Two chart list functions lacked their own access check | Fixed. Database test. |
 | 24 | High | Found by the automated reviewer on the pull request: admitting, moving and discharging a patient, and writing or closing a referral, did not ask for access to a restricted record | Fixed, together with the same gap in ordering and cancelling tests and saving a note. Database test of each. |
@@ -114,9 +114,34 @@ A third independent reviewer read the 1.2.0 code (wards, billing, stock, restric
 
 The reviewer judged these correct as written: payment locking and the overpayment and void rules, stock decrement and expiry refusal, one stay per patient and per bed, the constant-time key comparison, DICOM size and pixel bounds, image response headers, the speech address coming only from settings, and the scoping of the patient's own access log and bills. Not reviewed in this round: sign-in and session code, the audit chain, the reference library and most browser components (covered by the two earlier rounds, not re-read).
 
+### Fourth review, version 1.3.0
+
+A fourth independent reviewer read the 1.3.0 code (medicines round, fluid chart, handover, prescription sheet, unit conversion, the imaging and analyser interfaces, the encrypted backup) without the author's reasoning. It read the code and ran nothing. No critical findings; 2 high, 6 medium, 3 low. Each was checked against the code before acting. Nine are fixed, one partly, one accepted.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | "Twice weekly" was read as twice a day and "once a month" as daily, so a weekly medicine such as methotrexate could show as due every day; "stat then daily" was read as a single dose | Fixed: only a plain once-a-week is a weekly schedule; monthly, fortnightly and changing schedules are shown as "no timing" and never as due. The length of a course ("for 1 week") is no longer mistaken for how often. Unit tests. |
+| 2 | High | An as-needed medicine, or one whose timing could not be read, could be charted as given twice within minutes with no warning | Fixed: the interval the prescriber wrote ("every 6 hours as needed") is the least gap; with no interval, a second "given" inside one hour asks for a reason. Unit and database tests. |
+| 3 | Medium | The allergy stop also blocked the cephalosporin-with-penicillin caution that prescribing allows, and a dose the prescriber had knowingly overridden could never be charted, so the record would be wrong | Fixed: the stop uses the same line as prescribing. Where the prescriber's documented override of that alert is on the prescription, the dose can be charted with the nurse's reason. Database test. |
+| 4 | Medium | A result that only changed the name of its unit was rounded to three figures: sodium 119.6 became 120 and lost its critical flag | Fixed: such values keep every digit. Unit test. |
+| 5 | Medium | Times in the AI handover draft were in UTC, 5.5 hours off the clinic's clock | Fixed: the clinic's time zone, as on the screen. |
+| 6 | Medium | The imaging interface promised 64 MB a request, but the proxy cut every request at 16 MB | Fixed: that one address is not buffered by the proxy (it checks its own key). A browser test sends a 21 MB study and counts 40 stored images. |
+| 7 | Medium | An interrupted encrypted backup could leave the unencrypted dump on disk | Fixed: the clean-up is set before the dump and removes files first. The database password is still visible on the `psql` and `pg_dump` command lines to other accounts on the same machine: see Known limits. |
+| 8 | Medium | Writing or signing an imaging report did not ask for access to a restricted record (present since 1.1) | Fixed. Database test. |
+| 9 | Low | A laboratory message with a result that could not be filed was acknowledged with only a count | Partly fixed: the acknowledgement now names each result that was not filed and why. Nothing yet shows the clinician that a result is missing; on the roadmap. |
+| 10 | Low | Removing a fluid entry left no trace of what it said | Fixed: the audit entry records the route, volume and time. |
+| 11 | Low | The bed board shows how many doses are due for a restricted patient | **Accepted.** An overdue dose is a safety signal the ward must see; the board already shows such a patient's name and early-warning score. |
+
+The reviewer judged these correct as written: constant-time key comparison on both interfaces, a machine cannot add images to a reported study or file a study under a second patient, machine matching needs record number and date of birth, only the person who charted a fluid entry can remove it, and the row lock on a prescription while a dose is recorded.
+
 ## Known limits
 
 Read these before using real data.
+
+- **The medicines round reads free text.** Dose timing comes from the words on the prescription. Wording it cannot read is shown as "no timing on the prescription" and is never called due or overdue; it does not replace the nurse's check of the prescription. It works from the time since the last dose, not from fixed round times, and has no second-nurse check for high-risk medicines. No clinician has reviewed these rules.
+- **The imaging key is one shared secret**, like the laboratory key. Whoever holds `DICOMWEB_API_KEY` can file images for any patient whose record number and date of birth they know. The interface acts with a nurse's rights to file images because roles belong to people.
+- **The analyser bridge (MLLP) has no encryption and no sign-in**: that is the protocol. It listens on this machine only unless `MLLP_HOST` is changed. Never expose it beyond a private laboratory network.
+- **The backup script passes the database address, including its password, on the command line** of `pg_dump` and `psql`, where other accounts on the same machine could read it while it runs. Run it on a server only administrators can sign in to.
 
 - **Administrator trust.** Whoever administers accounts can create a clinician account or reset one and use the one-time password to sign in as that person. The reset is in the audit log, the real owner is signed out and finds their password changed, but the software does not prevent it. Closing this needs password delivery to the owner (email/SMS) or a second approver. Until then: few administrators, and someone other than them reviews `user.password.reset` and `user.create` in the audit log.
 - **Two-step sign-in is optional unless you turn enforcement on**, and can be reset by an administrator. An administrator who resets both the password and two-step for an account can still sign in as that person; both actions are audited and the owner is signed out.
@@ -132,7 +157,7 @@ Read these before using real data.
 - **The DICOM viewer is not a certified display and the parser reads untrusted files.** Limits and refusals are in place and tested with crafted files, but the parser library has not had a security audit here.
 - **Lockout can be used to annoy.** Five wrong passwords lock a known email for 15 minutes.
 - **Rate limit is per server process** and trusts the address your reverse proxy appends. Run behind exactly one proxy you control, or adjust `src/proxy.ts`.
-- **Encryption at rest** is a database and disk setting, not something this application does. **Backups** are a script you run (`scripts/backup.sh`, which proves the restore) and its file is not encrypted.
+- **Encryption at rest** is a database and disk setting, not something this application does. **Backups** are a script you run (`scripts/backup.sh`, which proves the restore); the file is encrypted only when `BACKUP_PASSPHRASE` is set, and a lost passphrase means a lost backup.
 - **TLS** must be provided by your reverse proxy. The app sends HSTS but does not terminate HTTPS.
 - **Audit log is in the same database** as the data. The chain makes a silent edit by a database administrator detectable, but someone holding both database access and the server's key could rebuild it, and the newest entries can be cut off the end without a break in the chain. Ship it to append-only storage for stronger guarantees.
 - **The idle timer runs in the browser.** The server-side limit is the 8-hour absolute one.

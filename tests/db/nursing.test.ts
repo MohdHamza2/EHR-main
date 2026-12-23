@@ -68,6 +68,27 @@ describe("the medicines round", () => {
     await db.medicationRequest.update({ where: { id: amox.id }, data: { status: "STOPPED" } });
     await expect(nursing.recordDose(who["nurse.priya"], stayId, amox.id, { status: "HELD", reason: "x" })).rejects.toEqual(status(409)); // no longer active
   });
+
+  it("stops an as-needed medicine being charted twice within minutes, and lets a prescriber's documented allergy override be charted with a reason", async () => {
+    const nurse = who["nurse.priya"];
+    const prn = await db.medicationRequest.create({ data: { patientId: asha, medicationCode: "paracetamol", medicationDisplay: "Paracetamol 500 mg tablet", dosageInstruction: "2 tablets every 6 hours as needed" } });
+    await nursing.recordDose(nurse, stayId, prn.id, { status: "GIVEN" });
+    await expect(nursing.recordDose(who["dr.rao"], stayId, prn.id, { status: "GIVEN" })).rejects.toThrow(/this one is early/);
+    await nursing.recordDose(nurse, stayId, prn.id, { status: "GIVEN", reason: "Second tablet of the same dose, charted separately" });
+
+    // Cephalosporin with a penicillin allergy is a caution at prescribing, not a stop: it must be chartable
+    const cef = await db.medicationRequest.create({ data: { patientId: asha, medicationCode: "ceftriaxone", medicationDisplay: "Ceftriaxone 1 g injection", dosageInstruction: "once daily" } });
+    expect((await nursing.recordDose(nurse, stayId, cef.id, { status: "GIVEN" })).status).toBe("GIVEN");
+
+    const over = await db.medicationRequest.create({ data: { patientId: asha, medicationCode: "amoxicillin", medicationDisplay: "Amoxicillin 250 mg capsule", dosageInstruction: "three times daily" } });
+    const title = (await nursing.nursingChart(nurse, stayId)).lines.find((l) => l.id === over.id)!.allergy!;
+    await expect(nursing.recordDose(nurse, stayId, over.id, { status: "GIVEN", reason: "ordered" }), "no override on the prescription: a hard stop").rejects.toThrow(/Do not give it/);
+    await db.medicationRequest.update({ where: { id: over.id }, data: { note: `Safety override by Dr Rao: allergy was a mild rash in childhood, tolerated since. Alerts overridden: ${title}` } });
+    await expect(nursing.recordDose(nurse, stayId, over.id, { status: "GIVEN" })).rejects.toThrow(/overrode this alert/);
+    expect((await nursing.recordDose(nurse, stayId, over.id, { status: "GIVEN", reason: "Confirmed with Dr Rao at the bedside" })).reason).toBe("Confirmed with Dr Rao at the bedside");
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: { in: [prn.id, cef.id, over.id] } } }); // the export test below counts the doses of the earlier steps
+    await db.medicationRequest.deleteMany({ where: { id: { in: [prn.id, cef.id, over.id] } } });
+  });
 });
 
 describe("shift handover and the printed prescription", () => {
@@ -126,6 +147,14 @@ describe("the fluid chart", () => {
     await expect(nursing.recordDose(who["nurse.priya"], stayId, telmisartan, { status: "HELD", reason: "x" })).rejects.toEqual(status(409));
     await expect(nursing.recordFluid(who["nurse.priya"], stayId, { route: "ORAL", volumeMl: "100" })).rejects.toEqual(status(409));
     expect((await nursing.nursingChart(who["nurse.priya"], stayId)).open).toBe(false);
+  });
+
+  it("puts the doses in the FHIR export: given as completed, held or refused as not-done with the reason", async () => {
+    const { fhirEverything } = await import("@/server/fhir");
+    const bundle = await fhirEverything(who["dr.rao"], asha, "MedicationAdministration");
+    const rows = bundle.entry.map((e) => e.resource as unknown as { status: string; statusReason?: { text: string }[]; context: { reference: string } });
+    expect(rows.filter((r) => r.status === "completed").length).toBe(3);
+    expect(rows.find((r) => r.statusReason?.[0].text === "Refused by the patient: Nausea")).toMatchObject({ status: "not-done", context: { reference: `Encounter/${stayId}` } });
   });
 });
 

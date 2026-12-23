@@ -24,6 +24,7 @@ async function everything(patientId: string): Promise<Resource[]> {
   if (!p) throw notFound("Patient not found.");
   const subject = ref(p.id);
   const dispenses = await db.dispense.findMany({ where: { patientId: p.id }, include: { medicationRequest: { select: { medicationDisplay: true } } } });
+  const doses = await db.medicationAdministration.findMany({ where: { patientId: p.id }, orderBy: { recordedAt: "asc" } });
   const act = (code: string, display: string) => ({ system: "http://terminology.hl7.org/CodeSystem/v3-ActCode", code, display });
   const modality = (m: string) => ({ system: "http://dicom.nema.org/resources/ontology/DCM", code: ({ XR: "DX" } as Record<string, string>)[m] ?? (m === "OTHER" ? "OT" : m) });
   return [
@@ -100,6 +101,14 @@ async function everything(patientId: string): Promise<Resource[]> {
       medicationCodeableConcept: { text: d.medicationRequest.medicationDisplay }, authorizingPrescription: [{ reference: `MedicationRequest/${d.medicationRequestId}` }],
       quantity: d.units ? { value: d.units } : undefined, performer: [{ actor: { display: d.dispensedByName } }], note: [{ text: `Quantity as recorded: ${d.quantity}${d.batchNumber ? `; batch ${d.batchNumber}` : ""}` }],
     })),
+    // A dose given is "completed"; a dose held or refused is "not-done" with the nurse's reason
+    ...doses.map((d) => ({
+      resourceType: "MedicationAdministration", id: d.id, subject, status: d.status === "GIVEN" ? "completed" : "not-done", effectiveDateTime: d.recordedAt.toISOString(),
+      medicationCodeableConcept: { text: d.drug }, context: { reference: `Encounter/${d.admissionId}` }, request: { reference: `MedicationRequest/${d.medicationRequestId}` },
+      performer: [{ actor: { display: d.recordedByName } }], dosage: d.instruction ? { text: d.instruction } : undefined,
+      statusReason: d.status !== "GIVEN" ? [{ text: `${d.status === "HELD" ? "Held" : "Refused by the patient"}${d.reason ? `: ${d.reason}` : ""}` }] : undefined,
+      note: d.status === "GIVEN" && d.reason ? [{ text: d.reason }] : undefined,
+    })),
     ...p.immunizations.map((i) => ({
       resourceType: "Immunization", id: i.id, status: "completed", patient: subject, occurrenceDateTime: i.occurredAt.toISOString(),
       vaccineCode: { coding: i.cvxCode ? [{ system: "http://hl7.org/fhir/sid/cvx", code: i.cvxCode }] : [], text: i.vaccine }, lotNumber: i.lotNumber ?? undefined,
@@ -130,7 +139,7 @@ export async function fhirOwnRecord(actor: Actor) {
 }
 
 /** Resource types served under Patient/{id}/{type}. The route and the capability statement both read this list. */
-export const FHIR_TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "MedicationDispense", "Immunization", "Encounter", "ServiceRequest", "ImagingStudy", "DiagnosticReport"];
+export const FHIR_TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "MedicationDispense", "MedicationAdministration", "Immunization", "Encounter", "ServiceRequest", "ImagingStudy", "DiagnosticReport"];
 
 export const capabilityStatement = () => ({
   resourceType: "CapabilityStatement", status: "active", kind: "instance", fhirVersion: "4.0.1", format: ["json"], date: "2026-12-22",

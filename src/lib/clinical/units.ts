@@ -44,6 +44,7 @@ export function convertToCatalogue(test: Pick<LabTest, "loinc" | "unit" | "name"
   const key = unitKey(unit);
   const rule = RULES[test.loinc]?.find((r) => r.from.some((f) => unitKey(f) === key));
   if (!rule || !Number.isFinite(value)) return null;
-  const out = round3(rule.convert(value));
+  const raw = rule.convert(value);
+  const out = raw === value ? value : round3(raw); // a unit that is only another name keeps every digit: 119.6 must not become 120 and lose its critical flag
   return { value: out, note: `Reported as ${value} ${unit.trim()}; converted to ${out} ${test.unit} (${rule.how}).` };
 }

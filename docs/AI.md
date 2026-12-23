@@ -64,7 +64,9 @@ Search combines keyword ranking (BM25) with meaning (embeddings) by reciprocal r
 
 Not measured, because no speech model is installed. The pipeline was tested end to end with a stand-in speech service (the recording reaches the service and its text lands in the note box; a file that is not a recording is refused), and with unit tests of the request it sends. **How well any speech model hears clinical conversation in Indian languages is unknown here** and must be measured on the clinic's own recordings before dictation is relied on; BENCHMARK.md lists the candidates. The transcript is only ever a starting text that the clinician reads and corrects before drafting.
 
-### Discharge summaries and referral letters
+### Discharge summaries, referral letters and shift handovers
+
+The nursing handover (1.3) is a third kind of letter: sections Situation, Background, Assessment, Recommendation, built from the stay, the latest observations and NEWS2, each medicine's place on the round, doses held or refused in the last day, the fluid balance and the chart facts. The model may not recommend anything that is not in those facts. The nurse edits and saves it; the saved note records that it started from a draft.
 
 Use the same model, fact sheet and evidence check as the pre-visit brief. They have no evaluation set of their own yet, so the quality of a model-written letter is not measured. Without a model the screen falls back to writing by hand.
 

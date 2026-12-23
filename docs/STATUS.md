@@ -1,6 +1,6 @@
 # Status
 
-What is finished, how it was checked, and what is still open. Updated 23 December 2026 for version 1.2.0 (branch `feat/hospital-platform`).
+What is finished, how it was checked, and what is still open. Updated 23 December 2026 for version 1.3.0 (branch `feat/care-continuity`).
 
 "Checked" always means it was actually run, on the development machine, against fictional data. Nothing here has been used with real patients, and no compliance or certification is claimed.
 
@@ -15,9 +15,13 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | Chart, scores, care gaps | NEWS2 and direction, qSOFA, BMI, eGFR and slope, kidney failure risk, FIB-4, CHA₂DS₂-VASc, 12 care gaps | unit tests with hand-calculated cases; browser test opens every tab |
 | Vitals and notes | record vitals, write, save, sign and discard notes; a signed note is final | browser test, with reload to prove it was saved |
 | Prescribing safety | interactions, allergies, pregnancy, kidney, age; override with a reason | unit tests; browser test prescribes |
-| Laboratory | orders, bench queue, collection, entry, critical flags, HL7 result import by paste or by an outside system | unit, database and browser tests |
+| Laboratory | orders, bench queue, collection, entry, critical flags, HL7 result import by paste or by an outside system, conversion of listed units with the original kept | unit, database and browser tests |
 | Pharmacy | hand-over list, repeat safety check, one hand-over per prescription, stock batches with expiry and reorder level, deliveries and corrections | unit, database and browser tests |
 | Wards and stays | ward and bed set-up, bed board with NEWS2 and overdue observations, admit, move, discharge with a signed summary | database tests including two admissions racing for one bed; browser test |
+| Medicines round | due, overdue and early doses from the prescription text; given, held, refused; allergy stop; single dose once; doses due on the bed board | unit tests of the timing rules; database tests including two nurses recording one dose at once; browser test |
+| Fluid balance | intake and output by route, 24-hour balance, low urine output flag against weight, remove own entry | unit tests with worked values; database and browser tests |
+| Shift handover | a nurse's note per stay, kept in order | database test; browser test with reload |
+| Prescription on paper | current medicines, allergies, prescriber; from the chart and the patient's portal; buttons and menu hidden in print | database and access tests; browser test in print mode |
 | Referrals | letter, list of unanswered referrals, the specialist's answer | database and browser tests |
 | Restricted records | restrict, reason to open or lift, 4-hour access, patient sees the reason, closed through every route | database tests of each route; browser test |
 | Billing | price list, invoice from care given, each item billable once, issue, part payments, never more than owed, void, patient's bills | database and browser tests |
@@ -26,9 +30,9 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | AI quality page | verdicts and counts per feature and model | browser test |
 | Reference library | documents, search, cited answers | ranking tests, 12-question evaluation |
 | Patient portal | record, results, messages, appointments, bills, access log with reasons, download | access test, browser test |
-| Interoperability | FHIR R4 export (11 resource types), HL7 v2 in (ORU) and out (ADT, OML, ACK) | unit tests, browser test, access test |
+| Interoperability | FHIR R4 export (12 resource types), HL7 v2 in (ORU) and out (ADT, OML, ACK), DICOMweb store for studies from a gateway, MLLP bridge | unit tests, database tests, browser test posting a study with wrong and right keys, bridge self-test |
 | Layout and accessibility | no sideways scrolling at phone, tablet and desktop widths on 13 screens; no serious or critical axe finding on 22 screens; keyboard sign-in with visible focus | browser tests |
-| Operations | Docker image and compose stack, migrations at start-up, health check, first administrator, backup with restore check | run by hand on 23 Dec, see [DEPLOYMENT.md](DEPLOYMENT.md) |
+| Operations | Docker image and compose stack, migrations at start-up, health check, first administrator, backup with restore check, encrypted backup | Docker run by hand for 1.2; an encrypted backup was written, restored and shown to fail with a wrong passphrase on 23 Dec, see [DEPLOYMENT.md](DEPLOYMENT.md) |
 
 ## Built, but not verified in real conditions
 
@@ -37,10 +41,14 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | Dictation | Tested with a stand-in speech service only. No speech model is installed, and none has been measured on clinical speech or Indian languages. |
 | Imaging AI draft | Run on synthetic pictures only, never on a real study. Off by default. |
 | DICOM viewer | Synthetic uncompressed CT-like images only. Not compared with a diagnostic workstation; not a certified display. |
-| AI discharge and referral letters | The drafting path exists and falls back to writing by hand; the quality of a model-written letter is not measured. |
+| AI discharge and referral letters, AI handover draft | The drafting path exists and falls back to writing by hand; the quality of a model-written letter or handover is not measured. |
+| Medicines round | The timing words were tested on written examples, not on a real ward's prescriptions; no clinician has reviewed the due and early rules. |
+| Imaging interface (DICOMweb) | Synthetic studies built by the tests only; never a real scanner, gateway or PACS. |
+| Analyser bridge (MLLP) | Its own self-test only; never a real analyser. |
+| Printed prescription | Checked in the browser's print mode; never printed on paper. English only. |
 | HL7 interfaces | Hand-written and self-generated messages only; never exchanged with a real laboratory system or hospital system. |
 | Docker | The app and database containers were run; the AI container, a TLS proxy and a Linux server were not. |
-| Backup | One backup and restore on the development database. No schedule, no encryption, no off-site copy. |
+| Backup | Plain and encrypted backups restored on the development database. No schedule was left running and there is no off-site copy. |
 | Hindi and other languages | Hindi output was read by the developer, not a fluent clinician; five other languages were not reviewed. |
 | Two-step sign-in and recovery codes | Covered by unit tests; the recovery-code sign-in has not been driven through a browser test. |
 
@@ -48,8 +56,8 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 
 | Check | Result |
 | --- | --- |
-| `npm run check` (lint, types, unit tests) | clean, 162 tests passing |
-| `bash scripts/test-db.sh` | 21 of 21 on a freshly created, migrated and seeded database |
+| `npm run check` (lint, types, unit tests) | clean, 205 tests passing |
+| `bash scripts/test-db.sh` | 37 of 37 on a freshly created, migrated and seeded database |
 | `npm run test:e2e` | 27 of 27 in Chrome against the production build (the AI draft test ran with the local model) |
 | `npm run build` | succeeds |
 | `scripts/smoke.mjs` | 76 of 76 |
@@ -57,6 +65,7 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | Page timings in the browser test | main screens answered in 17 to 41 ms and loaded in under 100 ms, one user, local machine |
 | AI evaluation | unchanged from 1.1, see [AI.md](AI.md) |
 | Security review of the 1.2.0 code | 23 findings, none critical: 20 fixed, 1 partly, 2 open; 2 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
+| Security review of the 1.3.0 code | 11 findings, none critical: 9 fixed, 1 partly, 1 accepted; see [SECURITY.md](SECURITY.md) |
 | GitHub checks | run on the pull request; read the result there |
 
 ## Not checked
@@ -74,7 +83,8 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 - An administrator can create or reset accounts, and so could sign in as someone else; it is audited. Password reset to the owner by email or SMS is not built.
 - The laboratory, pharmacy and ward lists are audited as one list view, not per patient shown.
 - DICOM: uncompressed greyscale single-frame files only; images are stored in the database.
-- Outside laboratory results in a different unit are refused, not converted.
+- Outside laboratory results are converted only for the listed unit pairs; any other unit is refused.
+- The medicines round works from the interval since the last dose, not from fixed round times, and has no second-nurse check for high-risk medicines.
 - A stock batch is offered only when the prescription names the strength exactly as the shelf item does.
 - Billing has no tax, insurance claims, refunds or credit notes.
 - One clinic per installation; appointment times use the server's time zone.
@@ -88,14 +98,16 @@ Details and order in [ROADMAP.md](ROADMAP.md).
 - ABDM / ABHA integration beyond storing the ABHA number (needs the owner's sandbox registration)
 - A bundled speech model for dictation
 - Compressed, colour and multi-frame DICOM; receiving studies from a scanner or PACS
-- MLLP listener; automatic sending of orders and admission messages
-- Designed print layouts for prescriptions, summaries and bills; reminders by SMS or WhatsApp
-- Insurance claims, purchase orders, theatre lists, nursing care plans, medication administration record
+- DICOM query and retrieve; automatic sending of orders and admission messages
+- Designed print layouts for visit summaries, discharge summaries and bills; printed sheets in Hindi or Telugu; reminders by SMS or WhatsApp
+- Insurance claims, tax invoices, refunds, purchase orders, theatre lists, nursing care plans
 - Care-team access, multi-clinic support
-- Monitoring and alerting, scheduled encrypted backups
+- Monitoring and alerting, off-site copies of backups, password reset by email or SMS
 - Fine-tuned models (no consented data exists to train on)
 
 ## Needs the owner
+
+The exact steps, sources, costs and implications of the first four are in [OWNER-DECISIONS.md](OWNER-DECISIONS.md).
 
 - Approve the download of a speech-to-text model (name, source and size will be stated first) so dictation can be measured.
 - Approve the download of licensed sample radiology images, so the viewer can be tried on real anatomy.
