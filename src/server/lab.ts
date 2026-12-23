@@ -118,9 +118,10 @@ export async function importHl7(actor: Actor, raw: unknown) {
   const skipped = [...m.skipped], notFiled = [...m.notFiled];
   const usable = m.observations.flatMap((o) => {
     const known = knownTest(o.name, o.system === "LN" ? o.code : undefined);
-    if (!known || sameUnit(o.unit, known.unit)) return [{ ...o, notes: undefined as string | undefined }];
+    const early = o.preliminary ? "Preliminary: the laboratory has not marked this result final." : undefined;
+    if (!known || sameUnit(o.unit, known.unit)) return [{ ...o, notes: early }];
     const c = convertToCatalogue(known, o.value, o.unit); // only pairs on the published list; the original value goes into the note
-    if (c) return [{ ...o, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: c.note }];
+    if (c) return [{ ...o, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: [early, c.note].filter(Boolean).join(" ") }];
     const why = `reported in "${o.unit || "no unit"}", this record uses ${known.unit} and that unit is not converted; enter it by hand`;
     skipped.push(`${o.name}: ${why}`);
     notFiled.push({ name: o.name, reason: why });
@@ -151,8 +152,9 @@ export async function importHl7(actor: Actor, raw: unknown) {
     if (order) {
       // The order closes only when every test it asked for has a result; a partial message leaves the rest on the bench queue.
       const have = new Set([...(await tx.labResult.findMany({ where: { orderId: order.id }, select: { testName: true } })), ...(await tx.labReport.findMany({ where: { orderId: order.id, status: { not: "PRELIMINARY" } }, select: { testName: true } }))].map((x) => x.testName));
-      open = !order.tests.every((t) => have.has(t));
-      await tx.labOrder.update({ where: { id: order.id }, data: { collectedAt: order.collectedAt ?? saved[0]?.collectedAt ?? now, ...(open ? { status: "COLLECTED" } : { status: "RESULTED", resultedAt: now }) } });
+      open = m.partial || !order.tests.every((t) => have.has(t)); // a test the laboratory marked unfinished keeps the order open
+      // Only an order still waiting is touched: one cancelled while this message was being read stays cancelled
+      await tx.labOrder.updateMany({ where: { id: order.id, status: { in: ["ORDERED", "COLLECTED"] } }, data: { collectedAt: order.collectedAt ?? saved[0]?.collectedAt ?? now, ...(open ? { status: "COLLECTED" } : { status: "RESULTED", resultedAt: now }) } });
     }
     return saved;
   }).catch((e: { code?: string }) => {
@@ -165,7 +167,8 @@ export async function importHl7(actor: Actor, raw: unknown) {
 
 export const RESULTS_PAGE = 50;
 const who = { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } as const;
-const paging = (page: number) => ({ skip: (Math.max(1, Math.floor(page) || 1) - 1) * RESULTS_PAGE, take: RESULTS_PAGE });
+// shortcut: pages by position; an item dealt with meanwhile moves the rest up one. Fine for hundreds; use keyset paging for thousands.
+const paging = (page: number) => ({ skip: (Math.min(Math.max(1, Math.floor(page) || 1), 10_000) - 1) * RESULTS_PAGE, take: RESULTS_PAGE });
 
 /**
  * Results an outside laboratory sent that could not be filed, oldest first, until someone records what was done about

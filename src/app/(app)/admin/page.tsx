@@ -61,6 +61,7 @@ async function Users() {
                   {u.mustChangePassword && <Pill tone="amber">temporary password</Pill>}
                   {u.totpEnabledAt && <Pill tone="green">two-step</Pill>}
                   {u.unconfirmed && <Pill tone="amber">not confirmed: cannot sign in</Pill>}
+                  {u.openedByOne && <span title="This account can confirm account requests, and no second person confirmed it when it was opened. Check that it belongs to the person named."><Pill tone="slate">opened by one person</Pill></span>}
                   {u.waiting.length > 0 && <Pill tone="amber">waiting for a second person</Pill>}
                 </td>
                 <td className="space-x-2 text-right">

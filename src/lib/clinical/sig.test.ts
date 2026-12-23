@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DOSE_UNITS, FREQUENCIES, ROUTES, parseTimes, sigFrequency, sigOf, sigProblem, sigText, sigTextIn, type Sig } from "./sig";
-import { alertClass, highAlert, slotStatus, UNRECOGNISED } from "./nursing";
-import { checkPrescription, COMMON_GENERICS, nameForChecks, recognised } from "./medSafety";
+import { alertClass, highAlert, ROUTE_NOT_WRITTEN, slotStatus, UNRECOGNISED } from "./nursing";
+import { checkPrescription, COMMON_GENERICS, ingredients, membersOf, nameForChecks, recognised } from "./medSafety";
 
 const sig = (over: Partial<Sig> = {}): Sig => ({ doseAmount: 500, doseUnit: "mg", route: "ORAL", frequency: "TDS", scheduledTimes: ["06:00", "14:00", "22:00"], asNeeded: false, ...over });
 
@@ -185,5 +185,36 @@ describe("which doses need a second check", () => {
     expect(alertClass({ drug: "Morphine 10 mg", recognised: true, declared: false })).toBe("opioid");
     expect(alertClass({ drug: "Painex Forte", genericName: "tramadol + paracetamol", recognised: true, declared: false })).toBe("opioid");
     expect(alertClass({ drug: "Painex Forte", genericName: "aceclofenac", recognised: true })).toBeNull();
+  });
+});
+
+describe("what the independent review of 1.5 found, kept fixed", () => {
+  it("reads every medicine in a combination, and a strength per dose is not a second medicine", () => {
+    expect(ingredients("Paracetamol 500mg + Phenytoin 100mg")).toEqual(["paracetamol", "phenytoin"]);
+    expect(recognised("Paracetamol 500mg + Phenytoin 100mg"), "one part nothing knows makes the whole name unknown").toBe(false);
+    expect(ingredients("Paracetamol 325 + Ibuprofen 400")).toEqual(["paracetamol", "ibuprofen"]);
+    expect(ingredients("Amoxicillin 500 mg/Clavulanate 125 mg")).toEqual(["amoxicillin", "clavulanate"]);
+    expect(ingredients("Salbutamol 100 mcg/dose inhaler")).toEqual(["salbutamol"]);
+    expect(ingredients("Paracetamol 120 mg/5 mL syrup")).toEqual(["paracetamol"]);
+    expect(ingredients("Insulin 30/70")).toEqual(["insulin"]);
+  });
+  it("knows a high-alert medicine by a brand name the rules map, and every opioid and anticoagulant they know", () => {
+    expect(highAlert("Coumadin 5 mg tablet")).toBe("anticoagulant");
+    expect(highAlert("Hydrocodone 5 mg tablet")).toBe("opioid");
+    for (const name of [...membersOf("opioid"), ...membersOf("anticoagulant")]) expect(highAlert(`${name} 5 mg tablet`), name).not.toBeNull();
+    expect(alertClass({ drug: "Coumadin 5 mg tablet", genericName: "paracetamol", recognised: true, declared: false }), "not declared away by a wrong ingredient").toBe("anticoagulant");
+  });
+  it("handles a medicine that is dangerous by injection as injected when nobody wrote how it is given", () => {
+    expect(highAlert("Potassium chloride", "20 mmol twice a day")).toBe(`injected potassium: ${ROUTE_NOT_WRITTEN}`);
+    expect(highAlert("Digoxin 250 micrograms", "once a day")).toBe(`injected digoxin: ${ROUTE_NOT_WRITTEN}`);
+    expect(highAlert("Potassium chloride", "20 mmol twice a day", "ORAL")).toBeNull();
+    expect(highAlert("Potassium chloride 600 mg tablet", "twice a day")).toBeNull();
+    expect(highAlert("Potassium chloride", "20 mmol", "IV")).toBe("injected potassium");
+  });
+  it("refuses two times of day closer than an hour, across midnight too", () => {
+    expect(sigProblem(sig({ frequency: "BD", scheduledTimes: ["08:00", "08:01"] }))).toMatch(/hour apart/);
+    expect(sigProblem(sig({ frequency: "BD", scheduledTimes: ["23:30", "00:15"] }))).toMatch(/hour apart/);
+    expect(sigProblem(sig({ frequency: "BD", scheduledTimes: ["08:00", "20:00"] }))).toBeNull();
+    expect(sigProblem(sig({ frequency: "OD", scheduledTimes: ["08:00"] }))).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { VITALS } from "@/lib/clinical/catalog";
-import { checkPrescription, blocking } from "@/lib/clinical/medSafety";
+import { checkPrescription, blocking, nameForChecks } from "@/lib/clinical/medSafety";
 import { doseStatus, FLUID_ROUTES, fluidBalance, frequencyOf, isIntake, slotStatus, tooEarly, urineOutput, type FluidRoute, CHECK_VALID_MINUTES, describeFrequency, UNRECOGNISED } from "@/lib/clinical/nursing";
 import { FREQUENCIES, sigFrequency, sigOf, sigText } from "@/lib/clinical/sig";
 import { alertClasses } from "@/server/formulary";
@@ -38,7 +38,10 @@ function reading(m: Med, start: Date, lastHandled: Date | undefined, lastGiven: 
   const status = sig && !sig.asNeeded && every && sig.scheduledTimes.length
     ? slotStatus(sig.scheduledTimes, every, new Date(Math.max(start.getTime(), m.authoredOn.getTime())), lastHandled, lastGiven, now)
     : doseStatus(frequency, lastHandled, lastGiven, now);
-  return { status, readAs: sig ? sigText(sig) : describeFrequency(frequency), structured: !!sig };
+  // A course written for a number of days stops being due when those days are over
+  const ended = sig?.durationDays ? new Date(m.authoredOn.getTime() + sig.durationDays * DAY) : undefined;
+  if (ended && ended <= now) return { status: { state: "done" } as ReturnType<typeof doseStatus>, readAs: sigText(sig!), structured: true, ended };
+  return { status, readAs: sig ? sigText(sig) : describeFrequency(frequency), structured: !!sig, ended: undefined };
 }
 const alertWords = (klass: string) => (klass === UNRECOGNISED ? "its name is not one this system recognises, so it is handled as high-alert until a prescriber or pharmacist says what it is" : klass);
 
@@ -52,7 +55,8 @@ async function stayOf(actor: Actor, stayId: string) {
 
 /** An allergy on file that names this drug or its class. Only allergies: interactions were judged when it was prescribed. */
 // The same line as prescribing draws: the "moderate" cephalosporin-with-penicillin caution does not stop a dose, a documented or same-class allergy does.
-const allergyTo = (drug: string, allergies: string[]) => blocking(checkPrescription(drug, { activeMedications: [], conditionCodes: [], allergies })).find((a) => a.kind === "allergy");
+const allergiesTo = (drug: string, allergies: string[]) => blocking(checkPrescription(drug, { activeMedications: [], conditionCodes: [], allergies })).filter((a) => a.kind === "allergy");
+const allergyTo = (drug: string, allergies: string[]) => allergiesTo(drug, allergies)[0];
 
 const liveSince = (now: Date) => new Date(now.getTime() - CHECK_VALID_MINUTES * 60_000);
 
@@ -71,17 +75,19 @@ export async function nursingChart(actor: Actor, stayId: string) {
   ]);
   const checks = await db.doseCheck.findMany({ where: { admissionId: stay.id, usedAt: null, OR: [{ checkedAt: null, requestedAt: { gte: liveSince(now) } }, { checkedAt: { gte: liveSince(now) } }] }, orderBy: { requestedAt: "desc" } });
   const classes = await alertClasses(db, meds);
+  const earlier = await db.medicationAdministration.findMany({ where: { medicationRequestId: { in: meds.map((m) => m.id) }, status: "GIVEN", admissionId: { not: stay.id } }, orderBy: { recordedAt: "desc" }, distinct: ["medicationRequestId"], select: { medicationRequestId: true, recordedAt: true } });
   const lines = meds.map((m, k) => {
     const mine = doses.filter((d) => d.medicationRequestId === m.id);
     const given = mine.filter((d) => d.status === "GIVEN");
-    const { status, readAs, structured } = reading(m, stay.admittedAt, mine[0]?.recordedAt, given[0]?.recordedAt, now);
+    // A dose given during an earlier stay still counts as given: a single dose is not due again because the patient came back
+    const { status, readAs, structured, ended } = reading(m, stay.admittedAt, mine[0]?.recordedAt, given[0]?.recordedAt ?? earlier.find((d) => d.medicationRequestId === m.id)?.recordedAt, now);
     const check = checks.find((c) => c.medicationRequestId === m.id);
     return {
       id: m.id, drug: m.medicationDisplay, instruction: m.dosageInstruction, state: status.state, dueAt: status.dueAt, early: tooEarly(status, now),
-      readAs, structured, highAlert: classes[k] && alertWords(classes[k]!), unrecognised: classes[k] === UNRECOGNISED, basis: m.highAlertBasis,
+      readAs, structured, ended, highAlert: classes[k] && alertWords(classes[k]!), unrecognised: classes[k] === UNRECOGNISED, basis: m.highAlertBasis,
       check: check && { id: check.id, askedBy: check.requestedByName, askedAt: check.requestedAt, askedByMe: check.requestedById === actor.id, checkedBy: check.checkedByName, checkedAt: check.checkedAt, checkedByMe: check.checkedById === actor.id },
       lastGiven: given[0] && { at: given[0].recordedAt, by: given[0].recordedByName }, givenIn24h: given.filter((d) => d.recordedAt.getTime() > now.getTime() - DAY).length,
-      allergy: allergyTo(m.medicationDisplay, ctx.allergies)?.title,
+      allergy: allergyTo(nameForChecks(m.medicationDisplay, m.genericName), ctx.allergies)?.title, // what the brand contains, not only how it is written
     };
   });
   const rows = fluids.map((f) => ({ route: f.route, volumeMl: f.volumeMl, at: f.at }));
@@ -116,16 +122,19 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
     if (locked.length === 0) throw new AppError("That prescription is no longer active. Reload the page.", 409);
     const med = await tx.medicationRequest.findUniqueOrThrow({ where: { id: medicationRequestId }, select: MED });
     if (i.status === "GIVEN") {
-      const allergy = allergyTo(med.medicationDisplay, allergies);
-      // The prescriber's own documented override of this alert is on the prescription. Then the dose can be charted, with the nurse's reason, so the record shows what was really given.
+      const found = allergiesTo(nameForChecks(med.medicationDisplay, med.genericName), allergies);
+      // The prescriber's own documented override of an alert is on the prescription. Then the dose can be charted, with the nurse's reason, so the record shows what was really given.
+      // Every alert is looked at: one the prescriber overrode does not hide another recorded since.
+      const allergy = found.find((a) => !(med.note?.startsWith("Safety override by") && med.note.includes(a.title))) ?? found[0];
       const overridden = !!allergy && !!med.note?.startsWith("Safety override by") && med.note.includes(allergy.title);
       if (allergy && !overridden) throw new AppError(`Not recorded. ${allergy.title}. Do not give it; ask the prescriber to review the prescription, and record the dose as held.`, 409);
       if (allergy && !i.reason) throw new AppError(`${allergy.title}. The prescriber overrode this alert when prescribing. To record the dose as given, write the reason, for example that you confirmed it with the prescriber.`, 409);
       const [last, lastGiven] = await Promise.all([
         tx.medicationAdministration.findFirst({ where: { admissionId: stay.id, medicationRequestId }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true } }),
-        tx.medicationAdministration.findFirst({ where: { admissionId: stay.id, medicationRequestId, status: "GIVEN" }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true, recordedByName: true } }),
+        tx.medicationAdministration.findFirst({ where: { medicationRequestId, status: "GIVEN" }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true, recordedByName: true } }), // in any stay
       ]);
-      const { status } = reading(med, stay.admittedAt, last?.recordedAt, lastGiven?.recordedAt);
+      const { status, ended } = reading(med, stay.admittedAt, last?.recordedAt, lastGiven?.recordedAt);
+      if (ended) throw new AppError(`This course of ${med.durationDays} day(s) ended on ${ended.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}. If it should continue, ask the prescriber to prescribe it again.`, 409);
       if (status.state === "done") throw new AppError(`This single dose was already given by ${lastGiven!.recordedByName}.`, 409);
       if (tooEarly(status) && !i.reason) throw new AppError(`The last dose was given at ${lastGiven!.recordedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} by ${lastGiven!.recordedByName}, so this one is early. If the prescriber asked for it, give the reason.`, 409);
       const [klass] = await alertClasses(tx, [med]);

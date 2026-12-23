@@ -26,7 +26,7 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
               <li key={l.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-medium">{l.drug}{l.instruction && <span className="font-normal"> · {l.instruction}</span>}</p>
-                  <Pill tone={STATE[l.state][0]}>{STATE[l.state][1]}{l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}</Pill>
+                  <Pill tone={l.ended ? "slate" : STATE[l.state][0]}>{l.ended ? "course ended" : STATE[l.state][1]}{l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}</Pill>
                 </div>
                 <p className="hint">{l.lastGiven ? `Last given ${formatDateTime(l.lastGiven.at)} by ${l.lastGiven.by}` : "Not given yet during this stay"}{l.givenIn24h > 0 ? ` · ${l.givenIn24h} dose${l.givenIn24h === 1 ? "" : "s"} in the last 24 hours` : ""}</p>
                 <p className="hint">{l.structured ? "Prescribed as: " : "The round reads this as: "}<strong className={l.state === "unscheduled" ? "text-amber-800" : undefined}>{l.readAs}</strong>{l.state === "unscheduled" ? ". It will not be called due or overdue: follow the prescription, and ask the prescriber to write the timing plainly." : ". If that is not what was prescribed, ask the prescriber to rewrite it."}</p>

@@ -10,6 +10,8 @@ export interface Hl7Observation {
   low?: number;
   high?: number;
   at?: Date;
+  /** The laboratory has not marked this result final (OBX-11 P or S, or its test is unfinished). */
+  preliminary?: boolean;
 }
 
 export interface Hl7Result {
@@ -24,6 +26,8 @@ export interface Hl7Result {
   notFiled: { name: string; reason: string }[];
   /** Results in words, one report for each test requested: cultures with organisms and sensitivities, microscopy, any text result. Kept whole. */
   reports: Hl7Report[];
+  /** The laboratory marked a test as not finished (OBR-25): the order stays open whatever arrived. */
+  partial: boolean;
 }
 
 export interface Hl7Report {
@@ -36,7 +40,7 @@ export interface Hl7Report {
   at?: Date;
 }
 
-import { isSusceptibility, MAX_REPORT_TEXT } from "./labReport";
+import { isolatesSchema, isSusceptibility, MAX_REPORT_TEXT } from "./labReport";
 
 export class Hl7Error extends Error {}
 
@@ -96,26 +100,31 @@ export function parseOru(text: string): Hl7Result {
 
   // Results in words are gathered into one report for each test requested (OBR). A sensitivity panel is its own OBR
   // whose OBR-26 points at the organism it belongs to (HL7 v2.5.1, chapter 7, parent result): by sub-id, else by name.
-  type Draft = Hl7Report & { lines: string[]; subIds: Map<string, number> };
+  type Draft = Hl7Report & { lines: string[]; subIds: Map<string, number>; orderIds: string[] };
+  type Organism = Draft["isolates"][number];
   const drafts: Draft[] = [];
-  let current: Draft | undefined, parent: { subId: string; name: string } | undefined, pendingObr: string[] | undefined;
+  let current: Draft | undefined, parent: { subId: string; name: string; order: string[] } | undefined, pendingObr: string[] | undefined;
+  let panel: Organism | undefined, obrStatus = "", partial = false;
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   const specimen = comp(seg("SPM")[0]?.[4], 2) || comp(seg("SPM")[0]?.[4], 1) || undefined;
   const draftFor = (o: string[] | undefined): Draft => {
-    const d: Draft = { testName: (comp(o?.[4], 2) || comp(o?.[4], 1) || "Laboratory report").slice(0, 120), specimen: (specimen || comp(o?.[15], 2) || comp(o?.[15], 1) || undefined)?.slice(0, 120), status: "FINAL", text: "", isolates: [], flagged: false, at: hl7Date(o?.[7] ?? "") ?? obrTime, lines: [], subIds: new Map() };
+    const d: Draft = { testName: (comp(o?.[4], 2) || comp(o?.[4], 1) || "Laboratory report").slice(0, 120), specimen: (specimen || comp(o?.[15], 2) || comp(o?.[15], 1) || undefined)?.slice(0, 120), status: "FINAL", text: "", isolates: [], flagged: false, at: hl7Date(o?.[7] ?? "") ?? obrTime, lines: [], subIds: new Map(), orderIds: [comp(o?.[2], 1), comp(o?.[3], 1)].filter(Boolean) };
     drafts.push(d);
     return d;
   };
-  const organismFor = (): Draft["isolates"][number] => {
-    // The organism a sensitivity belongs to: the parent the panel names, else the only organism in the message
-    for (const d of drafts) {
-      const i = parent?.subId ? d.subIds.get(parent.subId) : undefined;
-      if (i !== undefined) return d.isolates[i];
-      const byName = parent?.name ? d.isolates.find((x) => x.organism.toLowerCase() === parent!.name.toLowerCase()) : undefined;
-      if (byName) return byName;
-    }
+  const organismFor = (): Organism => {
+    // The organism a sensitivity belongs to is the one its panel's parent result names. Two cultures in one message can
+    // both number their first organism 1, so a sub-id counts only where the name agrees and, when the panel names its
+    // parent test (OBR-29), only within that test. One that fits two organisms is not guessed.
+    const within = parent?.order.length ? drafts.filter((d) => d.orderIds.some((id) => parent!.order.includes(id))) : [];
+    const pool = within.length ? within : drafts;
+    const bySub = parent?.subId ? pool.flatMap((d) => { const i = d.subIds.get(parent!.subId); return i === undefined ? [] : [d.isolates[i]]; }).filter((x) => !parent!.name || same(x.organism, parent!.name)) : [];
+    if (bySub.length === 1) return bySub[0];
+    const byName = parent?.name ? pool.flatMap((d) => d.isolates).filter((x) => same(x.organism, parent!.name)) : [];
+    if (bySub.length === 0 && byName.length === 1) return byName[0];
     const all = drafts.flatMap((d) => d.isolates);
     if (all.length === 1 && !parent?.name) return all[0];
-    const home = drafts.find((d) => d.isolates.length) ?? current ?? draftFor(undefined);
+    const home = pool.find((d) => d.isolates.length) ?? current ?? draftFor(undefined);
     const made = { organism: parent?.name || "Organism not named with these sensitivities", susceptibilities: [] };
     home.isolates.push(made);
     home.flagged = true;
@@ -126,7 +135,10 @@ export function parseOru(text: string): Hl7Result {
     const f = line.split(fs);
     if (f[0] === "OBR") {
       const isChild = !!(f[26] ?? "").trim() || !!(f[29] ?? "").trim();
-      parent = isChild ? { subId: comp(f[26], 2), name: comp(f[26], 3) } : undefined;
+      parent = isChild ? { subId: comp(f[26], 2), name: comp(f[26], 3), order: [comp(f[29], 1), comp(f[29], 2)].filter(Boolean) } : undefined;
+      panel = undefined; // each panel finds its organism once
+      obrStatus = (f[25] ?? "").trim();
+      if (["P", "A", "I", "S", "R", "O"].includes(obrStatus)) partial = true;
       current = isChild ? current : undefined; // a child panel adds to the reports already open; a new test starts its own on first use
       if (!isChild) pendingObr = f;
       continue;
@@ -135,17 +147,21 @@ export function parseOru(text: string): Hl7Result {
     const obx = f;
     const name = (comp(obx[3], 2) || comp(obx[3], 1) || "unnamed").slice(0, 120);
     const raw = unescape(obx[5] ?? "").trim();
-    const status = (obx[11] ?? "").trim();
+    // A result line with no status of its own takes its test's: under a test not yet final, it is preliminary
+    const status = (obx[11] ?? "").trim() || (["P", "A", "I", "S", "R", "O"].includes(obrStatus) ? "P" : "");
+    const early = status === "P" || status === "S";
     const flag = comp(obx[8], 1).toUpperCase();
-    if (["X", "D", "W", "I", "N"].includes(status)) { skip(name, `not a final result (status ${status})`); continue; }
+    if (["X", "D", "W", "I", "N", "O", "R"].includes(status)) { skip(name, `not a final result (status ${status})`); continue; }
     if (isSusceptibility(flag)) {
       const value = raw.split(cs).join(""); // a structured number (">^32") reads as the laboratory printed it
       const mic = value ? `${value} ${comp(obx[6], 1)}`.trim().slice(0, 40) : "";
-      organismFor().susceptibilities.push({ antibiotic: name.slice(0, 80), result: flag as "S" | "I" | "R" | "SDD" | "NS", mic: mic || undefined });
+      (panel ??= organismFor()).susceptibilities.push({ antibiotic: name.slice(0, 80), result: flag as "S" | "I" | "R" | "SDD" | "NS", mic: mic || undefined });
       continue;
     }
     if (/^-?\d+(?:\.\d+)?$/.test(raw)) {
-      observations.push({ code: comp(obx[3], 1), name, system: comp(obx[3], 3), value: Number(raw), unit: comp(obx[6], 1), ...hl7Range(unescape(obx[7] ?? "")), at: hl7Date(obx[14] ?? "") ?? obrTime });
+      // A preliminary number is filed, as it always was, but marked, and it never closes the order
+      if (early) partial = true;
+      observations.push({ code: comp(obx[3], 1), name, system: comp(obx[3], 3), value: Number(raw), unit: comp(obx[6], 1), ...hl7Range(unescape(obx[7] ?? "")), at: hl7Date(obx[14] ?? "") ?? obrTime, preliminary: early || undefined });
       continue;
     }
     const type = (obx[2] ?? "").trim();
@@ -153,7 +169,7 @@ export function parseOru(text: string): Hl7Result {
     if (type === "NM" || type === "SN") { skip(name, `"${raw.slice(0, 240)}" is not a plain number`); continue; }
     if (!raw) continue; // a result line with nothing in it
     current ??= draftFor(pendingObr);
-    if (status === "P") current.status = "PRELIMINARY";
+    if (early) { current.status = "PRELIMINARY"; partial = true; }
     else if (status === "C" && current.status !== "PRELIMINARY") current.status = "CORRECTED";
     if (["A", "AA", "H", "HH", "L", "LL", "POS"].includes(flag)) current.flagged = true;
     const coded = comp(obx[5], 2) || comp(obx[5], 1);
@@ -165,9 +181,12 @@ export function parseOru(text: string): Hl7Result {
     }
     current.lines.push(`${name}: ${type === "CE" || type === "CWE" ? coded : raw}`);
   }
-  const reports: Hl7Report[] = drafts.map(({ lines: l, subIds, ...d }) => {
-    void subIds;
-    const text = l.join("\n");
+  const reports: Hl7Report[] = drafts.map(({ lines: l, subIds, orderIds, ...raw }) => {
+    void subIds; void orderIds;
+    // Organisms the table cannot hold (more than it takes, or a name too short or too long) are written into the report instead: nothing the laboratory sent is dropped
+    const fits = isolatesSchema.safeParse(raw.isolates);
+    const d = fits.success ? raw : { ...raw, isolates: [], flagged: true };
+    const text = [...l, ...(fits.success ? [] : ["Organisms and sensitivities as sent:", ...raw.isolates.flatMap((x) => [x.organism, ...x.susceptibilities.map((y) => `  ${y.antibiotic} ${y.result}${y.mic ? ` ${y.mic}` : ""}`)])])].join("\n");
     // A report too long to keep whole is cut with a mark, and flagged so it is read against the laboratory's own copy
     return text.length > MAX_REPORT_TEXT ? { ...d, flagged: true, text: `${text.slice(0, MAX_REPORT_TEXT - 80)}\n… (cut short: read the laboratory's own report)` } : { ...d, text };
   });
@@ -180,6 +199,7 @@ export function parseOru(text: string): Hl7Result {
     skipped,
     notFiled,
     reports,
+    partial,
   };
 }
 

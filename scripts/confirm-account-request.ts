@@ -14,7 +14,13 @@ async function main() {
   const open = (await db.accountRequest.findMany({ where: { userId: user.id, decidedAt: null }, orderBy: { requestedAt: "asc" } })).filter((r) => !requestExpired(r.requestedAt));
   if (!open.length) throw new Error("Nothing is waiting for that account. An administrator must ask first (requests lapse after 72 hours).");
   for (const r of open) {
-    const half = await db.$transaction((tx) => applyAccountRequest(tx, r, { name: "server operator (script)" }));
+    const done = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "AccountRequest" WHERE id = ${r.id} FOR UPDATE`; // someone may be refusing it in the app at this moment
+      const fresh = await tx.accountRequest.findUnique({ where: { id: r.id } });
+      return !fresh || fresh.decidedAt ? null : { half: await applyAccountRequest(tx, fresh, { name: "server operator (script)" }) };
+    });
+    if (!done) { console.log(`${REQUEST_LABEL[r.kind]}: already dealt with by someone else. Nothing was changed.`); continue; }
+    const { half } = done;
     await appendAudit({ type: "update", action: "user.request.confirmed", userName: "server operator (script)", resourceType: "User", resourceId: user.id, outcome: "success", outcomeDescription: `${r.kind}; break-glass confirmation from the command line` });
     console.log(`${REQUEST_LABEL[r.kind]}: confirmed.${half ? ` Second half of the one-time password: ${half}` : ""}`);
   }

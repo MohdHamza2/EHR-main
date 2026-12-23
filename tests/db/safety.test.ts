@@ -238,7 +238,7 @@ describe("a high-alert medicine", () => {
     const order = { drug: "Amoxicillin 500 mg capsule", doseAmount: "500", doseUnit: "mg", route: "ORAL", frequency: "TDS", times: "6, 14:00, 22.00", durationDays: "5", instructions: "with food" };
     expect((await prescribe(doctor(), farhan.id, order)).ok).toBe(true);
     const row = await db.medicationRequest.findFirstOrThrow({ where: { patientId: farhan.id, medicationDisplay: order.drug } });
-    expect(row).toMatchObject({ dosageInstruction: "500 mg by mouth three times a day at 06:00, 14:00 and 22:00 for 5 days; with food", doseAmount: 500, doseUnit: "mg", route: "ORAL", frequency: "TDS", scheduledTimes: ["06:00", "14:00", "22:00"], durationDays: 5, duration: "5 days", genericName: "amoxicillin", highAlert: false });
+    expect(row).toMatchObject({ dosageInstruction: "500 mg by mouth three times a day at 06:00, 14:00 and 22:00 for 5 days; with food", doseAmount: 500, doseUnit: "mg", route: "ORAL", frequency: "TDS", scheduledTimes: ["06:00", "14:00", "22:00"], durationDays: 5, duration: "5 days", genericName: "amoxicillin", highAlert: null });
     const line = (await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === row.id)!;
     expect(line).toMatchObject({ structured: true, highAlert: null, unrecognised: false, readAs: "500 mg by mouth three times a day at 06:00, 14:00 and 22:00 for 5 days" });
     // fields that disagree are refused, not guessed at
@@ -266,6 +266,7 @@ describe("a high-alert medicine", () => {
     const asked = await prescribe(doctor(), farhan.id, unknown);
     expect(asked).toMatchObject({ ok: false, needsIdentity: true });
     expect(await db.medicationRequest.count({ where: { medicationDisplay: unknown.drug } }), "nothing is written until the question is answered").toBe(0);
+    expect(await prescribe(doctor(), farhan.id, { ...unknown, highAlertDeclared: "no" }), '"not high-alert" about a name nothing knows needs the ingredient it is said about').toMatchObject({ ok: false, needsIdentity: true });
     // the prescriber says it is not high-alert: recorded with their name, and the round asks for no check
     expect((await prescribe(doctor(), farhan.id, { ...unknown, generic: "zyxomab", highAlertDeclared: "no" })).ok).toBe(true);
     const plain = await db.medicationRequest.findFirstOrThrow({ where: { medicationDisplay: unknown.drug } });
@@ -305,9 +306,27 @@ describe("a high-alert medicine", () => {
     expect(JSON.stringify(checked.alerts), "the alerts are about the ingredient the list gave").toMatch(/aceclofenac/i);
     expect(await prescribe(doctor(), farhan.id, { ...zerodol, overrideReason: "Short course, kidney function checked this week" })).toMatchObject({ ok: true });
     const listed = await db.medicationRequest.findFirstOrThrow({ where: { medicationDisplay: "Zerodol 100 mg tablet" } });
-    expect(listed).toMatchObject({ genericName: "aceclofenac", highAlert: false, highAlertBasis: "recognised from the clinic's medicine list" });
-    expect((await nursing.recordDose(nurse(), stayId, listed.id, { status: "GIVEN" })).status).toBe("GIVEN");
+    expect(listed, "what the list says is not stored as anyone's decision: it is read again at the bedside").toMatchObject({ genericName: "aceclofenac", highAlert: null, highAlertBasis: "recognised from the clinic's medicine list" });
+    // At the bedside the brand is checked as what it contains: his aspirin allergy covers aceclofenac, the prescriber overrode it, so the nurse gives a reason
+    const confirmed = { status: "GIVEN", reason: "Confirmed with the prescriber" };
+    await expect(nursing.recordDose(nurse(), stayId, listed.id, { status: "GIVEN" })).rejects.toThrow(/Same class as documented allergy.*overrode this alert/);
+    expect((await nursing.recordDose(nurse(), stayId, listed.id, confirmed)).status).toBe("GIVEN");
     expect(await db.auditEvent.count({ where: { action: "formulary.save" } })).toBe(2);
+    // A wrong entry on the list is corrected by removing it: the prescriptions written meanwhile stop being trusted
+    const entry = (await formulary.medicineNames(who.pharmacy, "zerodol")).rows[0];
+    await formulary.removeMedicineName(who.pharmacy, entry.id);
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: listed.id } });
+    await expect(nursing.recordDose(nurse(), stayId, listed.id, confirmed), "the name is unknown again, so it is handled as high-alert").rejects.toThrow(/needs a second check: its name is not one this system recognises/);
+    // What the brand contains counts at the bedside: an allergy recorded after prescribing still stops the dose
+    await formulary.saveMedicineName(who.pharmacy, { name: "Zerodol", generic: "aceclofenac" });
+    const allergy = await db.allergyIntolerance.create({ data: { patientId: farhan.id, code: "aceclofenac", codeDisplay: "Aceclofenac" } });
+    await expect(nursing.recordDose(nurse(), stayId, listed.id, confirmed), "the override was of the aspirin alert, not this one").rejects.toThrow(/allergy to aceclofenac.*Do not give it/i);
+    await db.allergyIntolerance.delete({ where: { id: allergy.id } });
+    // A course written for a number of days is not due after them
+    const course = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "amoxicillin", medicationDisplay: "Amoxicillin 500 mg capsule", dosageInstruction: "500 mg by mouth three times a day at 06:00, 14:00 and 22:00 for 2 days", doseAmount: 500, doseUnit: "mg", route: "ORAL", frequency: "TDS", scheduledTimes: ["06:00", "14:00", "22:00"], durationDays: 2, authoredOn: new Date(Date.now() - 3 * 86_400_000) } });
+    expect((await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === course.id)).toMatchObject({ state: "done", ended: expect.any(Date) });
+    await expect(nursing.recordDose(nurse(), stayId, course.id, { status: "GIVEN" })).rejects.toThrow(/course of 2 day\(s\) ended/);
+    await db.medicationRequest.update({ where: { id: course.id }, data: { status: "STOPPED" } });
     await db.medicationRequest.updateMany({ where: { id: { in: [legacy.id, listed.id] } }, data: { status: "STOPPED" } });
   });
 });

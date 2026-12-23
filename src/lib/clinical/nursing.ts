@@ -14,6 +14,7 @@
 //    verifies separately, and the check is used selectively for high-alert medicines.
 //  - Low urine output: KDIGO Clinical Practice Guideline for Acute Kidney Injury (2012), section 2.1.2, stage 1:
 //    urine volume below 0.5 mL/kg/h for 6 to 12 hours.
+import { ingredients } from "./medSafety";
 
 export type Frequency = { kind: "scheduled"; everyHours: number } | { kind: "as-needed"; /** the interval the prescriber wrote, as in "every 6 hours as needed" */ minHours?: number } | { kind: "once" };
 
@@ -80,7 +81,7 @@ const INJECTED = /\b(inj|injection|injectable|infusion|iv|ivi|intravenous|intrav
 const HIGH_ALERT: [RegExp, string, injectedOnly?: boolean][] = [
   [/\b(insulin|glargine|detemir|degludec|aspart|lispro|glulisine|lantus|basalog|toujeo|tresiba|levemir|humalog|novorapid|novomix|mixtard|actrapid|huminsulin|insulatard|apidra|ryzodeg)\b/, "insulin"],
   [/\b(warfarin|acenocoumarol|nicoumalone|acitrom|heparin|enoxaparin|clexane|lovenox|dalteparin|fragmin|fondaparinux|apixaban|eliquis|rivaroxaban|xarelto|dabigatran|pradaxa|edoxaban)\b/, "anticoagulant"],
-  [/\b(morphine|fentanyl|alfentanil|remifentanil|oxycodone|hydromorphone|pethidine|meperidine|methadone|buprenorphine|tramadol|codeine|tapentadol|pentazocine)\b/, "opioid"],
+  [/\b(morphine|fentanyl|alfentanil|remifentanil|sufentanil|oxycodone|hydrocodone|hydromorphone|dihydrocodeine|pethidine|meperidine|methadone|buprenorphine|tramadol|codeine|tapentadol|pentazocine|nalbuphine|butorphanol)\b/, "opioid"],
   [/\bmethotrexate\b/, "methotrexate"],
   [/\b(vincristine|vinblastine|etoposide|azathioprine|cyclophosphamide|cisplatin|carboplatin|oxaliplatin|doxorubicin|daunorubicin|paclitaxel|docetaxel|fluorouracil|capecitabine|cytarabine|bleomycin|mercaptopurine)\b/, "chemotherapy"],
   [/\b(propofol|ketamine|thiopentone|thiopental|etomidate)\b/, "anaesthetic"],
@@ -99,10 +100,16 @@ const INJECTED_ROUTES = ["IV", "IM", "SC", "EPIDURAL", "INTRATHECAL"];
 /** The high-alert class of a medicine from the published lists, or null. `route` is the structured route code, when the prescription has one. */
 export function highAlert(drug: string, instruction: string | null = "", route: string | null = null): string | null {
   if (route && HIGH_ALERT_ROUTES[route]) return HIGH_ALERT_ROUTES[route];
-  const text = `${drug} ${instruction ?? ""}`.toLowerCase().replace(/\bi\.v\./g, "iv");
+  // What a brand contains counts as well as how it is written ("Coumadin" is warfarin)
+  const text = `${drug} ${ingredients(drug).join(" ")} ${instruction ?? ""}`.toLowerCase().replace(/\bi\.v\./g, "iv");
   const injected = (route ? INJECTED_ROUTES.includes(route) : false) || INJECTED.test(text);
-  return HIGH_ALERT.find(([re, , injectedOnly]) => re.test(text) && (!injectedOnly || injected))?.[1] ?? null;
+  // No route in the fields and no word that says how it is given: handled as if injected, so a missing route lets nothing past
+  const unknownRoute = !route && !injected && !NOT_INJECTED.test(text);
+  const hit = HIGH_ALERT.find(([re, , injectedOnly]) => re.test(text) && (!injectedOnly || injected || unknownRoute));
+  return hit ? (hit[2] && !injected ? `${hit[1]}: ${ROUTE_NOT_WRITTEN}` : hit[1]) : null;
 }
+export const ROUTE_NOT_WRITTEN = "route not written";
+const NOT_INJECTED = /\b(tab|tabs|tablet|tablets|cap|caps|capsule|capsules|oral|orally|po|by mouth|syrup|syp|suspension|elixir|sachet|sachets|effervescent|lozenge|drops|cream|ointment|gel|topical|inhaler|nebuli[sz]ed|nebuli[sz]er|suppository|rectal|sr|mr|xr)\b/;
 
 /** What is known about a prescription when the ward asks whether a dose needs a second check. */
 export interface MedicineIdentity {
@@ -122,7 +129,7 @@ export const UNRECOGNISED = "name not recognised";
  * has classified is handled as high-alert, so a brand name cannot slip past the check by being unknown.
  */
 export function alertClass(m: MedicineIdentity): string | null {
-  const listed = highAlert(`${m.genericName ?? ""} ${m.drug}`, m.instruction, m.route);
+  const listed = highAlert(m.drug, m.instruction, m.route) ?? (m.genericName ? highAlert(m.genericName, m.instruction, m.route) : null);
   if (listed) return listed;
   if (m.clinicHighAlert) return "on the clinic's high-alert list";
   if (m.declared === true) return "marked high-alert by the prescriber";

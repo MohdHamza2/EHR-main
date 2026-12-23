@@ -155,6 +155,36 @@ describe("cultures and reports in words", () => {
     "OBX|1|ST|18906-8^Ciprofloxacin^LN|||ug/mL||I|||F",
   ].join("\r");
 
+  const panelFor = (parent: string) => `OBR|9|||50545-3^Susceptibility panel^LN${"|".repeat(22)}11475-1&Organism identified&LN^${parent}`;
+  it("does not put one culture's sensitivities under another culture's organism when both number theirs 1", () => {
+    const two = [...head,
+      "OBR|1|U1||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F",
+      "OBR|2|B1||600-7^Blood culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|SAU^Staphylococcus aureus^L|||A|||F",
+      panelFor("1^Staphylococcus aureus"), "OBX|1|NM|18961-3^Oxacillin^LN||4|ug/mL||R|||F",
+    ];
+    const [urine, blood] = parseOru(two.join("\r")).reports;
+    expect(urine.isolates).toEqual([{ organism: "Escherichia coli", susceptibilities: [] }]);
+    expect(blood.isolates[0].susceptibilities).toEqual([{ antibiotic: "Oxacillin", result: "R", mic: "4 ug/mL" }]);
+    // with nothing but the number to go on, it fits both organisms: shown apart and marked, never guessed
+    const unsure = parseOru([...two.slice(0, -2), panelFor("1"), "OBX|1|NM|18961-3^Oxacillin^LN||4|ug/mL||R|||F", "OBX|2|NM|18928-2^Gentamicin^LN||1|ug/mL||S|||F"].join("\r")).reports;
+    expect(unsure.flatMap((r) => r.isolates).map((i) => [i.organism, i.susceptibilities.length])).toEqual([["Escherichia coli", 0], ["Organism not named with these sensitivities", 2], ["Staphylococcus aureus", 0]]);
+    expect(unsure[0].flagged).toBe(true);
+  });
+  it("writes the organisms into the report when there are more than the table holds, instead of losing them", () => {
+    const many = parseOru([...head, "OBR|1|||6462-6^Wound culture^LN", ...Array.from("abcdefghijkl", (c, i) => `OBX|${i + 1}|CE|11475-1^Organism identified^LN|${i + 1}|X${i}^Organism ${c}${c}^L|||A|||F`), panelFor("12^Organism ll"), "OBX|1|NM|18961-3^Oxacillin^LN||4|ug/mL||R|||F"].join("\r")).reports[0];
+    expect(many).toMatchObject({ isolates: [], flagged: true });
+    expect(many.text).toContain("Organisms and sensitivities as sent:");
+    expect(many.text).toMatch(/Organism ll\n {2}Oxacillin R 4 ug\/mL/);
+  });
+  it("marks a preliminary number, and says the test is not finished so the order stays open", () => {
+    const r = parseOru(MESSAGE);
+    expect(r.partial).toBe(true);
+    expect(r.observations.map((o) => [o.name, !!o.preliminary])).toEqual([["Creatinine", false], ["Potassium", false], ["Sodium", true]]);
+    // a line with no status of its own takes its test's (OBR-25)
+    const underTest = parseOru([...head, `OBR|1|||24323-8^Metabolic panel^LN${"|".repeat(21)}P`, "OBX|1|NM|2951-2^Sodium^LN||139|mmol/L|136-145"].join("\r"));
+    expect(underTest).toMatchObject({ partial: true, observations: [expect.objectContaining({ name: "Sodium", preliminary: true })] });
+    expect(parseOru(culture).partial).toBe(false);
+  });
   it("keeps each organism with the sensitivities the laboratory reported for it, never as numbers in the chart", () => {
     const r = parseOru(culture);
     expect(r.observations).toEqual([]);

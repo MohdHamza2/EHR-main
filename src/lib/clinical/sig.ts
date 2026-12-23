@@ -84,6 +84,9 @@ export function sigProblem(s: Sig): string | null {
   } else if (f?.times) {
     if (s.scheduledTimes.length !== f.times.length) return `Enter ${f.times.length} time(s) of day for "${f.label}", for example ${f.times.join(", ")}.`;
     if (!s.scheduledTimes.every((t) => TIME.test(t)) || new Set(s.scheduledTimes).size !== s.scheduledTimes.length) return "Write each time of day as hours and minutes, for example 08:00, and do not repeat a time.";
+    const mins = s.scheduledTimes.map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))).sort((a, b) => a - b);
+    // Two times minutes apart would let a dose be doubled inside the round's own window
+    if (mins.some((m, i) => ((mins[(i + 1) % mins.length] - m + 1440) % 1440 || 1440) < 60)) return "Times of day must be at least an hour apart.";
   } else if (s.scheduledTimes.length) return "This schedule has no fixed times of day.";
   if (s.durationDays != null && (!Number.isInteger(s.durationDays) || s.durationDays < 1 || s.durationDays > 365)) return "Enter the number of days as a whole number from 1 to 365.";
   return null;

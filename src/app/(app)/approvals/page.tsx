@@ -2,9 +2,9 @@ import { authorize, requireUser } from "@/lib/auth/session";
 import { ROLE_LABEL } from "@/lib/auth/roles";
 import { REQUEST_HOURS, REQUEST_LABEL } from "@/lib/auth/requests";
 import { formatDateTime } from "@/lib/utils";
-import { ActionButton } from "@/components/action-form";
 import { Empty, Pill } from "@/components/tone";
 import { decideAccountRequestAction } from "@/app/actions";
+import { Decide, Decisions } from "./decisions";
 import { accountRequests } from "@/server/admin";
 
 export const metadata = { title: "Account requests" };
@@ -23,6 +23,7 @@ export default async function ApprovalsPage() {
     <div className="mx-auto max-w-4xl space-y-4">
       <h1>Account requests</h1>
       <p className="hint">A new account, a password reset and removing two-step sign-in each need two people: the administrator who asked, and a different administrator or a physician who confirms here. A one-time password is split between the two of you, so nobody can open or take over an account alone. A request lapses after {REQUEST_HOURS} hours.</p>
+      <Decisions action={decideAccountRequestAction}>
       {rows.length === 0 ? <Empty>Nothing is waiting.</Empty> : (
         <ul className="space-y-3">
           {rows.map((r) => (
@@ -36,18 +37,19 @@ export default async function ApprovalsPage() {
               <p className="hint">Asked by {r.requestedByName} on {formatDateTime(r.requestedAt)}. {WHAT[r.kind]}</p>
               <div className="flex flex-wrap gap-2">
                 {r.mine
-                  ? <><span className="hint self-center">You asked for this, so someone else must confirm it.</span><ActionButton action={decideAccountRequestAction.bind(null, r.id, false)} confirm="Withdraw this request? Nothing will be changed.">Withdraw</ActionButton></>
+                  ? <><span className="hint self-center">You asked for this, so someone else must confirm it.</span><Decide value={`refuse:${r.id}`} ask="Withdraw this request? Nothing will be changed.">Withdraw</Decide></>
                   : r.own
                     ? <span className="hint">This is about your own account. Someone else must confirm it.</span>
                     : <>
-                        {!r.expired && <ActionButton variant="default" action={decideAccountRequestAction.bind(null, r.id, true)} confirm={`Confirm: ${(REQUEST_LABEL[r.kind] ?? r.kind).toLowerCase()} for ${r.user.name}? Your name is recorded as the second person.`}>Confirm</ActionButton>}
-                        <ActionButton action={decideAccountRequestAction.bind(null, r.id, false)} confirm="Refuse this request? Nothing will be changed.">Refuse</ActionButton>
+                        {!r.expired && <Decide variant="default" value={`confirm:${r.id}`} ask={`Confirm: ${(REQUEST_LABEL[r.kind] ?? r.kind).toLowerCase()} for ${r.user.name}? Your name is recorded as the second person.`}>Confirm</Decide>}
+                        <Decide value={`refuse:${r.id}`} ask="Refuse this request? Nothing will be changed.">Refuse</Decide>
                       </>}
               </div>
             </li>
           ))}
         </ul>
       )}
+      </Decisions>
     </div>
   );
 }

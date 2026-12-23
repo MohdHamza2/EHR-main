@@ -110,17 +110,22 @@ const ALIASES: Record<string, string[]> = {
 
 /** "Tab. Dolo 650 mg BD" -> ["paracetamol"]; "Amoxicillin 500mg" -> ["amoxicillin"]. */
 export function ingredients(raw: string): string[] {
+  // Each part of a combination is read on its own, so "Paracetamol 500 mg + Phenytoin 100 mg" is two medicines and
+  // not only the first. After a slash, "per dose" and "per 5 mL" are part of a strength, not another medicine.
+  return [...new Set(raw.split("+").flatMap((part) => part.split("/").flatMap((p, i) => (i > 0 && PER_UNIT.test(p.trim().toLowerCase()) ? [] : oneIngredient(p)))))];
+}
+const PER_UNIT = /^(\d|(m?l|k?g|mg|mcg|iu|units?|doses?|day|hours?|hrs?|h|puffs?|actuations?|sprays?|drops?|tab(let)?s?|cap(sule)?s?|vials?|amp(oule)?s?|sachets?|w|v)\b)/;
+function oneIngredient(raw: string): string[] {
   const name = raw
     .toLowerCase()
     .replace(/^\s*(tab|tablet|cap|capsule|inj|injection|syp|syrup)\.?\s+/, "")
     .replace(/[\s(,]*\d.*$/, "") // drop strength and everything after it
     .replace(/\s+(tablet|capsule|injection|syrup|sr|xr|er|cr)s?$/, "")
     .trim();
-  if (!name) return [];
-  if (ALIASES[name]) return ALIASES[name];
-  if (/[+/]/.test(name)) return name.split(/\s*[+/]\s*/).flatMap(ingredients);
-  return [name];
+  return name ? (ALIASES[name] ?? [name]) : [];
 }
+/** The generic names in one of the classes above, for tests that hold two lists against each other. */
+export const membersOf = (cls: string): string[] => CLASSES[cls] ?? [];
 
 /**
  * The name the safety checks read when someone has said what a brand contains (the prescriber, or the clinic's

@@ -74,6 +74,7 @@ export function PrescribeForm({ action }: { action: Action }) {
 
       {state.data?.needsIdentity && (
         <Callout tone="amber" title="This name is not recognised">
+          <p className="text-sm">Say what it contains and whether it is high-alert. To answer &quot;No&quot;, the active ingredient is needed.</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <div><label className="label" htmlFor="generic">Active ingredient</label><input id="generic" name="generic" className="field" placeholder="e.g. aceclofenac + paracetamol" autoComplete="off" /></div>
             <div><label className="label" htmlFor="highAlertDeclared">Is it a high-alert medicine?</label><select id="highAlertDeclared" name="highAlertDeclared" className="field" defaultValue="" required><option value="" disabled>Choose</option><option value="no">No</option><option value="yes">Yes: a second person checks each dose on a ward</option></select></div>

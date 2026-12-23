@@ -274,7 +274,10 @@ export async function resetTwoFactorAction(userId: string): Promise<S> {
   if (!r.ok) return r;
   return { ok: true, message: r.data?.waiting ? "Asked. Two-step sign-in stays on until a second person (another administrator or a physician) confirms it under Account requests." : "Two-step sign-in removed. They sign in with their password and can set it up again." };
 }
-export async function decideAccountRequestAction(id: string, confirm: boolean): Promise<S> {
+export async function decideAccountRequestAction(_: S, form: FormData): Promise<S> {
+  const [what, id] = String(form.get("decision") ?? "").split(":");
+  if (!id || (what !== "confirm" && what !== "refuse")) return { error: "Choose Confirm or Refuse." };
+  const confirm = what === "confirm";
   const r = await attempt((a) => admin.decideAccountRequest(a, id, confirm), { revalidate: "/approvals" });
   if (!r.ok || !r.data) return { error: r.error };
   const d = r.data;

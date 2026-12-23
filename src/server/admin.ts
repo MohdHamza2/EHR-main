@@ -32,7 +32,9 @@ export async function listUsers(actor: Actor) {
   return users.map((u) => {
     const mine = waiting.filter((w) => w.userId === u.id);
     const created = mine.filter((w) => w.kind === "CREATE").at(-1); // the latest decides whether the account may sign in
-    return { ...u, waiting: mine.filter((w) => !w.outcome).map((w) => w.kind), unconfirmed: !!created && created.outcome !== "CONFIRMED" };
+    // An account that can confirm requests, but which no second person confirmed itself (opened while its creator was the only one, or from the server)
+    const openedByOne = !created && (u.role === "ADMIN" || u.role === "PHYSICIAN");
+    return { ...u, waiting: mine.filter((w) => !w.outcome).map((w) => w.kind), unconfirmed: !!created && created.outcome !== "CONFIRMED", openedByOne };
   });
 }
 

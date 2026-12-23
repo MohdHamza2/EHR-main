@@ -25,7 +25,8 @@ export async function alertClasses(client: Client, meds: Prescribed[]): Promise<
       drug: m.medicationDisplay, instruction: m.dosageInstruction, route: m.route,
       genericName: [m.genericName, ...mine.map((n) => n.generic)].filter(Boolean).join(" "),
       declared: m.highAlert,
-      recognised: recognised(m.medicationDisplay) || (!!m.genericName && recognised(m.genericName)) || (written.length > 0 && written.every((w) => mine.some((n) => n.name === w))),
+      // Only the rules and the clinic's list as it stands now say a name is known. A stored ingredient is not proof: it may have come from a list entry since corrected.
+      recognised: recognised(m.medicationDisplay) || (written.length > 0 && written.every((w) => mine.some((n) => n.name === w))),
       clinicHighAlert: mine.some((n) => n.highAlert),
     });
   });
@@ -40,12 +41,15 @@ export async function identifyMedicine(drug: string, instruction: string | null,
   const names = await db.medicineName.findMany({ where: { name: { in: [...written, ...(stated?.generic ? ingredients(stated.generic) : [])] } } });
   const onList = written.length > 0 && written.every((w) => names.some((n) => n.name === w));
   const generic = stated?.generic ?? (onList ? names.map((n) => n.generic).join(" + ") : recognised(drug) ? written.join(" + ") : undefined);
-  const listed = highAlert(`${generic ?? ""} ${names.map((n) => n.generic).join(" ")} ${drug}`, instruction, route);
+  const listed = highAlert(`${generic ?? ""} ${names.map((n) => n.generic).join(" ")} ${written.join(" ")} ${drug}`, instruction, route);
   const known = recognised(drug) || onList || (!!stated?.generic && (recognised(stated.generic) || ingredients(stated.generic).every((g) => names.some((n) => n.name === g))));
   if (listed) return { needsAnswer: false, genericName: generic, highAlert: true, basis: `high-alert: ${listed}` };
-  if (names.some((n) => n.highAlert)) return { needsAnswer: false, genericName: generic, highAlert: true, basis: "on the clinic's high-alert list" };
+  // What the clinic's list or the rules say is not stored as anyone's decision: it is read again at the bedside, so correcting the list corrects every prescription
+  if (names.some((n) => n.highAlert)) return { needsAnswer: false, genericName: generic, highAlert: null, basis: "on the clinic's high-alert list" };
+  // "Not high-alert" about a name nothing knows is accepted only with the ingredient it is said about
+  if (stated?.highAlert === false && !stated.generic && !known) return { needsAnswer: true, genericName: generic, highAlert: null, basis: null };
   if (stated?.highAlert !== undefined) return { needsAnswer: false, genericName: generic, highAlert: stated.highAlert, basis: `${stated.highAlert ? "marked high-alert" : "stated not to be high-alert"} by ${by}${stated.generic ? `, who gave the active ingredient as ${stated.generic}` : ""}` };
-  if (known) return { needsAnswer: false, genericName: generic, highAlert: false, basis: onList ? "recognised from the clinic's medicine list" : stated?.generic ? `active ingredient given as ${stated.generic} by ${by}` : "recognised by the safety rules" };
+  if (known) return { needsAnswer: false, genericName: generic, highAlert: null, basis: onList ? "recognised from the clinic's medicine list" : stated?.generic ? `active ingredient given as ${stated.generic} by ${by}` : "recognised by the safety rules" };
   return { needsAnswer: true, genericName: generic, highAlert: null, basis: null };
 }
 
@@ -55,7 +59,7 @@ const mayKeep = (actor: Actor) => { if (!can(actor, "stock:manage") && !can(acto
 export async function medicineNames(actor: Actor, q = "", page = 1) {
   mayKeep(actor);
   const where = q.trim() ? { OR: [{ name: { contains: q.trim().toLowerCase() } }, { generic: { contains: q.trim(), mode: "insensitive" as const } }] } : {};
-  const [rows, total] = await Promise.all([db.medicineName.findMany({ where, orderBy: { name: "asc" }, skip: (page - 1) * 50, take: 50 }), db.medicineName.count({ where })]);
+  const [rows, total] = await Promise.all([db.medicineName.findMany({ where, orderBy: { name: "asc" }, skip: (Math.min(Math.max(1, Math.floor(page) || 1), 10_000) - 1) * 50, take: 50 }), db.medicineName.count({ where })]);
   return { rows, total, pages: Math.max(1, Math.ceil(total / 50)) };
 }
 
@@ -71,8 +75,9 @@ export async function saveMedicineName(actor: Actor, raw: unknown) {
   const i = nameInput.parse(raw);
   const keys = ingredients(i.name);
   if (keys.length !== 1) throw new AppError("Enter one name, without strength or form. For a combination, add the brand name of the combination.", 400);
+  const before = await db.medicineName.findUnique({ where: { name: keys[0] } });
   const row = await db.medicineName.upsert({ where: { name: keys[0] }, create: { name: keys[0], generic: i.generic.toLowerCase(), highAlert: i.highAlert, addedByName: actor.name }, update: { generic: i.generic.toLowerCase(), highAlert: i.highAlert, addedByName: actor.name, addedAt: new Date(), source: "clinic" } });
-  await audit(actor, { type: "update", action: "formulary.save", resourceType: "MedicineName", resourceId: row.id, detail: `${row.name} = ${row.generic}${row.highAlert ? "; high-alert" : ""}` });
+  await audit(actor, { type: "update", action: "formulary.save", resourceType: "MedicineName", resourceId: row.id, detail: `${row.name} = ${row.generic}${row.highAlert ? "; high-alert" : ""}${before ? ` (was ${before.generic}${before.highAlert ? "; high-alert" : "; not high-alert"})` : ""}` });
   return row;
 }
 
