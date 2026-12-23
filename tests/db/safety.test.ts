@@ -9,6 +9,7 @@ import { workCounts } from "@/server/dashboard";
 import * as ward from "@/server/inpatient";
 import { importHl7, resolveUnfiled, unfiledResults } from "@/server/lab";
 import * as nursing from "@/server/nursing";
+import { ownStays } from "@/server/portal";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
@@ -117,6 +118,19 @@ describe("a high-alert medicine", () => {
     await expect(nursing.requestDoseCheck(nurse(), stayId, plain.id)).rejects.toEqual(status(400));
     expect((await nursing.recordDose(nurse(), stayId, plain.id, { status: "GIVEN" })).status).toBe("GIVEN");
     expect((await nursing.roundSummary(nurse()))[stayId].untimed).toBeGreaterThanOrEqual(1); // "1-0-1" is not read, and the board says so (his seeded inhaler wording is another)
+  });
+});
+
+describe("what a patient sees of a hospital stay", () => {
+  it("shows the discharge summary and follow-up to that patient only, once the stay has ended", async () => {
+    expect(await ownStays(who["farhan.khan"])).toHaveLength(0); // still admitted
+    const stay = await db.admission.findFirstOrThrow({ where: { patientId: farhan.id, status: "ADMITTED" } });
+    await ward.discharge(who["dr.rao"], stay.id, { disposition: "HOME", dischargeSummary: "Admitted for the second-check test. Well on discharge.", followUp: "Clinic in two weeks" });
+    const mine = await ownStays(who["farhan.khan"]);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ followUp: "Clinic in two weeks", dischargedByName: who["dr.rao"].name });
+    expect((await ownStays(who["asha.verma"])).some((s) => s.id === stay.id)).toBe(false);
+    await expect(ownStays(who["dr.rao"])).rejects.toEqual(status(403));
   });
 });
 
