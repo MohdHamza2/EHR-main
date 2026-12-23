@@ -66,7 +66,7 @@ export async function appendAudit(data: Omit<Chained, "id" | "occurredAt">): Pro
 async function requestMeta() {
   try {
     const h = await (await import("next/headers")).headers();
-    return { ipAddress: h.get("x-forwarded-for")?.split(",")[0].trim() ?? null, userAgent: h.get("user-agent")?.slice(0, 300) ?? null };
+    return { ipAddress: h.get("x-forwarded-for")?.split(",").at(-1)?.trim() ?? null /* the entry our own proxy appended; earlier ones are whatever the client sent */, userAgent: h.get("user-agent")?.slice(0, 300) ?? null };
   } catch {
     return {}; // outside a request (tests, scripts)
   }

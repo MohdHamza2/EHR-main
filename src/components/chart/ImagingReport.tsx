@@ -4,8 +4,9 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { Feedback, useFormAction, type FormAction } from "@/components/action-form";
 import type { ActionState } from "@/lib/action";
+import { RateAi } from "@/components/rate-ai";
 
-export interface ImagingDraft { findings: string; impression: string; cautions: string[]; model: string }
+export interface ImagingDraft { findings: string; impression: string; cautions: string[]; model: string; aiId: string }
 
 export function ImagingReport({ save, draft, initial, assistant }: { save: FormAction; draft?: () => Promise<ActionState<ImagingDraft>>; initial: { findings: string; impression: string }; assistant: string }) {
   const { state, pending, form, onSubmit } = useFormAction(save, { keepValues: true });
@@ -28,6 +29,7 @@ export function ImagingReport({ save, draft, initial, assistant }: { save: FormA
           <p className="font-medium">AI draft by {ai.data.model}. It has not been validated for diagnosis and can describe things that are not there.</p>
           <p>Check every sentence against the image, correct it, and sign only what you have seen yourself.</p>
           {ai.data.cautions.length > 0 && <ul className="mt-1 list-disc pl-5 text-xs">{ai.data.cautions.map((c, i) => <li key={i}>{c}</li>)}</ul>}
+          <RateAi key={ai.data.aiId} id={ai.data.aiId} />
         </div>
       )}
       {ai.error && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{ai.error}</p>}

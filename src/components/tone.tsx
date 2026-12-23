@@ -27,6 +27,9 @@ export const PRIORITY_TONE: Record<string, Tone> = { EMERGENCY: "red", URGENT: "
 export const RESULT_TONE: Record<string, Tone> = { critical: "red", high: "amber", low: "amber", normal: "green" };
 export const NEWS_TONE: Record<string, Tone> = { high: "red", medium: "amber", "low-medium": "amber", low: "green" };
 
+export const INVOICE_TONE: Record<string, Tone> = { DRAFT: "slate", ISSUED: "amber", PAID: "green", VOID: "slate" };
+export const INVOICE_LABEL: Record<string, string> = { DRAFT: "draft", ISSUED: "awaiting payment", PAID: "paid", VOID: "cancelled" };
+
 export function Empty({ children }: { children: React.ReactNode }) {
   return <p className="hint py-2">{children}</p>;
 }

@@ -18,10 +18,16 @@ import { ProblemPicker } from "@/components/chart/problem-picker";
 import { ScribePanel } from "@/components/chart/scribe-panel";
 import { TrendChart } from "@/components/chart/trend-chart";
 import * as act from "@/app/actions";
+import { LetterEditor } from "@/components/chart/letter-editor";
+import { DicomViewer } from "@/components/chart/dicom-viewer";
+import { speechReady } from "@/lib/ai/speech";
+import { RESTRICTED } from "@/server/access";
+import { freeBeds, staysOf } from "@/server/inpatient";
+import { referralsOf } from "@/server/referrals";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
 
-const TABS = [["summary", "Summary"], ["vitals", "Vitals"], ["medications", "Medications"], ["results", "Results"], ["imaging", "Imaging"], ["notes", "Notes"], ["record", "Record"]] as const;
+const TABS = [["summary", "Summary"], ["vitals", "Vitals"], ["medications", "Medications"], ["results", "Results"], ["imaging", "Imaging"], ["notes", "Notes"], ["care", "Stays and referrals"], ["record", "Record"]] as const;
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
 const phoneOf = (p: { telecoms: { system: string; value: string }[] }, system: string) => p.telecoms.find((t) => t.system === system)?.value;
 
@@ -64,8 +70,26 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
     );
   }
 
-  const chart = await load(() => loadChart(actor, id));
+  let chart: Chart;
+  try {
+    chart = await load(() => loadChart(actor, id));
+  } catch (e) {
+    if (!(e instanceof AppError) || e.status !== RESTRICTED) throw e;
+    return (
+      <div className="mx-auto max-w-xl space-y-4">
+        <Link href="/patients" className="text-sm font-medium text-primary hover:underline">← Patients</Link>
+        <h1>Restricted record</h1>
+        <Callout tone="amber" title="Opening this record needs a reason">The patient or the clinic has asked for extra privacy on this record. You can open it for their care. Your name, the time and the reason you give are recorded, and the patient can see them.</Callout>
+        <div className="panel">
+          <ActionForm action={act.breakGlassAction.bind(null, id)} submit="Open the record">
+            <div><label className="label" htmlFor="reason">Why do you need this record?</label><input id="reason" name="reason" required minLength={10} maxLength={300} className="field" placeholder="Seeing the patient in clinic today" /></div>
+          </ActionForm>
+        </div>
+      </div>
+    );
+  }
   const d = derive(chart);
+  const stay = chart.admissions[0];
   const tabs = TABS.filter(([t]) => t !== "imaging" || can(actor, "imaging:read"));
   const current = tabs.some(([t]) => t === tab) ? tab : "summary";
 
@@ -74,8 +98,9 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
       <header className="panel space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h1>{chart.firstName} {chart.lastName}</h1>
-          <p className="text-sm tabular-nums">MRN {chart.mrn}</p>
+          <p className="flex items-center gap-2 text-sm tabular-nums">{chart.restricted && <Pill tone="amber">restricted record</Pill>}MRN {chart.mrn}</p>
         </div>
+        {stay && <p className="text-sm"><Pill tone="blue">in hospital</Pill> {stay.bed.ward.name}, bed {stay.bed.label} since {formatDate(stay.admittedAt)} · {stay.reason}{can(actor, "inpatient:read") && <> · <Link href={`/wards/stay/${stay.id}`} className="font-medium text-primary hover:underline">Open stay</Link></>}</p>}
         <p className="text-sm">
           {d.age} years · {chart.gender.toLowerCase()} · born {formatDate(chart.dateOfBirth)}
           {chart.bloodGroup ? ` · blood group ${chart.bloodGroup}` : ""} · speaks {LANGUAGES[chart.preferredLanguage] ?? chart.preferredLanguage}
@@ -101,6 +126,7 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
       {current === "results" && <ResultsTab chart={chart} actor={actor} />}
       {current === "imaging" && <ImagingTab chart={chart} actor={actor} />}
       {current === "notes" && <NotesTab chart={chart} actor={actor} />}
+      {current === "care" && <CareTab chart={chart} actor={actor} />}
       {current === "record" && <RecordTab chart={chart} actor={actor} />}
     </div>
   );
@@ -382,6 +408,7 @@ async function ImagingTab({ chart, actor }: TabProps) {
               {s.status !== "REPORTED" && can(actor, "imaging:write") && <ActionButton action={act.removeImagingAction.bind(null, chart.id, s.id)} confirm="Remove this study and its pictures? Use this only when it was filed against the wrong patient.">Remove</ActionButton>}
             </div>
           </div>
+          {s.source === "DICOM" ? <DicomViewer imageIds={s.images.map((im) => im.id)} label={`${MODALITIES[s.modality as keyof typeof MODALITIES] ?? s.modality} of ${s.bodyPart}`} ct={s.modality === "CT"} /> : <>
           <div className="flex flex-wrap gap-3">
             {s.images.map((im, i) => (
               <a key={im.id} href={`/api/imaging/${im.id}`} target="_blank" rel="noreferrer" className="block rounded border bg-black">
@@ -391,6 +418,8 @@ async function ImagingTab({ chart, actor }: TabProps) {
             ))}
           </div>
           <p className="hint">These are pictures, not diagnostic-quality originals. Report from the original study where one exists.</p>
+          </>}
+          {s.source === "DICOM" && <p className="hint">DICOM study, {s.images.length} image{s.images.length === 1 ? "" : "s"}{s.accessionNumber ? ` · accession ${s.accessionNumber}` : ""}.</p>}
           {s.status === "REPORTED" ? (
             <div className="space-y-2 text-sm">
               <div><h3 className="label">Findings</h3><p className="whitespace-pre-line">{s.findings}</p></div>
@@ -415,6 +444,11 @@ async function ImagingTab({ chart, actor }: TabProps) {
             </div>
             <div><label className="label" htmlFor="images">Pictures</label><input id="images" name="images" type="file" accept="image/png,image/jpeg" multiple required className="field" aria-describedby="images-hint" /><p id="images-hint" className="hint mt-1">Up to 3 PNG or JPEG pictures, 5 MB each: an export from the viewer or a photograph of the film. Check the name on the film matches this patient.</p></div>
           </ActionForm>
+          <h3 className="label mb-2 mt-6">Or upload the original DICOM files</h3>
+          <ActionForm action={act.uploadDicomAction.bind(null, chart.id)} submit="Upload DICOM study" variant="outline">
+            <div><label className="label" htmlFor="dicom-files">DICOM files of one study</label><input id="dicom-files" name="files" type="file" accept=".dcm,.dicom,application/dicom" multiple required className="field" aria-describedby="dicom-hint" /><p id="dicom-hint" className="hint mt-1">Uncompressed greyscale DICOM (X-ray, CT, MRI), up to 8 MB a file and about 16 MB at a time; add the rest of a large series with further uploads. The type, body part and date are read from the files, and the patient number inside them must match this record ({chart.mrn}).</p></div>
+            <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="confirmed" className="mt-1" /><span>If these files have had the patient number removed: I have checked that they belong to this patient.</span></label>
+          </ActionForm>
         </section>
       )}
     </div>
@@ -427,7 +461,7 @@ function NotesTab({ chart, actor }: TabProps) {
       {can(actor, "notes:write") && (
         <section className="panel" aria-labelledby="new-note">
           <h2 id="new-note" className="mb-3">New visit note</h2>
-          <ScribePanel draftAction={act.draftNoteAction.bind(null, chart.id)} saveAction={act.saveNoteAction.bind(null, chart.id)} canDraft={can(actor, "ai:use")} canSign={can(actor, "notes:sign")} assistant={BRAND.assistant} />
+          <ScribePanel draftAction={act.draftNoteAction.bind(null, chart.id)} saveAction={act.saveNoteAction.bind(null, chart.id)} transcribe={can(actor, "ai:use") && speechReady() ? act.transcribeAction.bind(null, chart.id) : undefined} canDraft={can(actor, "ai:use")} canSign={can(actor, "notes:sign")} assistant={BRAND.assistant} />
         </section>
       )}
       <section className="panel" aria-labelledby="past-notes">
@@ -455,6 +489,71 @@ function NotesTab({ chart, actor }: TabProps) {
               </li>
             ))}
           </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+async function CareTab({ chart, actor }: TabProps) {
+  const inpatient = can(actor, "inpatient:read");
+  const [stays, referrals] = await Promise.all([inpatient ? staysOf(actor, chart.id) : [], referralsOf(actor, chart.id)]);
+  const open = stays.find((s) => s.status === "ADMITTED");
+  const beds = !open && can(actor, "inpatient:manage") ? await freeBeds(actor) : [];
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      {inpatient && (
+        <section className="panel space-y-3" aria-labelledby="stays">
+          <h2 id="stays">Hospital stays</h2>
+          {stays.length === 0 ? <Empty>No admissions on record.</Empty> : (
+            <ul className="divide-y text-sm">
+              {stays.map((s) => (
+                <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span><span className="font-medium">{formatDate(s.admittedAt)}{s.dischargedAt ? ` to ${formatDate(s.dischargedAt)}` : ""}</span> · {s.bed.ward.name} · {s.reason}</span>
+                  <span className="flex items-center gap-2">{s.status === "ADMITTED" ? <Pill tone="blue">in hospital</Pill> : <Pill tone="slate">discharged</Pill>}<Link href={`/wards/stay/${s.id}`} className="font-medium text-primary hover:underline">{s.status === "ADMITTED" ? "Open" : "Summary"}</Link></span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {!open && can(actor, "inpatient:manage") && (beds.length === 0 ? <Callout tone="amber">No bed is free. Mark a cleaned bed as ready on the Wards page, or ask an administrator to add beds.</Callout> : (
+            <ActionForm action={act.admitAction.bind(null, chart.id)} submit="Admit to hospital">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div><label className="label" htmlFor="bedId">Bed</label><select id="bedId" name="bedId" required className="field">{beds.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select></div>
+                <div><label className="label" htmlFor="expectedDischarge">Expected to go home <span className="hint">(optional)</span></label><input id="expectedDischarge" name="expectedDischarge" type="date" min={isoDay(new Date())} className="field" /></div>
+              </div>
+              <div><label className="label" htmlFor="adm-reason">Reason for admission</label><input id="adm-reason" name="reason" required maxLength={300} className="field" placeholder="Community-acquired pneumonia, needs IV antibiotics" /></div>
+              <div><label className="label" htmlFor="adm-dx">Working diagnosis <span className="hint">(optional)</span></label><input id="adm-dx" name="diagnosis" maxLength={200} className="field" /></div>
+            </ActionForm>
+          ))}
+        </section>
+      )}
+
+      <section className="panel space-y-3" aria-labelledby="refs">
+        <h2 id="refs">Referrals</h2>
+        {referrals.length === 0 ? <Empty>No referrals.</Empty> : (
+          <ul className="divide-y text-sm">
+            {referrals.map((r) => (
+              <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span><span className="font-medium">{r.specialty}</span>{r.toName ? ` · ${r.toName}` : ""} · {formatDate(r.createdAt)} · {r.referredByName}</span>
+                <span className="flex items-center gap-2">{r.urgency === "URGENT" && <Pill tone="red">urgent</Pill>}<Pill tone={r.status === "SENT" ? "amber" : r.status === "COMPLETED" ? "green" : "slate"}>{r.status === "SENT" ? "awaiting an answer" : r.status.toLowerCase()}</Pill><Link href={`/referrals/${r.id}`} className="font-medium text-primary hover:underline">Open</Link></span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {can(actor, "referrals:write") && (
+          <details>
+            <summary className="cursor-pointer text-sm font-medium text-primary">New referral</summary>
+            <div className="mt-3">
+              <LetterEditor save={act.createReferralAction.bind(null, chart.id)} draft={can(actor, "ai:use") ? act.draftReferralAction.bind(null, chart.id) : undefined} rate={act.rateAiAction} name="letter" label="Letter" submit="Sign and save referral" assistant={BRAND.assistant} rows={9}>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div><label className="label" htmlFor="specialty">Specialty</label><input id="specialty" name="specialty" required maxLength={80} className="field" list="specialties" /><datalist id="specialties">{["Cardiology", "Nephrology", "Endocrinology", "Neurology", "Gastroenterology", "Pulmonology", "Orthopaedics", "Ophthalmology", "Psychiatry", "General surgery", "Obstetrics and gynaecology", "Oncology"].map((s) => <option key={s} value={s} />)}</datalist></div>
+                  <div><label className="label" htmlFor="toName">To <span className="hint">(doctor or hospital, optional)</span></label><input id="toName" name="toName" maxLength={120} className="field" /></div>
+                </div>
+                <div><label className="label" htmlFor="ref-reason">What are you asking the specialist?</label><input id="ref-reason" name="reason" required minLength={10} maxLength={600} className="field" placeholder="Falling kidney function despite treatment; please advise on further management" /></div>
+                <div><label className="label" htmlFor="urgency">Urgency</label><select id="urgency" name="urgency" className="field sm:w-48"><option value="ROUTINE">Routine</option><option value="URGENT">Urgent</option></select></div>
+              </LetterEditor>
+            </div>
+          </details>
         )}
       </section>
     </div>
@@ -493,6 +592,14 @@ function RecordTab({ chart, actor }: TabProps) {
         <section className="panel lg:col-span-2" aria-labelledby="details">
           <h2 id="details" className="mb-3">Registration details</h2>
           <ActionForm action={act.updatePatientAction.bind(null, chart.id)} submit="Save details" keepValues><PatientFields d={defaults(chart)} /></ActionForm>
+        </section>
+      )}
+
+      {can(actor, "patients:restrict") && (
+        <section className="panel space-y-2 lg:col-span-2" aria-labelledby="privacy">
+          <h2 id="privacy">Extra privacy</h2>
+          <p className="hint">{chart.restricted ? "This record is restricted: anyone opening it must give a reason, which is recorded and shown to the patient." : "Restrict this record for a staff member, a public figure or anyone who asks. It can still be opened for care, but only by giving a reason that is recorded and shown to the patient."}</p>
+          <ActionButton action={act.setRestrictedAction.bind(null, chart.id, !chart.restricted)} confirm={chart.restricted ? "Remove the restriction from this record?" : "Restrict this record? You will be asked for a reason the next time you open it."}>{chart.restricted ? "Remove the restriction" : "Restrict this record"}</ActionButton>
         </section>
       )}
 

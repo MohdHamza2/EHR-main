@@ -28,7 +28,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
     <div className="mx-auto max-w-5xl space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1>Schedule</h1>
-        <nav aria-label="Day" className="flex items-center gap-3 text-sm">
+        <nav aria-label="Day" className="flex flex-wrap items-center gap-3 text-sm">
           <Link href={`/schedule?day=${shift(day, -1)}`} className="font-medium text-primary hover:underline">← Previous</Link>
           <span className="font-medium">{formatDate(`${day}T12:00:00`, "EEEE d MMMM yyyy")}</span>
           <Link href={`/schedule?day=${shift(day, 1)}`} className="font-medium text-primary hover:underline">Next →</Link>
@@ -80,9 +80,9 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
       {write && (
         <section className="panel space-y-3" aria-labelledby="book">
           <h2 id="book">Book an appointment</h2>
-          <form className="flex items-end gap-2" role="search">
+          <form className="flex flex-wrap items-end gap-2" role="search">
             <input type="hidden" name="day" value={day} />
-            <div><label className="label" htmlFor="patient">Find the patient</label><input id="patient" name="patient" defaultValue={sp.patient ?? ""} placeholder="Name, MRN or phone" className="field w-72" /></div>
+            <div><label className="label" htmlFor="patient">Find the patient</label><input id="patient" name="patient" defaultValue={sp.patient ?? ""} placeholder="Name, MRN or phone" className="field w-72 max-w-full" /></div>
             <button type="submit" className="h-10 rounded-md border border-input bg-white px-4 text-sm font-medium hover:bg-accent">Search</button>
           </form>
           {found && found.patients.length === 0 && <Empty>No patient matches “{sp.patient}”. <Link href="/patients/new" className="font-medium text-primary hover:underline">Register a new patient</Link></Empty>}

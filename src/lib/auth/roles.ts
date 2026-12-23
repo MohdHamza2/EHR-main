@@ -25,20 +25,30 @@ export type Permission =
   | "imaging:report"
   | "knowledge:read"
   | "knowledge:manage"
+  | "inpatient:read" // the bed board and a patient's hospital stay
+  | "inpatient:manage" // admit, move between beds, mark a bed ready
+  | "inpatient:discharge" // write the discharge summary and end the stay
+  | "wards:manage" // create wards and beds. No patient data.
+  | "referrals:write"
+  | "patients:restrict" // mark a record as restricted, so opening it needs a stated reason
+  | "billing:manage" // invoices and payments. No clinical data.
+  | "billing:prices" // the price list
+  | "stock:manage" // pharmacy shelf: receive, adjust, write off
+  | "ai:monitor" // AI quality figures: counts and ratings, never the text
   | "portal:self"; // a patient's access to their own record only
 
 const SCHEDULING: Permission[] = ["patients:read", "patients:write", "schedule:read", "schedule:write"];
 
 // Least privilege: administrators run the system but do not open clinical charts.
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
-  ADMIN: ["patients:read", "users:manage", "audit:read", "knowledge:read"], // registration details only: no schedule, no clinical data; what the library quotes is a clinical decision, so physicians manage it
-  PHYSICIAN: [...SCHEDULING, "clinical:read", "clinical:write", "meds:prescribe", "notes:write", "notes:sign", "labs:write", "labs:acknowledge", "labs:order", "imaging:read", "imaging:write", "imaging:report", "messages:staff", "ai:use", "fhir:read", "knowledge:read", "knowledge:manage"],
-  NURSE: [...SCHEDULING, "clinical:read", "clinical:write", "notes:write", "labs:write", "labs:order", "imaging:read", "imaging:write", "messages:staff", "ai:use", "knowledge:read"],
-  MEDICAL_ASSISTANT: ["patients:read", "schedule:read", "schedule:write", "clinical:read", "clinical:write", "knowledge:read"],
-  FRONT_DESK: SCHEDULING,
+  ADMIN: ["patients:read", "users:manage", "audit:read", "knowledge:read", "wards:manage", "billing:prices", "ai:monitor"], // registration details only: no schedule, no clinical data; what the library quotes is a clinical decision, so physicians manage it
+  PHYSICIAN: [...SCHEDULING, "clinical:read", "clinical:write", "meds:prescribe", "notes:write", "notes:sign", "labs:write", "labs:acknowledge", "labs:order", "imaging:read", "imaging:write", "imaging:report", "messages:staff", "ai:use", "fhir:read", "knowledge:read", "knowledge:manage", "inpatient:read", "inpatient:manage", "inpatient:discharge", "referrals:write", "patients:restrict", "ai:monitor"],
+  NURSE: [...SCHEDULING, "clinical:read", "clinical:write", "notes:write", "labs:write", "labs:order", "imaging:read", "imaging:write", "messages:staff", "ai:use", "knowledge:read", "inpatient:read", "inpatient:manage"],
+  MEDICAL_ASSISTANT: ["patients:read", "schedule:read", "schedule:write", "clinical:read", "clinical:write", "knowledge:read", "inpatient:read"],
+  FRONT_DESK: [...SCHEDULING, "billing:manage"],
   PATIENT: ["portal:self"],
   LAB_TECH: ["labs:process", "knowledge:read"],
-  PHARMACIST: ["pharmacy:dispense", "knowledge:read"],
+  PHARMACIST: ["pharmacy:dispense", "stock:manage", "knowledge:read"],
 };
 
 export const hasPermission = (role: UserRole, permission: Permission) => ROLE_PERMISSIONS[role]?.includes(permission) ?? false;

@@ -74,7 +74,7 @@ export default async function PortalHome() {
               {latest.values.heartRate && <div><dt className="hint">Heart rate</dt><dd>{latest.values.heartRate} per minute</dd></div>}
               {latest.values.weightKg && <div><dt className="hint">Weight</dt><dd>{latest.values.weightKg} kg</dd></div>}
               {latest.values.temperatureC && <div><dt className="hint">Temperature</dt><dd>{latest.values.temperatureC} °C</dd></div>}
-              <div className="col-span-2 hint">Taken on {formatDate(latest.at)}</div>
+              <div className="col-span-2"><dt className="sr-only">When</dt><dd className="hint">Taken on {formatDate(latest.at)}</dd></div>
             </dl>
           )}
           <h2 className="pt-2">My vaccines</h2>

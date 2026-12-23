@@ -35,7 +35,12 @@ async function main() {
   if (process.env.NODE_ENV === "production") throw new Error("The demo seed must not run in production.");
   const password = process.env.SEED_PASSWORD;
   if (!password || password.length < 10) throw new Error("Set SEED_PASSWORD (10+ characters) in .env before seeding.");
-  if (await db.user.count()) return console.log("Database already has users; seed skipped.");
+  if (await db.user.count()) {
+    // a demo database made before version 1.2 has people but no wards, prices or stock: add only those
+    if ((await db.ward.count()) || (await db.chargeItem.count()) || (await db.stockItem.count())) return console.log("Database already has users; seed skipped.");
+    await hospitalDemo();
+    return console.log("Database already has users; added the demo wards, price list and pharmacy stock only.");
+  }
   const hash = await bcrypt.hash(password, 12);
 
   const [rao, priya] = await Promise.all([
@@ -175,10 +180,34 @@ async function main() {
     { email: "pharmacy@sanativa.health", name: "Deepa Pharmacy", role: "PHARMACIST", password: hash },
   ] });
 
+  await hospitalDemo();
+
   console.log("Seeded 6 patients and 8 accounts. Sign in with any of these emails and SEED_PASSWORD from .env:");
   console.log("  admin@sanativa.health · dr.rao@sanativa.health · nurse.priya@sanativa.health · frontdesk@sanativa.health");
   console.log("  lab@sanativa.health · pharmacy@sanativa.health");
   console.log("  asha.verma@example.com · farhan.khan@example.com (patient portal)");
+}
+
+async function hospitalDemo() {
+  // Wards, a price list and pharmacy stock, so admissions, billing and dispensing work from the first sign-in
+  for (const [name, kind, beds] of [["Medical Ward A", "GENERAL", 6], ["Intensive Care", "ICU", 2]] as const) {
+    await db.ward.create({ data: { name, kind, beds: { create: Array.from({ length: beds }, (_, n) => ({ label: String(n + 1) })) } } });
+  }
+  const price = (code: string, name: string, category: string, rupees: number) => ({ code, name, category, pricePaise: rupees * 100 });
+  await db.chargeItem.createMany({ data: [
+    price("CONSULT", "Consultation", "CONSULTATION", 500),
+    price("LAB", "Laboratory test", "LAB", 300), price("LAB-HBA1C", "HbA1c", "LAB", 450), price("LAB-CREATININE", "Creatinine", "LAB", 200),
+    price("IMG", "Imaging study", "IMAGING", 1500), price("IMG-XR", "X-ray", "IMAGING", 600), price("IMG-CT", "CT scan", "IMAGING", 4500), price("IMG-MR", "MRI scan", "IMAGING", 7500), price("IMG-US", "Ultrasound", "IMAGING", 1200),
+    price("BED-GENERAL", "General ward, per day", "BED", 1800), price("BED-ICU", "Intensive care, per day", "BED", 9000), price("BED", "Ward bed, per day", "BED", 2500),
+    price("DRESSING", "Wound dressing", "PROCEDURE", 250),
+  ] });
+  const inDays = (n: number) => new Date(Date.now() + n * DAY);
+  const shelf = (name: string, batchNumber: string, days: number, quantity: number, reorderLevel: number, paise: number) => ({ name, batchNumber, expiresOn: inDays(days), quantity, reorderLevel, unitPricePaise: paise, supplier: "Demo Pharma Distributors" });
+  await db.stockItem.createMany({ data: [
+    shelf("Metformin 500 mg tablet", "MF2401", 400, 600, 200, 150), shelf("Metformin 500 mg tablet", "MF2309", 40, 90, 200, 150),
+    shelf("Telmisartan 40 mg tablet", "TL5512", 300, 240, 100, 420), shelf("Warfarin 5 mg tablet", "WF0098", 500, 60, 100, 310),
+    shelf("Salbutamol 100 mcg inhaler", "SB7731", 250, 25, 10, 14500), shelf("Paracetamol 500 mg tablet", "PC1120", 600, 1000, 300, 90),
+  ] });
 }
 
 main().catch((e) => { console.error(e); process.exit(1); }).finally(() => db.$disconnect());

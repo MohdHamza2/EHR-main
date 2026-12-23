@@ -29,12 +29,21 @@ Sanativa holds health records, so this page is written to be checked, not admire
 | Data kept | No SSN or Aadhaar field. Patients are archived, not deleted; archiving closes their portal sign-in. | `prisma/schema.prisma`, `src/server/patients.ts` |
 | AI | See [AI.md](AI.md). Local by default; identifiers masked before any non-local call; prompts and answers are not stored, only counts. | `src/lib/ai/*` |
 | Secrets | `.env`, validated at start; a placeholder `NEXTAUTH_SECRET` is refused in production. | `src/lib/env.ts` |
-| Dependencies | `npm audit`: 0 known vulnerabilities on 22 Dec 2026. CI fails on high-severity advisories. | `.github/workflows/ci.yml` |
+| Dependencies | `npm audit`: 0 known vulnerabilities on 23 Dec 2026. CI fails on high-severity advisories. | `.github/workflows/ci.yml` |
+| Restricted records | A physician can restrict a record. After that anyone, including that physician, must type a reason to open it; access lasts 4 hours, is audited, and the patient sees the reason. The chart, every chart write, prescribing checks, AI drafts, images, stays, referrals, FHIR and HL7 downloads all ask the same question. Lifting the restriction needs a reason too. | `src/server/access.ts` |
+| Lists and restricted records | The ward board shows who is in a bed and their early-warning score but not why they were admitted; the results list shows whose result waits and how serious, not the test or value. | `closedRecords()` in `src/server/access.ts` |
+| Recovery codes | Ten single-use codes for two-step sign-in, stored encrypted with the same key as the two-step secret. | `src/lib/auth/recovery.ts` |
+| Key for stored secrets | `DATA_KEY` is required in production; the server refuses to start without it. | `src/lib/env.ts` |
+| Laboratory interface | Off unless `HL7_API_KEY` (32+ characters) is set; the key is compared in constant time; a message is accepted once, for one patient, matched on record number and date of birth; the caller gets an HL7 acknowledgement, never patient data. | `src/app/api/hl7/route.ts`, `src/server/lab.ts` |
+| Uploaded DICOM | Size and count limits before parsing; compressed and deflated files refused without unpacking; the patient number in the file must match the chart; images are served only through an authorized, audited route with a fixed content type. | `src/lib/dicom.ts`, `src/server/imaging.ts` |
+| Money and stock | Integer paise; a payment locks its invoice and cannot exceed what is owed; each service is billable once; stock cannot go below zero and an expired or different medicine cannot be handed over from a batch. These are database rules or locked updates, not only checks in code. | `src/server/billing.ts`, `src/server/pharmacy.ts` |
+| First account | A new installation creates one administrator only while no account exists; the one-time password is printed once in the server log and must be changed at first sign-in. | `src/lib/auth/bootstrap.ts` |
 
 ## How it was tested
 
-- 126 unit tests, including permissions per role, lockout, callback URL, de-identification, two-step codes (RFC 6238 vectors, reuse), sealed secrets, the audit chain (edit, removal, insertion), upload type detection, HL7 parsing and unit matching.
-- `scripts/smoke.mjs`: 58 checks against the running production build, signing in as each role and trying what it must not reach, including the rate limit with a header that used to bypass it.
+- 162 unit tests (126 when this list was first written), including permissions per role, lockout, callback URL, de-identification, two-step codes (RFC 6238 vectors, reuse), sealed secrets, the audit chain (edit, removal, insertion), upload type detection, HL7 parsing and unit matching.
+- 21 database tests and 27 browser tests since 1.2.0 (see [TESTING.md](TESTING.md)), including every role's refusals and the restricted-record rules.
+- `scripts/smoke.mjs`: 76 checks (58 before 1.2.0) against the running production build, signing in as each role and trying what it must not reach, including the rate limit with a header that used to bypass it.
 - By hand: a session dies immediately when the account's password is reset; a temporary-password holder gets 403 from the API and is redirected from every page.
 - An independent review (a second AI reviewer reading the code with no knowledge of the author's reasoning) reported 11 findings. What was done with each:
 
@@ -59,37 +68,76 @@ A second independent reviewer read only the 1.1.0 changes: no critical or high f
 | # | Finding | Outcome |
 | --- | --- | --- |
 | 1 | The audit check still says "intact" if every fingerprint is removed, and cutting off the newest entries is not detected | **Partly open.** The check now reports when fingerprinting began and how many older entries are uncovered, so removal shows as a later start date or a larger count. Real proof needs the latest fingerprint kept outside the database; see "Known limits". |
-| 2 | Changing the key locks out everyone with two-step sign-in, including administrators | **Mitigated.** A command-line reset exists and the upgrade notes say to set `DATA_KEY` once. The key is not yet required at start-up, to keep existing installations starting. |
+| 2 | Changing the key locks out everyone with two-step sign-in, including administrators | **Fixed in 1.2.0:** `DATA_KEY` is required in production, and recovery codes exist. Earlier: **Mitigated.** A command-line reset exists and the upgrade notes say to set `DATA_KEY` once. The key is not yet required at start-up, to keep existing installations starting. |
 | 3 | An outside result in a different unit was stored as if it were in ours | Fixed: refused with a message. Tested on the database and in unit tests. |
 | 4 | Outside results could match on record number and surname | Fixed: a valid date of birth is required. Tested. |
 | 5 | A partial outside message closed the order; no limit on message size | Fixed: closes only when complete; 100 results a message. Tested. |
 | 6 | Double hand-over and double result entry under simultaneous requests | Fixed: unique constraint and a row lock. Tested with simultaneous calls. |
-| 7 | Two-step set-up needed no password and left other sessions alive | Fixed and tested, also in the browser. **Open:** wrong passwords typed on the account page are not counted toward lockout. |
+| 7 | Two-step set-up needed no password and left other sessions alive | Fixed and tested, also in the browser. Wrong passwords typed on the account page now count toward lockout (fixed in 1.2.0). |
 | 8 | Unauthenticated posts to the sign-in page could carry a large body | Fixed: the page answers 405 to anything but a read. Verified with a request. |
 | 9 | A document without punctuation became one enormous passage | Fixed and tested. Each question still scores every passage in memory (limit 2,000). |
 | 10 | An administrator could add a document that steers answers | Fixed: only physicians manage the library; the model is told passage text is not instructions. A misleading document from a physician is still quoted faithfully. |
 | 11 | Laboratory and pharmacy queue views are audited once, not per patient | **Open**, the same as the other worklists; listed in the roadmap. |
 | 12 | Date limits were fixed when the server started | Fixed in all three places, including one from 1.0.0. |
 
+### Third review, version 1.2.0
+
+A third independent reviewer read the 1.2.0 code (wards, billing, stock, restricted records, DICOM, HL7 interfaces, dictation, the first-administrator start-up) without the author's reasoning. It read the code and ran nothing. No critical findings; 5 high, 5 medium, 13 low. Each was checked against the code before acting.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | An HL7 message holding several patients filed every result under the first one | Fixed: refused. Unit test. |
+| 2 | High | Any physician could lift a restriction without giving a reason, read, and restrict again | Fixed: lifting needs a reason like opening. Database test. |
+| 3 | High | An AI reply draft read the whole chart of a restricted patient from the inbox | Fixed. Database test. |
+| 4 | High | A small "deflated" DICOM file was unpacked in memory before being refused, and could exhaust the server | Fixed: refused before unpacking. Unit test. |
+| 5 | High | A stock batch was matched to a prescription by the first word, so another strength or another insulin could be offered and accepted | Fixed: drug words and strength must match; a prescription with no strength is offered nothing. Unit tests. |
+| 6 | Medium | Prescribing and its safety check showed allergies, medicines and conditions of a restricted patient with no reason given | Fixed: every chart write and check asks for access first. Database test. |
+| 7 | Medium | The imaging AI draft did not ask for access to a restricted record | Fixed. Not exercised by a test: no image model is installed. |
+| 8 | Medium | The imaging AI draft loaded every image of a study to use three | Fixed. |
+| 9 | Medium | Trimming an HL7 message took quadratic time on a long run of blanks | Fixed. Unit test with 200,000 blanks. |
+| 10 | Medium | The ward board and worklists showed details of restricted patients | **Partly fixed.** The board hides the reason for admission and the results list hides the test and value (database test). The deteriorating-patient list still shows the name and score on purpose: hiding a deteriorating patient is the greater harm. |
+| 11 | Low | The billing desk can start an invoice for a restricted patient and sees the names of the tests, medicines and studies to be billed | **Open.** Billing has to see what it bills; listed under known limits. |
+| 12 | Low | Audit details named the service billed and the specialty referred to, where administrators could read them | Fixed. |
+| 13 | Low | A discharge racing a bed move could mark the wrong bed for cleaning | Fixed: one conditional transaction. |
+| 14 | Low | A batch received again with another expiry date kept the old date silently | Fixed: refused. Database test. |
+| 15 | Low | A hand-over could race a "stop" of the prescription | Fixed: the hand-over locks the prescription row. |
+| 16 | Low | DICOM files were counted only after all were read | Fixed. |
+| 17 | Low | Simultaneous uploads could file one study twice or add images to a study being signed | Fixed: unique rule in the database and a row lock. Database test. |
+| 18 | Low | Cancelling an invoice and releasing its services were two steps | Fixed: one transaction. |
+| 19 | Low | A POST to the sign-in page with a prefetch header skipped the request gate | Fixed. Verified with a request (405). |
+| 20 | Low | The audit log stored the first forwarded address, which the client controls | Fixed: the entry the proxy appended. |
+| 21 | Low | The HL7 endpoint reads a body sent without a length in full before measuring it | **Accepted.** Only a caller holding the key reaches that line. |
+| 22 | Low | If the audit write failed, the first administrator existed but its password was never printed | Fixed: printed first. |
+| 23 | Low | Two chart list functions lacked their own access check | Fixed. Database test. |
+| 24 | High | Found by the automated reviewer on the pull request: admitting, moving and discharging a patient, and writing or closing a referral, did not ask for access to a restricted record | Fixed, together with the same gap in ordering and cancelling tests and saving a note. Database test of each. |
+| 25 | Low | Found by the first run of the checks on GitHub: slices of one study requested at the same moment each wrote their own "viewed" entry instead of one | Fixed: requests that arrive together share one check. Nothing was under-logged. |
+
+The reviewer judged these correct as written: payment locking and the overpayment and void rules, stock decrement and expiry refusal, one stay per patient and per bed, the constant-time key comparison, DICOM size and pixel bounds, image response headers, the speech address coming only from settings, and the scoping of the patient's own access log and bills. Not reviewed in this round: sign-in and session code, the audit chain, the reference library and most browser components (covered by the two earlier rounds, not re-read).
+
 ## Known limits
 
 Read these before using real data.
 
 - **Administrator trust.** Whoever administers accounts can create a clinician account or reset one and use the one-time password to sign in as that person. The reset is in the audit log, the real owner is signed out and finds their password changed, but the software does not prevent it. Closing this needs password delivery to the owner (email/SMS) or a second approver. Until then: few administrators, and someone other than them reviews `user.password.reset` and `user.create` in the audit log.
-- **Two-step sign-in is optional unless you turn enforcement on**, has no recovery codes, and is reset by an administrator. An administrator who resets both the password and two-step for an account can still sign in as that person; both actions are audited and the owner is signed out.
+- **Two-step sign-in is optional unless you turn enforcement on**, and can be reset by an administrator. An administrator who resets both the password and two-step for an account can still sign in as that person; both actions are audited and the owner is signed out.
 - **Lost key or locked-out administrators.** `npx tsx --env-file=.env scripts/reset-two-factor.ts person@clinic.example` turns two-step off for one account from the server's command line. It needs database access and is written to the audit log.
-- **The encryption key matters.** Two-step secrets and audit fingerprints use a key derived from `DATA_KEY` (or `NEXTAUTH_SECRET` if unset). Losing or changing it makes stored two-step secrets unreadable (people set it up again) and makes the audit check report every earlier entry as altered. Set `DATA_KEY` once, back it up, keep it out of the database.
+- **The encryption key matters.** Two-step secrets and audit fingerprints use a key derived from `DATA_KEY` (required in production; in development it falls back to `NEXTAUTH_SECRET`). Losing or changing it makes stored two-step secrets unreadable (people set it up again) and makes the audit check report every earlier entry as altered. Set `DATA_KEY` once, back it up, keep it out of the database.
 - **Reference documents are trusted input.** Whoever may add documents (physicians only) controls what the library quotes. The quote check stops invented text, not a misleading document.
 - **Imaging drafts.** With an image model configured, pictures go to that model's endpoint. They are refused for a non-local endpoint unless `AI_ALLOW_PHI_TO_CLOUD` is set. Pictures can carry burned-in names; nothing removes them.
-- **Role-wide access.** Any clinician can open any patient's chart (it is audited and visible to the patient). There is no per-patient restriction.
+- **Role-wide access.** Any clinician can open any patient's chart (it is audited and visible to the patient) unless a physician has restricted that record. There are no care teams.
+- **Restricted records are not hidden from every list.** A restricted patient still appears by name on the ward board, the deteriorating-patient list (with the score) and the results list (without the result). The billing desk sees the names of services it bills. The laboratory and pharmacy queues show what their task needs. The message inbox, the appointment schedule (with the reason for the visit) and the registration details are not behind the restriction either: an urgent message has to be seen and the front desk has to be able to book.
+- **The laboratory key is one shared secret.** Whoever holds `HL7_API_KEY` can file results for any patient whose record number and date of birth they know. Give it to one system, rotate it if that system is replaced, and keep the endpoint behind the proxy.
+- **The first administrator's one-time password is written to the server log.** Change it at once and treat that log as sensitive.
+- **Dictation sends the recording to the configured speech service.** Keep that service on your own network; nothing checks that `AI_STT_URL` is local.
+- **The DICOM viewer is not a certified display and the parser reads untrusted files.** Limits and refusals are in place and tested with crafted files, but the parser library has not had a security audit here.
 - **Lockout can be used to annoy.** Five wrong passwords lock a known email for 15 minutes.
 - **Rate limit is per server process** and trusts the address your reverse proxy appends. Run behind exactly one proxy you control, or adjust `src/proxy.ts`.
-- **Encryption at rest and backups** are a database and disk setting, not something this application does.
+- **Encryption at rest** is a database and disk setting, not something this application does. **Backups** are a script you run (`scripts/backup.sh`, which proves the restore) and its file is not encrypted.
 - **TLS** must be provided by your reverse proxy. The app sends HSTS but does not terminate HTTPS.
 - **Audit log is in the same database** as the data. The chain makes a silent edit by a database administrator detectable, but someone holding both database access and the server's key could rebuild it, and the newest entries can be cut off the end without a break in the chain. Ship it to append-only storage for stronger guarantees.
 - **The idle timer runs in the browser.** The server-side limit is the 8-hour absolute one.
 - **Inline styles are allowed by the CSP** (`style-src 'unsafe-inline'`) because the chart library needs them.
-- **The Docker image has not been run.**
+- **The Docker stack was run without TLS, a proxy or the AI container.** See [DEPLOYMENT.md](DEPLOYMENT.md), "What was run".
 - **Free text can still identify someone.** Masking before a non-local AI call covers the identifiers we know and common patterns; a relative's name or a village mentioned in a conversation is not caught. Prefer the local model.
 
 ## Reporting a problem

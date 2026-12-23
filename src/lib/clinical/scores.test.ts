@@ -142,3 +142,31 @@ describe("FIB-4 (Sterling 2006)", () => {
     expect(() => fib4(50, 40, 0, 200)).toThrow(RangeError);
   });
 });
+
+import { news2IntervalHours, observationsOverdue, stayDays } from "./scores";
+
+describe("NEWS2 monitoring frequency (RCP 2017)", () => {
+  const t0 = new Date("2026-06-15T10:00:00Z");
+  const after = (h: number) => new Date(t0.getTime() + h * 3600_000);
+  it("sets the interval from the score", () => {
+    expect(news2IntervalHours({ score: 0, risk: "low" })).toBe(12);
+    expect(news2IntervalHours({ score: 3, risk: "low" })).toBe(6);
+    expect(news2IntervalHours({ score: 3, risk: "low-medium" })).toBe(1);
+    expect(news2IntervalHours({ score: 5, risk: "medium" })).toBe(1);
+    expect(news2IntervalHours({ score: 8, risk: "high" })).toBe(0);
+  });
+  it("flags late observations", () => {
+    expect(observationsOverdue(undefined, t0)).toBe(true);
+    expect(observationsOverdue({ at: t0, news2: { score: 0, risk: "low" } }, after(11))).toBe(false);
+    expect(observationsOverdue({ at: t0, news2: { score: 0, risk: "low" } }, after(13))).toBe(true);
+    expect(observationsOverdue({ at: t0, news2: { score: 5, risk: "medium" } }, after(1.5))).toBe(true);
+    expect(observationsOverdue({ at: t0, news2: { score: 9, risk: "high" } }, after(0.5))).toBe(false);
+    expect(observationsOverdue({ at: t0, news2: { score: 9, risk: "high" } }, after(1.1))).toBe(true);
+  });
+  it("counts a part day as a day of stay", () => {
+    expect(stayDays(t0, after(2))).toBe(1);
+    expect(stayDays(t0, after(24))).toBe(1);
+    expect(stayDays(t0, after(25))).toBe(2);
+    expect(stayDays(t0, after(71))).toBe(3);
+  });
+});

@@ -20,6 +20,12 @@ import * as lab from "@/server/lab";
 import * as pharmacy from "@/server/pharmacy";
 import * as imaging from "@/server/imaging";
 import type { ImagingDraft } from "@/components/chart/ImagingReport";
+import type { LetterOutcome } from "@/components/chart/letter-editor";
+import * as inpatient from "@/server/inpatient";
+import * as referrals from "@/server/referrals";
+import * as access from "@/server/access";
+import * as ai from "@/server/ai";
+import * as billing from "@/server/billing";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -70,12 +76,21 @@ export async function prescribeAction(id: string, _: S, fd: FormData): Promise<S
 export interface DraftOutcome {
   draft: SoapDraft;
   model: string;
+  aiId: string;
+}
+/** Speech to text for the scribe. The text comes back to the screen; nothing is saved. */
+export async function transcribeAction(id: string, fd: FormData): Promise<S<{ text: string; model: string }>> {
+  const audio = fd.get("audio");
+  const r = await attempt((a) => notes.transcribeDictation(a, id, audio instanceof File ? audio : null));
+  if (!r.ok) return { error: r.error };
+  if (!r.data) return { error: "The speech model did not answer. Type or paste the conversation instead." };
+  return { ok: true, data: { text: r.data.text, model: r.data.model } };
 }
 export async function draftNoteAction(id: string, _: S, fd: FormData): Promise<S<DraftOutcome>> {
   const r = await attempt((a) => notes.draftNote(a, id, fd.get("transcript")));
   if (!r.ok) return { error: r.error };
   if (!r.data) return { error: "The AI model is not available right now. You can still write the note by hand." };
-  return { ok: true, data: { draft: r.data.value, model: r.data.model } };
+  return { ok: true, data: { draft: r.data.value, model: r.data.model, aiId: r.data.id } };
 }
 export const saveNoteAction = async (id: string, _: S, fd: FormData): Promise<S> => {
   const sign = fd.get("intent") === "sign";
@@ -84,12 +99,12 @@ export const saveNoteAction = async (id: string, _: S, fd: FormData): Promise<S>
 export const signNoteAction = async (id: string, noteId: string): Promise<S> => attempt((a) => notes.signNote(a, noteId), { revalidate: chart(id) });
 export const discardDraftAction = async (id: string, noteId: string): Promise<S> => attempt((a) => notes.discardDraft(a, noteId), { revalidate: chart(id) });
 
-export type BriefOutcome = Brief & { facts: Fact[]; model: string };
+export type BriefOutcome = Brief & { facts: Fact[]; model: string; aiId: string };
 export async function briefAction(id: string): Promise<S<BriefOutcome>> {
   const r = await attempt((a) => notes.briefChart(a, id));
   if (!r.ok) return { error: r.error };
   if (!r.data) return { error: "The AI model is not available right now. The chart below is complete without it." };
-  return { ok: true, data: { ...r.data.value, facts: r.data.facts, model: r.data.model } };
+  return { ok: true, data: { ...r.data.value, facts: r.data.facts, model: r.data.model, aiId: r.data.id } };
 }
 
 // ─── Laboratory and pharmacy ──────────────────────────────────────────────────
@@ -116,6 +131,10 @@ export const dispenseAction = async (requestId: string, _: S, fd: FormData): Pro
 const imagingTab = (id: string) => `/patients/${id}`;
 export const uploadImagingAction = async (id: string, _: S, fd: FormData): Promise<S> =>
   attempt(async (a) => void (await imaging.uploadStudy(a, id, fields(fd), fd.getAll("images").filter((f): f is File => typeof f !== "string"))), { revalidate: imagingTab(id), message: "Study filed." });
+export async function uploadDicomAction(id: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => imaging.uploadDicom(a, id, fields(fd), fd.getAll("files").filter((f): f is File => typeof f !== "string")), { revalidate: imagingTab(id) });
+  return r.ok && r.data ? { ok: true, message: `${r.data.stored} image${r.data.stored === 1 ? "" : "s"} stored${r.data.skipped ? `, ${r.data.skipped} already on file` : ""}.` } : { error: r.error };
+}
 export const removeImagingAction = async (id: string, studyId: string): Promise<S> => attempt((a) => imaging.removeStudy(a, studyId), { revalidate: imagingTab(id) });
 export const saveImagingReportAction = async (id: string, studyId: string, _: S, fd: FormData): Promise<S> => {
   const sign = fd.get("intent") === "sign";
@@ -127,6 +146,49 @@ export async function draftImagingAction(studyId: string): Promise<S<ImagingDraf
   if (!r.data) return { error: "The image model did not answer (not running, too slow, or not allowed to receive images). Write the report directly." };
   return { ok: true, data: r.data };
 }
+
+// ─── Wards, stays and referrals ───────────────────────────────────────────────
+const care = (id: string) => `/patients/${id}`;
+const letter = (r: S<{ id: string; value: { text: string; dropped: number }; model: string } | null>): S<LetterOutcome> =>
+  !r.ok ? { error: r.error } : !r.data ? { error: "The AI model is not available right now. Write the letter directly." } : { ok: true, data: { ...r.data.value, model: r.data.model, aiId: r.data.id } };
+export const createWardAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => inpatient.createWard(a, fields(fd)), { revalidate: "/wards", message: "Ward added." });
+export const addBedsAction = async (wardId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.addBeds(a, wardId, fields(fd)), { revalidate: "/wards", message: "Beds added." });
+export const setBedStatusAction = async (bedId: string, status: string): Promise<S> => attempt((a) => inpatient.setBedStatus(a, bedId, status), { revalidate: "/wards" });
+export async function admitAction(id: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => inpatient.admit(a, id, fields(fd)), { revalidate: care(id) });
+  if (r.ok && r.data) redirect(`/wards/stay/${r.data.id}`);
+  return { error: r.error };
+}
+export const transferAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.transfer(a, stayId, fields(fd)), { revalidate: "/wards", message: "Patient moved. The old bed is marked for cleaning." });
+export const dischargeAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.discharge(a, stayId, fields(fd)), { revalidate: "/wards", message: "Discharged." });
+export const draftDischargeAction = async (stayId: string): Promise<S<LetterOutcome>> => letter(await attempt((a) => inpatient.draftDischargeSummary(a, stayId)));
+export const createReferralAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt(async (a) => void (await referrals.createReferral(a, id, fields(fd))), { revalidate: care(id), message: "Referral saved. Print the letter from the list below." });
+export const draftReferralAction = async (id: string, fd: FormData): Promise<S<LetterOutcome>> => letter(await attempt((a) => referrals.draftReferralLetter(a, id, fields(fd))));
+export const closeReferralAction = async (id: string, referralId: string, _: S, fd: FormData): Promise<S> => attempt((a) => referrals.closeReferral(a, referralId, fields(fd)), { revalidate: care(id), message: "Referral closed." });
+export const breakGlassAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => access.breakGlass(a, id, fields(fd)), { revalidate: care(id) });
+export const setRestrictedAction = async (id: string, restricted: boolean): Promise<S> => attempt((a) => access.setRestricted(a, id, restricted), { revalidate: care(id) });
+export const rateAiAction = async (id: string, rating: "useful" | "wrong"): Promise<S> => attempt((a) => ai.rateDraft(a, id, { rating }));
+
+// ─── Billing and pharmacy stock ───────────────────────────────────────────────
+const bill = (id: string) => `/billing/${id}`;
+export const savePriceAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => billing.savePrice(a, fields(fd)), { revalidate: "/billing", message: "Price saved." });
+export const retirePriceAction = async (code: string): Promise<S> => attempt((a) => billing.retirePrice(a, code), { revalidate: "/billing" });
+export async function createInvoiceAction(patientId: string): Promise<S> {
+  const r = await attempt((a) => billing.createInvoice(a, patientId), { revalidate: "/billing" });
+  if (r.ok && r.data) redirect(bill(r.data.id));
+  return { error: r.error };
+}
+export const addLineAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.addLine(a, id, fields(fd)), { revalidate: bill(id) });
+export const addSuggestedLineAction = async (id: string, sourceRef: string): Promise<S> => attempt((a) => billing.addLine(a, id, {}, sourceRef), { revalidate: bill(id) });
+export const removeLineAction = async (id: string, lineId: string): Promise<S> => attempt((a) => billing.removeLine(a, lineId), { revalidate: bill(id) });
+export const issueInvoiceAction = async (id: string): Promise<S> => attempt((a) => billing.issueInvoice(a, id), { revalidate: bill(id) });
+export async function recordPaymentAction(id: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => billing.recordPayment(a, id, fields(fd)), { revalidate: bill(id) });
+  return r.ok && r.data ? { ok: true, message: r.data.left ? "Payment recorded." : "Payment recorded. The invoice is paid in full." } : { error: r.error };
+}
+export const voidInvoiceAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.voidInvoice(a, id, fields(fd)), { revalidate: bill(id), message: "Invoice cancelled." });
+export const receiveStockAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.receiveStock(a, fields(fd)), { revalidate: "/pharmacy", message: "Stock added to the shelf." });
+export const adjustStockAction = async (itemId: string, _: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.adjustStock(a, itemId, fields(fd)), { revalidate: "/pharmacy", message: "Count updated." });
 
 // ─── Reference library ────────────────────────────────────────────────────────
 export const askKnowledgeAction = async (_: S, fd: FormData): Promise<S<knowledge.KnowledgeResult>> => attempt((a) => knowledge.ask(a, fields(fd)));
@@ -181,8 +243,15 @@ export const archivePatientAction = async (id: string): Promise<S> => {
   return r;
 };
 export const beginTwoFactorAction = async (): Promise<S> => attempt((a) => admin.beginTwoFactor(a), { revalidate: "/account" });
-export const confirmTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
-  attempt((a) => admin.confirmTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is on. Sign in again with your password and a code." });
+export async function confirmTwoFactorAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => admin.confirmTwoFactor(a, fields(fd)));
+  if (r.ok) redirect("/login?reason=two-factor"); // turning it on ends every session; say why on the sign-in page
+  return r;
+}
+export async function regenerateRecoveryCodesAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => admin.regenerateRecoveryCodes(a, fields(fd)), { revalidate: "/account" });
+  return r.ok && r.data ? { ok: true, message: `New recovery codes, each works once. Write them down now; they will not be shown again: ${r.data.join("   ")}` } : { error: r.error };
+}
 export const disableTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
   attempt((a) => admin.disableTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is off." });
 export const resetTwoFactorAction = async (userId: string): Promise<S> =>

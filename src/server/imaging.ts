@@ -1,5 +1,5 @@
-// Imaging: photographs or exported pictures of X-rays, scans and ultrasound are filed against the patient,
-// viewed by clinicians and reported by a physician. An AI draft is optional, off unless an image model is
+// Imaging: DICOM studies, or photographs and exported pictures of X-rays, scans and ultrasound, are filed against
+// the patient, viewed by clinicians and reported by a physician. An AI draft is optional, off unless an image model is
 // configured, and never becomes a report without a physician editing and signing it.
 import { z } from "zod";
 import { db } from "@/lib/db";
@@ -8,13 +8,83 @@ import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { imagingDraft } from "@/lib/ai/tasks";
+import { defaultWindow, DicomError, readDicom, windowImage } from "@/lib/dicom";
 import { imageType } from "@/lib/image";
+import { greyPng } from "@/lib/png";
 import { pastDate } from "./clinical";
+import { assertChartAccess } from "./access";
 
 export const MODALITIES = { XR: "X-ray", CT: "CT", MR: "MRI", US: "Ultrasound", OTHER: "Other" } as const;
-// shortcut: pictures are kept in the database (3 per study, 5 MB each), fine for a clinic; move to object storage with DICOM when a PACS is connected
+// shortcut: images are kept in the database (3 pictures of 5 MB, or 200 DICOM images of 8 MB, per study), fine for a clinic; move to object storage or DICOMweb when a PACS is connected
 export const MAX_IMAGES = 3;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+export const MAX_DICOM_BYTES = 8 * 1024 * 1024;
+export const MAX_DICOM_INSTANCES = 200;
+const DICOM_MODALITY: Record<string, keyof typeof MODALITIES> = { CR: "XR", DX: "XR", XR: "XR", RF: "XR", MG: "XR", CT: "CT", MR: "MR", US: "US" };
+
+/**
+ * File DICOM images. Every file must belong to one study and carry this patient's record number; files with no
+ * patient number are accepted only when the person uploading confirms they checked. More images of a study
+ * already on file are added to it, and an image already stored is skipped, so an upload can be repeated safely.
+ */
+export async function uploadDicom(actor: Actor, patientId: string, raw: unknown, files: { size: number; arrayBuffer(): Promise<ArrayBuffer> }[]) {
+  authorize(actor, "imaging:write");
+  const { confirmed } = z.object({ confirmed: z.preprocess((v) => v === "on" || v === true, z.boolean()) }).parse(raw);
+  const chosen = files.filter((f) => f.size > 0);
+  if (chosen.length < 1) throw new AppError("Choose the DICOM files of one study.", 400);
+  if (chosen.length > MAX_DICOM_INSTANCES) throw new AppError(`Upload at most ${MAX_DICOM_INSTANCES} files at a time.`, 400); // before any file is read
+  await assertChartAccess(actor, patientId);
+  if (chosen.some((f) => f.size > MAX_DICOM_BYTES)) throw new AppError("Each DICOM file must be 8 MB or smaller.", 400);
+  const patient = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { mrn: true } });
+  if (!patient) throw notFound("Patient not found.");
+  const parsed = await Promise.all(chosen.map(async (f, n) => {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    try {
+      return { bytes, meta: readDicom(bytes).meta };
+    } catch (e) {
+      throw new AppError(`File ${n + 1}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
+    }
+  }));
+  const first = parsed[0].meta;
+  if (parsed.some((p) => p.meta.studyInstanceUid !== first.studyInstanceUid)) throw new AppError("These files come from more than one study. Upload one study at a time.", 400);
+  if (parsed.some((p) => p.meta.patientId && p.meta.patientId !== patient.mrn)) throw new AppError(`These files carry a different patient number from this record (${patient.mrn}). Nothing was stored. Check you have the right patient.`, 400);
+  if (parsed.some((p) => !p.meta.patientId) && !confirmed) throw new AppError("These files carry no patient number. Tick the box to confirm you checked they belong to this patient.", 400);
+
+  const elsewhere = await db.imagingStudy.findFirst({ where: { studyInstanceUid: first.studyInstanceUid, patientId: { not: patientId } }, select: { id: true } });
+  if (elsewhere) throw new AppError("This study is already filed under another patient. Nothing was stored.", 409);
+  const existing = await db.imagingStudy.findFirst({ where: { patientId, studyInstanceUid: first.studyInstanceUid }, select: { id: true, status: true, images: { select: { sopInstanceUid: true } } } });
+  if (existing?.status === "REPORTED") throw new AppError("This study has been reported, so no images can be added to it.", 409);
+  const have = new Set(existing?.images.map((i) => i.sopInstanceUid));
+  const fresh = parsed.filter((p, n) => !have.has(p.meta.sopInstanceUid) && parsed.findIndex((q) => q.meta.sopInstanceUid === p.meta.sopInstanceUid) === n);
+  if (have.size + fresh.length > MAX_DICOM_INSTANCES) throw new AppError(`A study can hold ${MAX_DICOM_INSTANCES} images here. For larger studies, upload the key series.`, 400);
+  const images = fresh.map(({ bytes, meta: m }) => ({
+    mime: "application/dicom", bytes: Buffer.from(bytes), sizeBytes: bytes.length, sopInstanceUid: m.sopInstanceUid, seriesUid: m.seriesUid, instanceNumber: m.instanceNumber === undefined ? null : Math.trunc(m.instanceNumber),
+    meta: { rows: m.rows, columns: m.columns, sliceThickness: m.sliceThickness ?? null, pixelSpacing: m.pixelSpacing ?? null }, // nothing that names the patient
+  }));
+  const performedAt = first.studyDate && new Date(first.studyDate) <= new Date() ? new Date(first.studyDate) : new Date();
+  const study = existing
+    ? await db.$transaction(async (tx) => {
+      // Takes the study's row lock, so images cannot slip into a study while its report is being signed
+      const open = await tx.imagingStudy.updateMany({ where: { id: existing.id, status: "AWAITING_REPORT" }, data: { status: "AWAITING_REPORT" } });
+      if (!open.count) throw new AppError("This study has been reported, so no images can be added to it.", 409);
+      await tx.imagingImage.createMany({ data: images.map((i) => ({ ...i, studyId: existing.id })), skipDuplicates: true });
+      return existing;
+    })
+    : await db.imagingStudy.create({
+      data: {
+        patientId, source: "DICOM", studyInstanceUid: first.studyInstanceUid, accessionNumber: first.accessionNumber.slice(0, 64) || null, modality: DICOM_MODALITY[first.modality] ?? "OTHER",
+        bodyPart: (first.bodyPart || first.description || "Not stated").slice(0, 80), indication: first.description.slice(0, 300) || null, performedAt, uploadedById: actor.id, images: { create: images },
+      },
+      select: { id: true },
+    }).catch((e: { code?: string }) => {
+      // studyInstanceUid is unique in the database: the same new study uploaded twice at the same moment is filed once
+      if (e.code === "P2002") throw new AppError("This study is being filed by another upload right now. Reload the page, then add any images still missing.", 409);
+      throw e;
+    });
+  await audit(actor, { type: "create", action: "imaging.dicom.upload", resourceType: "ImagingStudy", resourceId: study.id, patientId, detail: `${first.modality || "unknown modality"}: ${fresh.length} image(s) stored, ${parsed.length - fresh.length} already on file` });
+  return { id: study.id, stored: fresh.length, skipped: parsed.length - fresh.length };
+}
 
 const studyInput = z.object({
   modality: z.enum(["XR", "CT", "MR", "US", "OTHER"]),
@@ -28,6 +98,7 @@ export async function uploadStudy(actor: Actor, patientId: string, raw: unknown,
   const i = studyInput.parse(raw);
   const chosen = files.filter((f) => f.size > 0);
   if (chosen.length < 1 || chosen.length > MAX_IMAGES) throw new AppError(`Choose 1 to ${MAX_IMAGES} images.`, 400);
+  await assertChartAccess(actor, patientId);
   if (chosen.some((f) => f.size > MAX_IMAGE_BYTES)) throw new AppError("Each image must be 5 MB or smaller.", 400);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
   const images = await Promise.all(chosen.map(async (f) => {
@@ -43,16 +114,36 @@ export async function uploadStudy(actor: Actor, patientId: string, raw: unknown,
 
 export async function listStudies(actor: Actor, patientId: string) {
   authorize(actor, "imaging:read");
+  await assertChartAccess(actor, patientId);
   await audit(actor, { type: "read", action: "imaging.view", resourceType: "ImagingStudy", patientId });
-  return db.imagingStudy.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { performedAt: "desc" }, take: 30, include: { images: { select: { id: true }, orderBy: { createdAt: "asc" } } } });
+  return db.imagingStudy.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { performedAt: "desc" }, take: 30, include: { images: { select: { id: true }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }] } } });
 }
 
 /** One stored picture, for the image route. */
+// Scrolling a series loads every slice, several at once: one entry per person per study every ten minutes, instead of hundreds for one look.
+// Requests that arrive together share one check, so they cannot each find "nothing logged yet" and each write an entry.
+// If the entry cannot be written, every one of those requests fails and no image is served.
+const viewing = new Map<string, Promise<void>>();
+function seriesViewed(actor: Actor, studyId: string, patientId: string) {
+  const key = `${actor.id}:${studyId}`;
+  let check = viewing.get(key);
+  if (!check) {
+    check = (async () => {
+      const seen = await db.auditEvent.findFirst({ where: { userId: actor.id, action: "imaging.image.view", resourceId: studyId, occurredAt: { gt: new Date(Date.now() - 600_000) } }, select: { id: true } });
+      if (!seen) await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: studyId, patientId });
+    })().finally(() => viewing.delete(key));
+    viewing.set(key, check);
+  }
+  return check;
+}
+
 export async function imageBytes(actor: Actor, imageId: string) {
   authorize(actor, "imaging:read");
   const img = await db.imagingImage.findFirst({ where: { id: imageId, study: { patient: { deletedAt: null } } }, select: { mime: true, bytes: true, study: { select: { id: true, patientId: true } } } });
   if (!img) throw notFound("Image not found.");
-  await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: img.study.id, patientId: img.study.patientId });
+  await assertChartAccess(actor, img.study.patientId);
+  if (img.mime === "application/dicom") await seriesViewed(actor, img.study.id, img.study.patientId);
+  else await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: img.study.id, patientId: img.study.patientId });
   return { mime: img.mime, bytes: img.bytes };
 }
 
@@ -61,6 +152,7 @@ export async function removeStudy(actor: Actor, id: string) {
   authorize(actor, "imaging:write");
   const study = await db.imagingStudy.findUnique({ where: { id }, select: { patientId: true, status: true } });
   if (!study) throw notFound("Study not found.");
+  await assertChartAccess(actor, study.patientId);
   if (study.status === "REPORTED") throw new AppError("A reported study cannot be removed.", 409);
   await db.imagingStudy.delete({ where: { id } });
   await audit(actor, { type: "delete", action: "imaging.remove", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId });
@@ -89,11 +181,21 @@ export async function draftImagingReport(actor: Actor, id: string) {
   authorize(actor, "imaging:report");
   authorize(actor, "ai:use");
   if (!visionModel()) throw new AppError("No image model is configured for this clinic (AI_VISION_MODEL). Write the report directly.", 400);
-  const study = await db.imagingStudy.findFirst({ where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } }, include: { images: { orderBy: { createdAt: "asc" }, take: MAX_IMAGES } } });
+  const study = await db.imagingStudy.findFirst({ where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } }, include: { images: { orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }], select: { id: true } } } });
   if (!study) throw notFound("Study not found or already reported.");
-  const answer = await imagingDraft({ userId: actor.id, patientId: study.patientId }, { modality: MODALITIES[study.modality as keyof typeof MODALITIES] ?? study.modality, bodyPart: study.bodyPart, indication: study.indication ?? undefined }, study.images.map((im) => `data:${im.mime};base64,${Buffer.from(im.bytes).toString("base64")}`));
+  await assertChartAccess(actor, study.patientId);
+  // Up to three images, evenly spread through the study. A DICOM slice is shown to the model as a picture in the window stored in the file.
+  const ids = (study.images.length <= MAX_IMAGES ? study.images : [0, 0.5, 1].map((f) => study.images[Math.round(f * (study.images.length - 1))])).map((im) => im.id);
+  const pick = await db.imagingImage.findMany({ where: { id: { in: ids } }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }], select: { mime: true, bytes: true } }); // only the chosen images are loaded
+  const pictures = pick.map((im) => {
+    if (im.mime !== "application/dicom") return `data:${im.mime};base64,${Buffer.from(im.bytes).toString("base64")}`;
+    const { meta, pixels } = readDicom(new Uint8Array(im.bytes));
+    const w = defaultWindow(pixels, meta);
+    return `data:image/png;base64,${greyPng(windowImage(pixels, meta, w.center, w.width), meta.columns, meta.rows).toString("base64")}`;
+  });
+  const answer = await imagingDraft({ userId: actor.id, patientId: study.patientId }, { modality: MODALITIES[study.modality as keyof typeof MODALITIES] ?? study.modality, bodyPart: study.bodyPart, indication: study.indication ?? undefined }, pictures);
   await audit(actor, { type: "ai", action: "imaging.report.ai-draft", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId, outcome: answer ? "success" : "failure", detail: answer ? `${answer.value.cautions.length} caution(s)` : "model unavailable" });
   if (!answer) return null;
   await db.imagingStudy.update({ where: { id }, data: { aiDrafted: true } });
-  return { ...answer.value, model: answer.model };
+  return { ...answer.value, model: answer.model, aiId: answer.id };
 }

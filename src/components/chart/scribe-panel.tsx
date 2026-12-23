@@ -6,13 +6,15 @@ import { Feedback } from "@/components/action-form";
 import { Callout } from "@/components/tone";
 import type { ActionState } from "@/lib/action";
 import type { DraftOutcome } from "@/app/actions";
+import { RateAi } from "@/components/rate-ai";
+import { Dictate } from "./dictate";
 
 type DraftAction = (prev: ActionState, data: FormData) => Promise<ActionState<DraftOutcome>>;
 type SaveAction = (prev: ActionState, data: FormData) => Promise<ActionState>;
 const SECTIONS = [["subjective", "Subjective"], ["objective", "Objective"], ["assessment", "Assessment"], ["plan", "Plan"]] as const;
 const EMPTY = { subjective: "", objective: "", assessment: "", plan: "", patientSummary: "" };
 
-export function ScribePanel({ draftAction, saveAction, canDraft, canSign, assistant }: { draftAction: DraftAction; saveAction: SaveAction; canDraft: boolean; canSign: boolean; assistant: string }) {
+export function ScribePanel({ draftAction, saveAction, transcribe, canDraft, canSign, assistant }: { draftAction: DraftAction; saveAction: SaveAction; transcribe?: (fd: FormData) => Promise<ActionState<{ text: string; model: string }>>; canDraft: boolean; canSign: boolean; assistant: string }) {
   const [transcript, setTranscript] = useState("");
   const [note, setNote] = useState(EMPTY);
   const [ai, setAi] = useState<DraftOutcome | null>(null);
@@ -38,6 +40,7 @@ export function ScribePanel({ draftAction, saveAction, canDraft, canSign, assist
           <label className="label" htmlFor="transcript">Visit conversation</label>
           <textarea id="transcript" name="transcript" rows={6} className="field" value={transcript} onChange={(e) => setTranscript(e.target.value)}
             placeholder={"Paste or type what was said in the visit, in any language.\nDoctor: What brings you in today?\nPatient: I have had a cough and fever for three days…"} />
+          {transcribe && <Dictate transcribe={transcribe} onText={(t) => setTranscript((prev) => (prev.trim() ? `${prev.trim()}\n${t}` : t))} />}
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" variant="outline" disabled={drafting || transcript.trim().length < 40}>{drafting ? `${assistant} is drafting… (up to a minute)` : `Draft the note with ${assistant}`}</Button>
             <span className="hint">The draft is checked line by line against this text and the chart. Nothing is saved until you save it.</span>
@@ -53,6 +56,8 @@ export function ScribePanel({ draftAction, saveAction, canDraft, canSign, assist
               <ul className="mt-1 list-disc space-y-1 pl-5">{d.draft.flags.map((f, i) => <li key={i}><span className="font-medium capitalize">{f.section}:</span> “{f.text}” <span className="opacity-80">({f.reason})</span></li>)}</ul>
             </Callout>
       )}
+
+      {d && <RateAi key={d.aiId} id={d.aiId} />}
 
       {d && d.draft.missed.length > 0 && (
         <Callout tone="amber" title="Check that nothing was left out">These numbers were said in the visit but are not in the draft: {d.draft.missed.join(", ")}.</Callout>

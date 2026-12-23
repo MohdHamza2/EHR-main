@@ -51,7 +51,7 @@ export function hl7Range(s: string): { low?: number; high?: number } {
 }
 
 export function parseOru(text: string): Hl7Result {
-  const lines = text.replace(/^[\s\u000b]+|[\s\u001c]+$/g, "").split(/\r\n|\r|\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = text.replace(/[\u000b\u001c]/g, "").trim().split(/\r\n|\r|\n/).map((l) => l.trim()).filter(Boolean);
   const msh = lines[0] ?? "";
   if (!msh.startsWith("MSH") || msh.length < 8) throw new Hl7Error("This is not an HL7 message: it must start with MSH.");
   const fs = msh[3], [cs, , esc] = [msh[4], msh[5], msh[6]];
@@ -65,6 +65,8 @@ export function parseOru(text: string): Hl7Result {
   if (!type.startsWith(`ORU${cs}R01`) && type !== "ORU") throw new Hl7Error(`Only result messages (ORU^R01) can be imported; this one is "${type || "unknown"}".`);
   const pid = seg("PID")[0];
   if (!pid) throw new Hl7Error("The message has no patient (PID) segment.");
+  // Every result in the message is filed under one patient, so a message for several patients would put results in the wrong chart
+  if (seg("PID").length > 1) throw new Hl7Error("The message holds results for more than one patient. Send one patient in each message.");
   const ids = (pid[3] ?? "").split("~");
   const mrn = comp(ids.find((r) => r.split(cs)[4] === "MR") ?? ids[0], 1);
   if (!mrn) throw new Hl7Error("The message has no patient identifier (PID-3).");
@@ -90,4 +92,81 @@ export function parseOru(text: string): Hl7Result {
     observations,
     skipped,
   };
+}
+
+// ─── Outbound messages (HL7 v2.5.1) ───────────────────────────────────────────
+// Built by hand from the published segment definitions: ADT^A01/A02/A03 (chapter 3), OML^O21 (chapter 4), ACK (chapter 2).
+
+const ESCAPES: Record<string, string> = { "\\": "\\E\\", "|": "\\F\\", "^": "\\S\\", "&": "\\T\\", "~": "\\R\\" };
+/** Makes free text safe inside a field: separators are escaped and line breaks, which would start a new segment, become spaces. */
+export const hl7Escape = (v: string | null | undefined) => (v ?? "").replace(/[\r\n\u000b\u001c]+/g, " ").replace(/[\\|^&~]/g, (c) => ESCAPES[c]).trim();
+/** A time in UTC with its offset, so the receiver cannot misread the time zone. */
+export const hl7Stamp = (d: Date) => `${d.toISOString().slice(0, 19).replace(/\D/g, "")}+0000`;
+const hl7Day = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, "");
+
+export interface Hl7Sender { app: string; facility: string }
+export interface Hl7Patient { mrn: string; familyName: string; givenName: string; dateOfBirth: Date; gender: string }
+
+/** Joins fields given by their HL7 position (1-based after the segment name); gaps become empty fields. */
+const segment = (name: string, fields: Record<number, string | undefined>) => {
+  const out: string[] = [];
+  for (const [n, v] of Object.entries(fields)) if (v !== undefined) out[Number(n) - 1] = v;
+  return [name, ...Array.from(out, (v) => v ?? "")].join("|");
+};
+const msh = (s: Hl7Sender, type: string, controlId: string, at: Date) => `MSH|^~\\&|${hl7Escape(s.app)}|${hl7Escape(s.facility)}|||${hl7Stamp(at)}||${type}|${hl7Escape(controlId).slice(0, 20)}|P|2.5.1`;
+const pid = (s: Hl7Sender, p: Hl7Patient) => segment("PID", {
+  1: "1", 3: `${hl7Escape(p.mrn)}^^^${hl7Escape(s.facility)}^MR`, 5: `${hl7Escape(p.familyName)}^${hl7Escape(p.givenName)}`, 7: hl7Day(p.dateOfBirth),
+  8: ({ MALE: "M", FEMALE: "F", OTHER: "O" } as Record<string, string>)[p.gender] ?? "U",
+});
+
+export const ADT_EVENTS = { A01: "admission", A02: "transfer", A03: "discharge" } as const;
+export interface AdtInput {
+  event: keyof typeof ADT_EVENTS; controlId: string; at: Date; sender: Hl7Sender; patient: Hl7Patient;
+  visit: { number: string; ward: string; bed: string; priorWard?: string; priorBed?: string; attending: string; reason: string; admittedAt: Date; dischargedAt?: Date | null; disposition?: string | null };
+}
+
+/** Admission (A01), transfer (A02) or discharge (A03) notification for a hospital stay. */
+export function buildAdt(i: AdtInput): string {
+  const v = i.visit, place = (ward: string, bed: string) => `${hl7Escape(ward)}^^${hl7Escape(bed)}`;
+  return [
+    msh(i.sender, `ADT^${i.event}^ADT_${i.event}`, i.controlId, i.at),
+    `EVN|${i.event}|${hl7Stamp(i.at)}`,
+    pid(i.sender, i.patient),
+    segment("PV1", {
+      1: "1", 2: "I", 3: place(v.ward, v.bed), ...(v.priorWard ? { 6: place(v.priorWard, v.priorBed ?? "") } : {}), 7: `^${hl7Escape(v.attending)}`, 19: hl7Escape(v.number),
+      ...(v.disposition ? { 36: hl7Escape(v.disposition) } : {}), 44: hl7Stamp(v.admittedAt), ...(v.dischargedAt ? { 45: hl7Stamp(v.dischargedAt) } : {}),
+    }),
+    segment("PV2", { 3: `^${hl7Escape(v.reason)}` }),
+  ].join("\r") + "\r";
+}
+
+export interface OrderInput {
+  controlId: string; at: Date; sender: Hl7Sender; patient: Hl7Patient;
+  order: { id: string; orderedAt: Date; orderedBy: string; urgent: boolean; reason?: string | null; tests: { name: string; loinc?: string }[] };
+}
+
+/** Laboratory order (OML^O21). The order's id travels as the placer number (ORC-2, OBR-2), which is what a returning result is matched on. */
+export function buildOml(i: OrderInput): string {
+  const o = i.order, placer = hl7Escape(o.id);
+  return [
+    msh(i.sender, "OML^O21^OML_O21", i.controlId, i.at),
+    pid(i.sender, i.patient),
+    ...o.tests.flatMap((t, n) => [
+      segment("ORC", { 1: "NW", 2: placer, 9: hl7Stamp(o.orderedAt), 12: `^${hl7Escape(o.orderedBy)}` }),
+      segment("TQ1", { 1: "1", 9: o.urgent ? "S" : "R" }),
+      segment("OBR", { 1: String(n + 1), 2: placer, 4: t.loinc ? `${t.loinc}^${hl7Escape(t.name)}^LN` : `^${hl7Escape(t.name)}`, 6: hl7Stamp(o.orderedAt), ...(o.reason ? { 31: `^${hl7Escape(o.reason)}` } : {}) }),
+    ]),
+  ].join("\r") + "\r";
+}
+
+/** The reply to a message we received: AA accepted, AE could not be processed, AR rejected. */
+export function buildAck(i: { sender: Hl7Sender; controlId: string; at: Date; inResponseTo: string; code: "AA" | "AE" | "AR"; text?: string }): string {
+  return [msh(i.sender, "ACK", i.controlId, i.at), segment("MSA", { 1: i.code, 2: hl7Escape(i.inResponseTo), ...(i.text ? { 3: hl7Escape(i.text).slice(0, 200) } : {}) })].join("\r") + "\r";
+}
+
+/** Splits any v2 message into segments and fields, with field 0 the segment name. For reading a control number or checking what we built. */
+export function hl7Segments(text: string): string[][] {
+  const lines = text.replace(/[\u000b\u001c]/g, "").trim().split(/\r\n|\r|\n/).map((l) => l.trim()).filter(Boolean);
+  const fs = lines[0]?.startsWith("MSH") ? lines[0][3] : "|";
+  return lines.map((l) => l.split(fs));
 }

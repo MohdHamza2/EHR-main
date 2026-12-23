@@ -6,6 +6,7 @@ import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
 import { BRAND } from "@/lib/brand";
 import { LOCAL_SYSTEM } from "@/lib/clinical/catalog";
+import { assertChartAccess } from "./access";
 
 const LOINC = "http://loinc.org";
 const ICD10 = "http://hl7.org/fhir/sid/icd-10";
@@ -16,10 +17,15 @@ type Resource = { resourceType: string; id: string } & Record<string, unknown>;
 async function everything(patientId: string): Promise<Resource[]> {
   const p = await db.patient.findFirst({
     where: { id: patientId, deletedAt: null },
-    include: { telecoms: true, addresses: true, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true },
+    include: { telecoms: true, addresses: true, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true,
+      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true,
+      imagingStudies: { include: { images: { select: { id: true, sopInstanceUid: true, instanceNumber: true } } } } },
   });
   if (!p) throw notFound("Patient not found.");
   const subject = ref(p.id);
+  const dispenses = await db.dispense.findMany({ where: { patientId: p.id }, include: { medicationRequest: { select: { medicationDisplay: true } } } });
+  const act = (code: string, display: string) => ({ system: "http://terminology.hl7.org/CodeSystem/v3-ActCode", code, display });
+  const modality = (m: string) => ({ system: "http://dicom.nema.org/resources/ontology/DCM", code: ({ XR: "DX" } as Record<string, string>)[m] ?? (m === "OTHER" ? "OT" : m) });
   return [
     {
       resourceType: "Patient", id: p.id,
@@ -62,6 +68,38 @@ async function everything(patientId: string): Promise<Resource[]> {
       status: m.status.toLowerCase().replace(/_/g, "-"), medicationCodeableConcept: { text: m.medicationDisplay },
       dosageInstruction: m.dosageInstruction ? [{ text: m.dosageInstruction }] : undefined,
     })),
+    ...p.encounters.map((e) => ({
+      resourceType: "Encounter", id: e.id, subject, status: e.status.toLowerCase().replace(/_/g, "-"), class: act("AMB", "ambulatory"),
+      identifier: [{ value: e.identifier }], type: e.type ? [{ text: e.type }] : undefined, period: { start: e.periodStart.toISOString(), end: e.periodEnd?.toISOString() },
+    })),
+    ...p.admissions.map((a) => ({
+      resourceType: "Encounter", id: a.id, subject, status: a.status === "ADMITTED" ? "in-progress" : "finished", class: act("IMP", "inpatient encounter"),
+      period: { start: a.admittedAt.toISOString(), end: a.dischargedAt?.toISOString() }, reasonCode: [{ text: a.reason }],
+      location: [{ location: { display: `${a.bed.ward.name}, bed ${a.bed.label}` } }],
+      hospitalization: a.disposition ? { dischargeDisposition: { text: a.disposition.toLowerCase().replace(/_/g, " ") } } : undefined,
+    })),
+    ...p.labOrders.map((o) => ({
+      resourceType: "ServiceRequest", id: o.id, subject, intent: "order", authoredOn: o.orderedAt.toISOString(), requester: { display: o.orderedByName },
+      status: ({ ORDERED: "active", COLLECTED: "active", RESULTED: "completed", CANCELLED: "revoked" } as Record<string, string>)[o.status] ?? "unknown",
+      priority: o.priority === "URGENT" ? "urgent" : "routine", category: [{ coding: [{ system: "http://snomed.info/sct", code: "108252007", display: "Laboratory procedure" }] }],
+      code: { text: o.tests.join(", ") }, orderDetail: o.tests.map((t) => ({ text: t })), reasonCode: o.reason ? [{ text: o.reason }] : undefined,
+    })),
+    ...p.imagingStudies.map((s) => ({
+      resourceType: "ImagingStudy", id: s.id, subject, status: "available", started: s.performedAt.toISOString(), modality: [modality(s.modality)], numberOfInstances: s.images.length,
+      identifier: s.studyInstanceUid ? [{ system: "urn:dicom:uid", value: `urn:oid:${s.studyInstanceUid}` }] : undefined,
+      description: s.bodyPart, reasonCode: s.indication ? [{ text: s.indication }] : undefined,
+    })),
+    ...p.imagingStudies.filter((s) => s.status === "REPORTED").map((s) => ({
+      resourceType: "DiagnosticReport", id: `report-${s.id}`, subject, status: "final", issued: s.reportedAt?.toISOString(), effectiveDateTime: s.performedAt.toISOString(),
+      category: [{ coding: [{ system: "http://terminology.hl7.org/CodeSystem/v2-0074", code: "RAD", display: "Radiology" }] }],
+      code: { text: `${s.modality} ${s.bodyPart}` }, imagingStudy: [{ reference: `ImagingStudy/${s.id}` }], resultsInterpreter: [{ display: s.reportedByName }],
+      conclusion: s.impression ?? undefined, presentedForm: s.findings ? [{ contentType: "text/plain", data: Buffer.from(s.findings).toString("base64"), title: "Findings" }] : undefined,
+    })),
+    ...dispenses.map((d) => ({
+      resourceType: "MedicationDispense", id: d.id, subject, status: "completed", whenHandedOver: d.dispensedAt.toISOString(),
+      medicationCodeableConcept: { text: d.medicationRequest.medicationDisplay }, authorizingPrescription: [{ reference: `MedicationRequest/${d.medicationRequestId}` }],
+      quantity: d.units ? { value: d.units } : undefined, performer: [{ actor: { display: d.dispensedByName } }], note: [{ text: `Quantity as recorded: ${d.quantity}${d.batchNumber ? `; batch ${d.batchNumber}` : ""}` }],
+    })),
     ...p.immunizations.map((i) => ({
       resourceType: "Immunization", id: i.id, status: "completed", patient: subject, occurrenceDateTime: i.occurredAt.toISOString(),
       vaccineCode: { coding: i.cvxCode ? [{ system: "http://hl7.org/fhir/sid/cvx", code: i.cvxCode }] : [], text: i.vaccine }, lotNumber: i.lotNumber ?? undefined,
@@ -77,6 +115,7 @@ const bundle = (resources: Resource[]) => ({
 /** Patient/$everything for clinicians. `type` narrows the bundle to one resource type. */
 export async function fhirEverything(actor: Actor, patientId: string, type?: string) {
   authorize(actor, "fhir:read");
+  await assertChartAccess(actor, patientId);
   const resources = (await everything(patientId)).filter((r) => !type || r.resourceType === type);
   await audit(actor, { type: "export", action: "fhir.export", resourceType: "Patient", resourceId: patientId, patientId, detail: type ?? "everything" });
   return bundle(resources);
@@ -90,6 +129,9 @@ export async function fhirOwnRecord(actor: Actor) {
   return bundle(resources);
 }
 
+/** Resource types served under Patient/{id}/{type}. The route and the capability statement both read this list. */
+export const FHIR_TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "MedicationDispense", "Immunization", "Encounter", "ServiceRequest", "ImagingStudy", "DiagnosticReport"];
+
 export const capabilityStatement = () => ({
   resourceType: "CapabilityStatement", status: "active", kind: "instance", fhirVersion: "4.0.1", format: ["json"], date: "2026-12-22",
   software: { name: BRAND.product },
@@ -98,7 +140,7 @@ export const capabilityStatement = () => ({
     // Only what the routes implement: no read or search by id, so no `interaction` is advertised.
     resource: [
       { type: "Patient", documentation: "GET Patient/{id}/$everything returns the whole record as a Bundle.", operation: [{ name: "everything", definition: "http://hl7.org/fhir/OperationDefinition/Patient-everything" }] },
-      ...["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "Immunization"].map((type) => ({ type, documentation: `Returned by GET Patient/{id}/${type} and inside Patient/{id}/$everything. No read or search by id.` })),
+      ...FHIR_TYPES.map((type) => ({ type, documentation: `Returned by GET Patient/{id}/${type} and inside Patient/{id}/$everything. No read or search by id.` })),
     ],
   }],
 });

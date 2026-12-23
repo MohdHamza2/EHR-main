@@ -129,6 +129,27 @@ check("front desk cannot open the reference library", !(await desk.text("/knowle
 check("administrator can verify the audit log", (await admin.text("/admin?tab=audit")).body.includes("Check the log has not been altered"));
 check("account page offers two-step sign-in", (await doc.text("/account")).body.includes("Two-step sign-in"));
 
+// Hospital, billing, stock and interface routes, by role
+const inboundHl7 = (await fetch(base + "/api/hl7", { method: "POST", body: "MSH|^~\\&|X", headers: { authorization: "Bearer not-the-key" } })).status;
+check("HL7 inbound endpoint refuses a wrong key (or is switched off)", inboundHl7 === 401 || inboundHl7 === 404);
+check("HL7 downloads need a session", (await anon.call("/api/hl7/adt/none")).status === 401 && (await anon.call("/api/hl7/order/none")).status === 401);
+check("patient cannot download HL7 messages", (await pt.call("/api/hl7/adt/none")).status === 403 && (await pt.call("/api/hl7/order/none")).status === 403);
+check("front desk cannot download an admission message", (await desk.call("/api/hl7/adt/none")).status === 403);
+check("physician and nurse see the bed board", (await doc.text("/wards")).body.includes("Medical Ward A") && (await nurse.text("/wards")).body.includes("Medical Ward A"));
+check("administrator sets up wards without seeing who is in them", ((b) => b.includes("Ward set-up") && !b.includes("Open stay"))((await admin.text("/wards")).body));
+check("front desk, laboratory and pharmacy cannot open the bed board", !(await desk.text("/wards")).body.includes("Medical Ward A") && !(await tech.text("/wards")).body.includes("Medical Ward A") && !(await pharm.text("/wards")).body.includes("Medical Ward A"));
+check("physician can admit and refer from the chart", ((b) => b.includes("New referral") && (b.includes("Admit to hospital") || b.includes("in hospital")))((await doc.text(`/patients/${asha}?tab=care`)).body));
+check("front desk has no stays or referrals", !(await desk.text(`/patients/${asha}?tab=care`)).body.includes("New referral"));
+check("front desk runs billing", (await desk.text("/billing")).body.includes("Invoices"));
+check("administrator sees prices but no invoices", ((b) => b.includes("Price list") && !b.includes('id="inv"'))((await admin.text("/billing")).body));
+check("nurse and pharmacist cannot open billing", !(await nurse.text("/billing")).body.includes('id="inv"') && !(await pharm.text("/billing")).body.includes('id="inv"'));
+check("pharmacist manages stock", (await pharm.text("/pharmacy/stock")).body.includes("PC1120"));
+check("nurse and laboratory cannot open pharmacy stock", !(await nurse.text("/pharmacy/stock")).body.includes("PC1120") && !(await tech.text("/pharmacy/stock")).body.includes("PC1120"));
+check("physician and administrator read AI quality", (await doc.text("/ai")).body.includes("AI quality") && (await admin.text("/ai")).body.includes("AI quality"));
+check("nurse cannot read AI quality", !(await nurse.text("/ai")).body.includes("Dictation (speech to text)"));
+check("patient sees their own bills page", (await pt.text("/portal/bills")).body.includes("My bills"));
+check("patient cannot open billing or wards", (await pt.text("/billing")).status === 307 && (await pt.text("/wards")).status === 307);
+
 // Sign-in rate limit, including with the header that used to skip the request gate
 let limited = false;
 for (let i = 0; i < 25 && !limited; i++) {

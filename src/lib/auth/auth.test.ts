@@ -35,12 +35,26 @@ describe("role permissions", () => {
   });
   it("keeps the laboratory and the pharmacy out of charts, schedules and each other's work", () => {
     expect(ROLE_PERMISSIONS.LAB_TECH).toEqual(["labs:process", "knowledge:read"]);
-    expect(ROLE_PERMISSIONS.PHARMACIST).toEqual(["pharmacy:dispense", "knowledge:read"]);
+    expect(ROLE_PERMISSIONS.PHARMACIST).toEqual(["pharmacy:dispense", "stock:manage", "knowledge:read"]);
     for (const role of Object.keys(ROLE_PERMISSIONS) as (keyof typeof ROLE_PERMISSIONS)[]) {
       expect(hasPermission(role, "labs:process")).toBe(role === "LAB_TECH");
       expect(hasPermission(role, "pharmacy:dispense")).toBe(role === "PHARMACIST");
       expect(hasPermission(role, "imaging:report")).toBe(role === "PHYSICIAN");
     }
+  });
+  it("keeps wards, discharge, billing and restricted records with the roles that do that work", () => {
+    const holders = (p: Parameters<typeof hasPermission>[1]) => (Object.keys(ROLE_PERMISSIONS) as (keyof typeof ROLE_PERMISSIONS)[]).filter((r) => hasPermission(r, p));
+    expect(holders("inpatient:discharge")).toEqual(["PHYSICIAN"]);
+    expect(holders("referrals:write")).toEqual(["PHYSICIAN"]);
+    expect(holders("patients:restrict")).toEqual(["PHYSICIAN"]);
+    expect(holders("inpatient:manage")).toEqual(["PHYSICIAN", "NURSE"]);
+    expect(holders("billing:manage")).toEqual(["FRONT_DESK"]);
+    expect(holders("stock:manage")).toEqual(["PHARMACIST"]);
+    // Administrators set up wards and prices, and still see no patient in a bed and no invoice
+    expect(holders("wards:manage")).toEqual(["ADMIN"]);
+    expect(holders("billing:prices")).toEqual(["ADMIN"]);
+    expect(hasPermission("ADMIN", "inpatient:read")).toBe(false);
+    expect(hasPermission("FRONT_DESK", "clinical:read")).toBe(false);
   });
   it("lets only physicians prescribe, sign notes and acknowledge results", () => {
     for (const p of ["meds:prescribe", "notes:sign", "labs:acknowledge"] as const) {

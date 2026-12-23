@@ -20,6 +20,7 @@ jobs:
       NEXTAUTH_URL: http://localhost:3000
       NEXTAUTH_SECRET: ci-only-value-0123456789-abcdefghijklmnopqrstuvwxyz
       SEED_PASSWORD: ci-only-demo-password
+      DATA_KEY: ci-only-data-key-0123456789-abcdefghijklmnopqrstuvwxyz
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,9 +30,16 @@ jobs:
       - run: npm run lint
       - run: npm run type-check
       - run: npm test
+      - name: Database integration tests (their own throwaway database)
+        run: bash scripts/test-db.sh
       - run: npx prisma migrate deploy
       - run: npm run db:seed
       - run: npm run build
+      - name: Browser tests in Chrome (their own throwaway database and server)
+        run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: browser-test-report, path: test-results/, retention-days: 7 }
       - name: Start the app and check every role's access
         run: |
           cp -r .next/static .next/standalone/.next/static

@@ -5,7 +5,8 @@ const bool = z.enum(["true", "false"]).default("false").transform((v) => v === "
 const schema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   NEXTAUTH_SECRET: z.string().min(32, "NEXTAUTH_SECRET must be at least 32 characters (openssl rand -base64 32)"),
-  // Protects stored two-step secrets and the audit chain. Defaults to NEXTAUTH_SECRET; set it once and never change it.
+  // Protects stored two-step secrets, recovery codes and the audit chain. Required in production; set it once and never change it.
+  // In development it falls back to NEXTAUTH_SECRET.
   DATA_KEY: z.string().min(32).optional(),
   // When true, staff must set up two-step sign-in before they can open anything.
   REQUIRE_STAFF_2FA: bool,
@@ -20,6 +21,12 @@ const schema = z.object({
   AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
   // Only set this when the cloud provider has signed a BAA / data-processing agreement.
   AI_ALLOW_PHI_TO_CLOUD: bool,
+  // Speech-to-text for dictation: an OpenAI-compatible /audio/transcriptions endpoint on this machine or network (whisper.cpp server, faster-whisper-server). Empty turns dictation off.
+  AI_STT_URL: z.string().default(""),
+  AI_STT_MODEL: z.string().default("whisper-1"),
+  // Shared secret for machines that post laboratory messages to /api/hl7 (an analyser or the lab's interface engine). Empty turns the endpoint off.
+  HL7_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "HL7_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
+  FIRST_ADMIN_EMAIL: z.string().default("").refine((v) => v === "" || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), "FIRST_ADMIN_EMAIL must be an email address"),
 });
 
 export type Env = z.infer<typeof schema>;
@@ -34,6 +41,9 @@ export function env(): Env {
   }
   if (process.env.NODE_ENV === "production" && /your-secret|change-?me|placeholder|secret-key/i.test(parsed.data.NEXTAUTH_SECRET)) {
     throw new Error("NEXTAUTH_SECRET is a placeholder. Generate a real one: openssl rand -base64 32");
+  }
+  if (process.env.NODE_ENV === "production" && !parsed.data.DATA_KEY) {
+    throw new Error("DATA_KEY is required in production (openssl rand -base64 32). It protects two-step secrets and the audit log, and must never change. Upgrading an existing installation: set DATA_KEY to the value NEXTAUTH_SECRET has now, so stored secrets stay readable.");
   }
   return (cached = parsed.data);
 }

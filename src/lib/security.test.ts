@@ -101,3 +101,30 @@ describe("uploaded picture type", () => {
     expect(imageType(new Uint8Array(0))).toBeNull();
   });
 });
+
+import { looksLikeRecoveryCode, newRecoveryCodes, RECOVERY_CODES, withoutCode } from "@/lib/auth/recovery";
+
+describe("recovery codes", () => {
+  it("makes distinct codes in the printed format", () => {
+    const codes = newRecoveryCodes();
+    expect(codes).toHaveLength(RECOVERY_CODES);
+    expect(new Set(codes).size).toBe(RECOVERY_CODES);
+    for (const c of codes) expect(c).toMatch(/^[a-z2-7]{5}-[a-z2-7]{5}$/);
+  });
+  it("accepts a code however it is typed, and removes only that one", () => {
+    const codes = ["abcde-fghij", "klmno-pqrst"];
+    expect(withoutCode(codes, "ABCDE FGHIJ")).toEqual(["klmno-pqrst"]);
+    expect(withoutCode(codes, "klmnopqrst")).toEqual(["abcde-fghij"]);
+  });
+  it("refuses a wrong, short or empty code", () => {
+    const codes = ["abcde-fghij"];
+    expect(withoutCode(codes, "abcde-fghik")).toBeNull();
+    expect(withoutCode(codes, "abcde")).toBeNull();
+    expect(withoutCode(codes, "")).toBeNull();
+    expect(withoutCode([], "abcde-fghij")).toBeNull();
+  });
+  it("tells a recovery code from a 6-digit authenticator code", () => {
+    expect(looksLikeRecoveryCode("123 456")).toBe(false);
+    expect(looksLikeRecoveryCode("abcde-fghij")).toBe(true);
+  });
+});

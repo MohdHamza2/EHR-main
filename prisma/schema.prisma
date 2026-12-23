@@ -42,6 +42,7 @@ model User {
   totpSecret    String?
   totpEnabledAt DateTime?
   totpLastStep  Int? // last accepted 30-second step, so a code cannot be used twice
+  recoveryCodes String? // encrypted list of one-time codes for a lost phone
 
   // Audit
   createdById String?
@@ -188,6 +189,7 @@ model Patient {
   // Status
   status    PatientStatus @default(ACTIVE)
   deletedAt DateTime? // soft delete: clinical records are never hard-deleted
+  restricted Boolean  @default(false) // opening this chart needs a stated reason each time (see ChartAccessGrant)
 
   // Photo
   photoUrl String?
@@ -230,6 +232,9 @@ model Patient {
   notes         ClinicalNote[]
   threads       MessageThread[]
   immunizations Immunization[]
+  admissions    Admission[]
+  invoices      Invoice[]
+  referrals     Referral[]
 
   @@index([mrn])
   @@index([lastName])
@@ -1050,6 +1055,10 @@ model Dispense {
   batchNumber String?
   note        String?
 
+  // Taken from a batch on the shelf, when stock is tracked
+  stockItemId String?
+  units       Int?
+
   dispensedById   String?
   dispensedByName String
   dispensedAt     DateTime @default(now())
@@ -1074,6 +1083,11 @@ model ImagingStudy {
   impression String?
   aiDrafted  Boolean @default(false) // an AI draft was used while writing the report
 
+  // Set when the study arrived as DICOM files
+  source           String  @default("PICTURE") // PICTURE | DICOM
+  studyInstanceUid String? @unique
+  accessionNumber  String?
+
   reportedById   String?
   reportedByName String?
   reportedAt     DateTime?
@@ -1090,11 +1104,18 @@ model ImagingImage {
   id        String       @id @default(cuid())
   studyId   String
   study     ImagingStudy @relation(fields: [studyId], references: [id], onDelete: Cascade)
-  mime      String // image/png | image/jpeg
+  mime      String // image/png | image/jpeg | application/dicom
   bytes     Bytes
   sizeBytes Int
   createdAt DateTime     @default(now())
 
+  // DICOM instances only
+  sopInstanceUid String?
+  seriesUid      String?
+  instanceNumber Int?
+  meta           Json? // rows, columns, window and rescale values read from the file header
+
+  @@unique([studyId, sopInstanceUid]) // the same slice cannot be filed twice
   @@index([studyId])
 }
 
@@ -1217,9 +1238,228 @@ model AiInteraction {
   ungrounded   Int     @default(0)
   outcome      String // ok | fallback | error
 
+  // The clinician's verdict on the draft, for the AI quality page
+  rating     String? // useful | wrong
+  ratingNote String?
+  ratedAt    DateTime?
+
   createdAt DateTime @default(now())
 
   @@index([createdAt])
   @@index([patientId])
   @@index([task])
+}
+
+// One row per laboratory message received. The unique pair is what stops a message being imported twice,
+// even when two people submit it at the same moment.
+model InboundMessage {
+  id         String   @id @default(cuid())
+  controlId  String
+  facility   String   @default("")
+  receivedAt DateTime @default(now())
+
+  @@unique([controlId, facility])
+}
+
+// ─── In-patient care ──────────────────────────────────────────────────────────
+model Ward {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  kind      String   @default("GENERAL") // GENERAL | ICU | MATERNITY | PAEDIATRIC | ISOLATION
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  beds      Bed[]
+}
+
+model Bed {
+  id     String @id @default(cuid())
+  wardId String
+  ward   Ward   @relation(fields: [wardId], references: [id])
+  label  String
+  status String @default("AVAILABLE") // AVAILABLE | CLEANING | OUT_OF_SERVICE. "Occupied" is an open admission, never a stored flag.
+
+  admissions Admission[]
+
+  @@unique([wardId, label])
+}
+
+model Admission {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+  bedId     String
+  bed       Bed     @relation(fields: [bedId], references: [id])
+
+  // While the stay is open these repeat patientId and bedId; they are cleared at discharge.
+  // Being unique, the database itself refuses a second open stay for a patient or a second patient in a bed.
+  openPatientKey String? @unique
+  openBedKey     String? @unique
+
+  reason            String
+  diagnosis         String?
+  attendingName     String
+  admittedAt        DateTime  @default(now())
+  admittedById      String?
+  admittedByName    String
+  expectedDischarge DateTime?
+
+  status           String    @default("ADMITTED") // ADMITTED | DISCHARGED
+  dischargedAt     DateTime?
+  dischargedByName String?
+  disposition      String? // HOME | TRANSFERRED | LEFT_AGAINST_ADVICE | DIED
+  dischargeSummary String?
+  summaryAiDrafted Boolean   @default(false)
+  followUp         String?
+
+  transfers BedTransfer[]
+
+  @@index([status])
+  @@index([patientId])
+}
+
+model BedTransfer {
+  id          String    @id @default(cuid())
+  admissionId String
+  admission   Admission @relation(fields: [admissionId], references: [id])
+  fromLabel   String
+  toLabel     String
+  reason      String?
+  movedByName String
+  movedAt     DateTime  @default(now())
+
+  @@index([admissionId])
+}
+
+// ─── Billing ──────────────────────────────────────────────────────────────────
+// Money is stored in paise (hundredths of a rupee) as whole numbers, so sums never drift.
+model ChargeItem {
+  id         String  @id @default(cuid())
+  code       String  @unique
+  name       String
+  category   String  @default("OTHER") // CONSULTATION | LAB | IMAGING | BED | PHARMACY | PROCEDURE | OTHER
+  pricePaise Int
+  isActive   Boolean @default(true)
+}
+
+model Invoice {
+  id  String @id @default(cuid())
+  seq Int    @unique @default(autoincrement()) // the printed number is built from this
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+
+  status     String  @default("DRAFT") // DRAFT | ISSUED | PAID | VOID
+  totalPaise Int     @default(0)
+  paidPaise  Int     @default(0)
+  note       String?
+
+  createdById   String?
+  createdByName String
+  createdAt     DateTime  @default(now())
+  issuedAt      DateTime?
+  voidedAt      DateTime?
+  voidReason    String?
+
+  lines    InvoiceLine[]
+  payments Payment[]
+
+  @@index([patientId])
+  @@index([status])
+}
+
+model InvoiceLine {
+  id          String  @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  description String
+  quantity    Int     @default(1)
+  unitPaise   Int
+  amountPaise Int
+  chargeCode  String?
+  sourceRef   String? @unique // what was billed, e.g. "lab:<order id>": the same service cannot be billed twice
+
+  @@index([invoiceId])
+}
+
+model Payment {
+  id             String   @id @default(cuid())
+  invoiceId      String
+  invoice        Invoice  @relation(fields: [invoiceId], references: [id])
+  amountPaise    Int
+  method         String // CASH | CARD | UPI | INSURANCE | OTHER
+  reference      String?
+  receivedByName String
+  receivedAt     DateTime @default(now())
+
+  @@index([invoiceId])
+}
+
+// ─── Pharmacy stock ───────────────────────────────────────────────────────────
+model StockItem {
+  id             String   @id @default(cuid())
+  name           String // medicine, strength and form, e.g. "Metformin 500 mg tablet"
+  batchNumber    String
+  expiresOn      DateTime
+  quantity       Int // units on the shelf (tablets, bottles)
+  reorderLevel   Int      @default(0)
+  unitPricePaise Int      @default(0)
+  supplier       String?
+  createdAt      DateTime @default(now())
+
+  movements StockMovement[]
+
+  @@unique([name, batchNumber])
+  @@index([expiresOn])
+}
+
+model StockMovement {
+  id          String    @id @default(cuid())
+  stockItemId String
+  stockItem   StockItem @relation(fields: [stockItemId], references: [id])
+  change      Int // positive in, negative out
+  reason      String // RECEIVED | DISPENSED | ADJUSTED | EXPIRED
+  note        String?
+  byName      String
+  at          DateTime  @default(now())
+
+  @@index([stockItemId])
+}
+
+// ─── Referrals ────────────────────────────────────────────────────────────────
+model Referral {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+
+  specialty    String
+  toName       String? // the doctor or hospital, when known
+  urgency      String  @default("ROUTINE") // ROUTINE | URGENT
+  reason       String
+  letter       String
+  aiDrafted    Boolean @default(false)
+  status       String  @default("SENT") // SENT | COMPLETED | CANCELLED
+  outcome      String? // what came back
+
+  referredById   String?
+  referredByName String
+  createdAt      DateTime  @default(now())
+  completedAt    DateTime?
+
+  @@index([patientId])
+  @@index([status])
+}
+
+// A restricted chart is opened by stating a reason. The grant lasts a few hours and every one is audited
+// and shown to the patient in their access log.
+model ChartAccessGrant {
+  id        String   @id @default(cuid())
+  patientId String
+  userId    String
+  reason    String
+  grantedAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([patientId, userId, expiresAt])
 }

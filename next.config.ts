@@ -5,7 +5,8 @@ const securityHeaders = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
-  { key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=(), payment=()" },
+  // The microphone is allowed for this site's own pages only, for dictation; the browser still asks the person each time it is first used.
+  { key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=(self), payment=()" },
   // Patient data must never be stored by shared proxies or the back/forward cache.
   { key: "Cache-Control", value: "no-store" },
 ];

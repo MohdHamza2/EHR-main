@@ -27,7 +27,7 @@ It catches **inventions**: a finding, medicine or number that is not in the conv
 
 ## Measured results
 
-`npx tsx --env-file=.env scripts/eval-ai.ts`, `qwen3:8b` on a local Ollama, 22 Dec 2026:
+`npx tsx --env-file=.env scripts/eval-ai.ts`, `qwen3:8b` on a local Ollama, 22 Dec 2026, and run again on 23 Dec 2026 for version 1.2.0 with the same figures on every line:
 
 | Measure | Result |
 | --- | --- |
@@ -60,9 +60,21 @@ It catches **inventions**: a finding, medicine or number that is not in the conv
 
 Search combines keyword ranking (BM25) with meaning (embeddings) by reciprocal rank fusion. Without an embedding model it falls back to keywords alone and says so on screen.
 
+### Dictation
+
+Not measured, because no speech model is installed. The pipeline was tested end to end with a stand-in speech service (the recording reaches the service and its text lands in the note box; a file that is not a recording is refused), and with unit tests of the request it sends. **How well any speech model hears clinical conversation in Indian languages is unknown here** and must be measured on the clinic's own recordings before dictation is relied on; BENCHMARK.md lists the candidates. The transcript is only ever a starting text that the clinician reads and corrects before drafting.
+
+### Discharge summaries and referral letters
+
+Use the same model, fact sheet and evidence check as the pre-visit brief. They have no evaluation set of their own yet, so the quality of a model-written letter is not measured. Without a model the screen falls back to writing by hand.
+
 ### Imaging draft
 
 Not measured. The path was run once end to end on this machine with `gemma3:27b` (64 seconds) on a synthetic picture of a grey disc filed as a chest X-ray; the model returned no findings and said the picture was not a diagnostic image. That shows the plumbing and one sensible refusal. It says nothing about accuracy on real radiographs, and published work on general vision models reports frequent invented and missed findings. Treat any draft as a typing aid.
+
+## Watching quality after go-live
+
+Every draft (note, brief, letter, reply, imaging, dictation) is logged with counts only, never the text: which feature, which model, how long it took, how many statements failed the evidence check. Under each draft the clinician can press "It was usable" or "It was wrong". The **AI quality** page (physicians and administrators) shows these per feature and model. A rising "wrong" share after a model change is the signal to switch back. This is a count of clinicians' verdicts, not a measure of clinical accuracy.
 
 ## Choosing a model
 

@@ -1,0 +1,55 @@
+# Deployment
+
+How to run Sanativa on one server. Read [SECURITY.md](SECURITY.md) and the "Needed before real patients" list in [ROADMAP.md](ROADMAP.md) first: this is a working system on fictional data, not a certified product.
+
+## With Docker (recommended)
+
+1. Install Docker. Copy `docker-compose.yml` and the repository to the server.
+2. Create a file named `.env` next to `docker-compose.yml`:
+
+   | Setting | Value |
+   | --- | --- |
+   | `POSTGRES_PASSWORD` | a long random value (`openssl rand -base64 32`) |
+   | `NEXTAUTH_SECRET` | another long random value |
+   | `DATA_KEY` | another long random value. **Never change it afterwards**: it protects two-step sign-in secrets and the audit log. Keep a copy somewhere safe. |
+   | `NEXTAUTH_URL` | the address people will type, for example `https://ehr.myclinic.example` |
+   | `FIRST_ADMIN_EMAIL` | the email of the first administrator (needed once, on a new installation) |
+
+3. `docker compose up -d --build`
+4. `docker compose logs app` shows the first administrator's one-time password once. Sign in, change it, turn on two-step sign-in, and create the other accounts from Administration.
+5. `docker compose exec ollama ollama pull qwen3:8b` downloads the default AI model (about 5 GB, once). Without it everything works except the AI drafts.
+6. Put a TLS-terminating reverse proxy (Caddy or nginx) in front of port 3000. The app listens only on the server itself.
+
+The app applies database migrations each time it starts. `GET /api/health` answers `{"status":"ok"}` when the app and database are up; Docker uses it as the health check.
+
+Optional settings, all off when empty: `REQUIRE_STAFF_2FA=true` (every staff account must set up two-step sign-in), `HL7_API_KEY` (inbound laboratory interface, see [INTEROPERABILITY.md](INTEROPERABILITY.md)), `AI_STT_URL` and `AI_STT_MODEL` (dictation through any OpenAI-compatible speech service such as a local Whisper server), `AI_VISION_MODEL` (imaging drafts, see [RADIOLOGY.md](RADIOLOGY.md)), `APP_PORT`.
+
+## Without Docker
+
+Node.js 22 or later and PostgreSQL 17 or 18 (the versions it was run on). Fill in `.env` from `.env.example` (including `DATA_KEY` and, on a new database, `FIRST_ADMIN_EMAIL`), then:
+
+```
+npm ci
+npm run db:deploy
+npm run build
+npm start
+```
+
+## Upgrading from 1.1
+
+`DATA_KEY` is now required in production. Set it to the value `NEXTAUTH_SECRET` has now, so stored two-step secrets and audit fingerprints stay readable. Then deploy as usual; the new tables are added by the migration at start-up. A demo database gets wards, a price list and stock from `npm run db:seed`.
+
+## Backups
+
+- Local PostgreSQL: `bash scripts/backup.sh [folder]` writes one dump file and then proves it: the file is restored into a throwaway database and the row counts are compared. A backup that fails this check is reported and should not be relied on.
+- Docker: `docker compose exec -T db pg_dump -U postgres --format=custom sanativa_ehr > sanativa.dump`, and restore with `pg_restore` into an empty database.
+
+Run it every night from the server's scheduler, keep the files on an encrypted disk, copy them to a second location, and practise a restore. The dump holds patient data and is not encrypted by the script. Back up the `.env` file separately: without `DATA_KEY` the two-step secrets in a restored database cannot be read.
+
+## Not provided
+
+Monitoring and alerting beyond the health address, log shipping, automatic failover, a second site, and scheduled encrypted backups. These are on the roadmap and are the operator's responsibility until then.
+
+## What was run
+
+The Docker image was built and started with PostgreSQL on Windows with Docker Desktop: all 7 migrations applied, the health check passed, a first administrator was created exactly once and forced to change the password, and a restart did not create a second one. The Ollama container was not started in that check, and no reverse proxy or TLS was set up.

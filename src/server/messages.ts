@@ -7,6 +7,7 @@ import { identityOf } from "@/lib/ai/deidentify";
 import { aiTriage, draftReply } from "@/lib/ai/tasks";
 import { mergeTriage, prioritiesBelow, triageByRules, type Triage } from "@/lib/ai/triage";
 import { chartFacts, chartForTask } from "./chart";
+import { assertChartAccess } from "./access";
 
 const threadInput = z.object({ subject: z.string().trim().min(2, "Add a subject").max(120), body: z.string().trim().min(2, "Write your message").max(4000) });
 const bodyInput = z.string().trim().min(1, "Write a message").max(4000);
@@ -132,6 +133,7 @@ export async function suggestReply(actor: Actor, threadId: string) {
   if (!can(actor, "clinical:read")) throw forbidden();
   const thread = await db.messageThread.findUnique({ where: { id: threadId }, include: { messages: { orderBy: { createdAt: "asc" }, take: 20 }, patient: true } });
   if (!thread) throw notFound("Conversation not found.");
+  await assertChartAccess(actor, thread.patientId); // the draft is written from the chart
   const chart = await chartForTask(thread.patientId);
   const conversation = thread.messages.map((m) => `${m.fromPatient ? "Patient" : "Clinic"}: ${m.body}`).join("\n");
   await audit(actor, { type: "ai", action: "message.reply.draft", resourceType: "MessageThread", resourceId: threadId, patientId: thread.patientId });

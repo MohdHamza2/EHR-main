@@ -14,6 +14,11 @@ const WHAT: Record<string, string> = {
   "chart.brief": "Used the AI assistant to summarise your chart", "message.thread.view": "Read your message", "message.reply": "Replied to your message", "message.send": "Sent you a message",
   "message.reply.draft": "Used the AI assistant to draft a reply", "appointment.book": "Booked an appointment", "appointment.confirm": "Confirmed your appointment request", "fhir.export": "Downloaded a copy of your record",
   "condition.add": "Added a health condition", "condition.resolve": "Marked a condition as resolved", "allergy.add": "Added an allergy", "allergy.remove": "Corrected an allergy", "immunization.add": "Recorded a vaccine", "user.create": "Created your portal account",
+  "chart.restricted.open": "Opened your restricted record", "inpatient.admit": "Admitted you to hospital", "inpatient.transfer": "Moved you to another bed", "inpatient.discharge": "Discharged you and signed the summary", "inpatient.stay.view": "Opened your hospital stay",
+  "referral.create": "Wrote a referral letter", "referral.view": "Opened a referral letter", "lab.order": "Ordered tests", "lab.order.collect": "Collected a sample", "lab.order.result": "Entered a test result", "lab.order.cancel": "Cancelled a test order", "lab.hl7.import": "Received a result from an outside laboratory",
+  "pharmacy.dispense": "Handed over a medicine", "imaging.upload": "Filed an image", "imaging.dicom.upload": "Filed a scan", "imaging.view": "Opened your images", "imaging.image.view": "Looked at a scan", "imaging.remove": "Removed an image filed by mistake",
+  "billing.invoice.create": "Started a bill", "billing.invoice.view": "Opened a bill", "billing.invoice.issue": "Issued a bill", "billing.invoice.void": "Cancelled a bill", "billing.payment": "Recorded a payment", "billing.line.add": "Added a charge to a bill", "billing.line.remove": "Removed a charge from a bill",
+  "note.dictation": "Dictated a visit note", "note.draft.discard": "Discarded a draft note", "hl7.adt.export": "Sent your admission details to another hospital system", "hl7.order.export": "Sent a test order to the laboratory",
 };
 
 export default async function AccessLogPage() {
@@ -30,7 +35,7 @@ export default async function AccessLogPage() {
             <thead><tr className="border-b text-left"><th className="py-2 font-medium">When</th><th className="font-medium">Who</th><th className="font-medium">What they did</th></tr></thead>
             <tbody className="divide-y">
               {events.map((e) => (
-                <tr key={e.id}><td className="whitespace-nowrap py-2 tabular-nums">{formatDateTime(e.occurredAt)}</td><td>{e.userName}<span className="hint"> · {ROLE_LABEL[e.userRole as keyof typeof ROLE_LABEL] ?? e.userRole}</span></td><td>{WHAT[e.action] ?? e.action.replace(/[._]/g, " ")}</td></tr>
+                <tr key={e.id}><td className="whitespace-nowrap py-2 tabular-nums">{formatDateTime(e.occurredAt)}</td><td>{e.userName}<span className="hint"> · {ROLE_LABEL[e.userRole as keyof typeof ROLE_LABEL] ?? e.userRole}</span></td><td>{WHAT[e.action] ?? e.action.replace(/[._]/g, " ")}{e.reason && <span className="hint block">{e.reason}</span>}</td></tr>
               ))}
             </tbody>
           </table>

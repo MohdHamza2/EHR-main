@@ -1,0 +1,122 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { requireUser } from "@/lib/auth/session";
+import { AppError } from "@/lib/errors";
+import { BRAND } from "@/lib/brand";
+import { invoiceNumber, rupees } from "@/lib/money";
+import { formatDate, formatDateTime } from "@/lib/utils";
+import { ActionButton, ActionForm } from "@/components/action-form";
+import { Callout, Empty, INVOICE_LABEL as STATUS_LABEL, INVOICE_TONE as STATUS_TONE, Pill } from "@/components/tone";
+import { PrintButton } from "@/components/rate-ai";
+import { addLineAction, addSuggestedLineAction, issueInvoiceAction, recordPaymentAction, removeLineAction, voidInvoiceAction } from "@/app/actions";
+import { getInvoice, METHODS, priceList } from "@/server/billing";
+
+export const metadata = { title: "Invoice" };
+
+export default async function InvoicePage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const actor = await requireUser();
+  const inv = await getInvoice(actor, id).catch((e) => {
+    if (e instanceof AppError && e.status === 404) notFound();
+    throw e;
+  });
+  const draft = inv.status === "DRAFT", owed = inv.totalPaise - inv.paidPaise;
+  const prices = draft ? (await priceList(actor)).filter((c) => c.isActive) : [];
+  const p = inv.patient;
+  return (
+    <div className="mx-auto max-w-4xl space-y-4">
+      <Link href="/billing" className="no-print text-sm font-medium text-primary hover:underline">← Billing</Link>
+      <article className="panel space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><p className="text-sm font-semibold text-primary">{BRAND.name}</p><h1>Invoice {invoiceNumber(inv.seq)}</h1></div>
+          <span className="flex items-center gap-2"><Pill tone={STATUS_TONE[inv.status]}>{STATUS_LABEL[inv.status]}</Pill>{!draft && <PrintButton />}</span>
+        </div>
+        <p className="text-sm">{p.firstName} {p.lastName} · MRN {p.mrn} · born {formatDate(p.dateOfBirth)}</p>
+        <p className="hint">{inv.issuedAt ? `Issued ${formatDate(inv.issuedAt)}` : `Started ${formatDate(inv.createdAt)}`} by {inv.createdByName}{inv.status === "VOID" ? ` · cancelled ${formatDate(inv.voidedAt)}: ${inv.voidReason}` : ""}</p>
+        {inv.lines.length === 0 ? <Empty>No lines yet.</Empty> : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="text-left"><th className="py-1 pr-3">Service</th><th className="pr-3 text-right">Qty</th><th className="pr-3 text-right">Each</th><th className="pr-3 text-right">Amount</th>{draft && <th className="no-print" />}</tr></thead>
+              <tbody className="divide-y">
+                {inv.lines.map((l) => (
+                  <tr key={l.id}>
+                    <td className="py-2 pr-3">{l.description}</td><td className="pr-3 text-right tabular-nums">{l.quantity}</td><td className="pr-3 text-right tabular-nums">{rupees(l.unitPaise)}</td><td className="pr-3 text-right tabular-nums">{rupees(l.amountPaise)}</td>
+                    {draft && <td className="no-print text-right"><ActionButton action={removeLineAction.bind(null, inv.id, l.id)}>Remove</ActionButton></td>}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="border-t font-semibold">
+                <tr><td colSpan={3} className="py-2 pr-3 text-right">Total</td><td className="pr-3 text-right tabular-nums">{rupees(inv.totalPaise)}</td>{draft && <td />}</tr>
+                {!draft && <tr><td colSpan={3} className="pr-3 text-right font-normal">Paid</td><td className="pr-3 text-right font-normal tabular-nums">{rupees(inv.paidPaise)}</td></tr>}
+                {inv.status === "ISSUED" && <tr><td colSpan={3} className="py-1 pr-3 text-right">Owed</td><td className="pr-3 text-right tabular-nums">{rupees(owed)}</td></tr>}
+              </tfoot>
+            </table>
+          </div>
+        )}
+        {inv.payments.length > 0 && (
+          <div>
+            <h2 className="mb-1 text-sm">Payments</h2>
+            <ul className="space-y-1 text-sm">{inv.payments.map((x) => <li key={x.id}>{formatDateTime(x.receivedAt)} · {rupees(x.amountPaise)} by {METHODS[x.method as keyof typeof METHODS] ?? x.method}{x.reference ? ` (${x.reference})` : ""} · received by {x.receivedByName}</li>)}</ul>
+          </div>
+        )}
+      </article>
+
+      {draft && (
+        <>
+          {(inv.suggestions.ready.length > 0 || inv.suggestions.unpriced.length > 0) && (
+            <section className="panel space-y-3" aria-labelledby="unbilled">
+              <h2 id="unbilled">Not yet billed</h2>
+              <p className="hint">Services this patient has had in the last six months that are on no invoice. Each can be added once.</p>
+              <ul className="divide-y text-sm">
+                {inv.suggestions.ready.map((s) => (
+                  <li key={s.sourceRef} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span>{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span></span>
+                    <ActionButton action={addSuggestedLineAction.bind(null, inv.id, s.sourceRef)}>Add</ActionButton>
+                  </li>
+                ))}
+              </ul>
+              {inv.suggestions.unpriced.length > 0 && <Callout tone="amber" title="No price is set for these, so they cannot be added automatically">{inv.suggestions.unpriced.join("; ")}. Ask an administrator to add the price, or type the line below.</Callout>}
+            </section>
+          )}
+          <section className="panel space-y-3" aria-labelledby="add">
+            <h2 id="add">Add a line</h2>
+            <ActionForm action={addLineAction.bind(null, inv.id)} submit="Add line" variant="outline">
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div className="sm:col-span-3"><label className="label" htmlFor="chargeCode">From the price list</label><select id="chargeCode" name="chargeCode" className="field"><option value="">— or type a line below —</option>{prices.map((c) => <option key={c.code} value={c.code}>{c.name} · {rupees(c.pricePaise)}</option>)}</select></div>
+                <div><label className="label" htmlFor="quantity">Quantity</label><input id="quantity" name="quantity" type="number" min={1} max={999} defaultValue={1} className="field" /></div>
+                <div className="sm:col-span-3"><label className="label" htmlFor="description">Description <span className="hint">(when not on the list)</span></label><input id="description" name="description" maxLength={160} className="field" /></div>
+                <div><label className="label" htmlFor="line-price">Price each (₹)</label><input id="line-price" name="price" inputMode="decimal" className="field" /></div>
+              </div>
+            </ActionForm>
+          </section>
+          <section className="panel flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm">Issuing makes the invoice final. Lines can no longer be changed and payments can be taken.</p>
+            <ActionButton action={issueInvoiceAction.bind(null, inv.id)} variant="default" confirm={`Issue this invoice for ${rupees(inv.totalPaise)}?`}>Issue invoice</ActionButton>
+          </section>
+        </>
+      )}
+
+      {inv.status === "ISSUED" && (
+        <section className="no-print panel space-y-3" aria-labelledby="pay">
+          <h2 id="pay">Take a payment</h2>
+          <ActionForm action={recordPaymentAction.bind(null, inv.id)} submit="Record payment">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div><label className="label" htmlFor="amount">Amount (₹)</label><input id="amount" name="amount" required inputMode="decimal" defaultValue={(owed / 100).toFixed(2)} className="field" /></div>
+              <div><label className="label" htmlFor="method">Paid by</label><select id="method" name="method" className="field">{Object.entries(METHODS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+              <div><label className="label" htmlFor="reference">Reference <span className="hint">(optional)</span></label><input id="reference" name="reference" maxLength={80} className="field" placeholder="UPI or card slip number" /></div>
+            </div>
+          </ActionForm>
+        </section>
+      )}
+
+      {(draft || inv.status === "ISSUED") && inv.paidPaise === 0 && (
+        <details className="no-print panel">
+          <summary className="cursor-pointer text-sm font-medium text-primary">Cancel this invoice</summary>
+          <ActionForm action={voidInvoiceAction.bind(null, inv.id)} submit="Cancel invoice" variant="destructive" className="mt-3">
+            <div><label className="label" htmlFor="reason">Reason</label><input id="reason" name="reason" required minLength={5} maxLength={300} className="field" /></div>
+          </ActionForm>
+        </details>
+      )}
+    </div>
+  );
+}
