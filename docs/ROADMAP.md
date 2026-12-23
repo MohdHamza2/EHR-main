@@ -8,7 +8,8 @@ Things deliberately **not** built yet. Nothing here is half-present in the produ
 - **Make two-step sign-in mandatory** (`REQUIRE_STAFF_2FA=true`). Recovery codes exist since 1.2.
 - **A radiologist's assessment of the DICOM viewer and of any image model** on the clinic's own studies. The viewer is not a certified diagnostic display; `AI_VISION_MODEL` should stay off until a model has been assessed.
 - **A speech model measured on the clinic's own recordings and languages** before dictation is relied on.
-- **Password reset by email or SMS** to the account owner. Today an administrator sees the one-time password (see SECURITY.md, "Administrator trust").
+- **Password reset by email or SMS** to the account owner. Today an administrator sees the one-time password. Since 1.4 one administrator cannot reset both halves of an account, but that does not protect an account without two-step sign-in (see SECURITY.md, "Administrator trust").
+- **A ward's review of the high-alert list and of who may give a dose with no second check.** The list is a starting set from the ISMP acute-care list, matched by name.
 - **Encryption at rest, and scheduled, off-site backups.** `scripts/backup.sh` makes an encrypted backup (when `BACKUP_PASSPHRASE` is set) and proves it restores; scheduling it and copying it off the machine are described in DEPLOYMENT.md and are the operator's job. The database files themselves are not encrypted.
 - **Monitoring and alerting**: uptime, errors, disk space, failed backups. Only a health address exists.
 - **Shared rate-limit store (Redis)** if more than one app server runs. The limit is per process today.
@@ -18,7 +19,7 @@ Things deliberately **not** built yet. Nothing here is half-present in the produ
 
 ## Next features, most useful first
 
-1. **Printable visit summary, discharge summary and bill with a designed layout**, and all printed sheets in Hindi and Telugu. The prescription has a print layout since 1.3 (English only, and it prints the internal practitioner identifier, not a medical-council registration number, which is not stored).
+1. **Printable visit summary, discharge summary and bill with a designed layout** (the patient can read the discharge summary in the portal since 1.4, and the staff page prints), and all printed sheets in Hindi and Telugu. The prescription has a print layout since 1.3 (English only, and it prints the internal practitioner identifier, not a medical-council registration number, which is not stored).
 2. **Reminders** by SMS or WhatsApp for appointments, refills and overdue care. Needs a messaging provider and consent.
 3. **ABDM / ABHA integration** (India's health-data exchange): verify ABHA numbers, share records with consent. Blocked on the clinic registering in the ABDM sandbox for a client id and secret; then the M1 (ABHA), M2 (provider) and M3 (user) milestones and certification.
 4. **Compressed, colour and multi-frame DICOM.** Uncompressed greyscale files are read today. Studies can arrive from a scanner gateway over DICOMweb since 1.3, but the gateway must send them uncompressed (Orthanc can be set to do this); query and retrieve (QIDO-RS, WADO-RS) are not built.
@@ -27,7 +28,7 @@ Things deliberately **not** built yet. Nothing here is half-present in the produ
 7. **Sending orders and ADT messages automatically** instead of as downloads. A bridge for analysers that speak MLLP exists since 1.3; it has not been tried with a real analyser.
 8. **Insurance claims and tax invoices** (GST), refunds and credit notes. Billing covers price list, invoices and payments.
 9. **Purchase orders and supplier returns** for the pharmacy; stock covers batches, expiry and reorder levels.
-10. **Operating theatre lists and nursing care plans; scheduled dose times and a second-nurse check for high-risk medicines** on the medicines round, which today works from intervals since the last dose. Pressure-injury and fall-risk scores (Braden, Morse) are left out on purpose: both are copyrighted and need the clinic's own permission.
+10. **Operating theatre lists and nursing care plans; scheduled dose times** on the medicines round, which today works from intervals since the last dose (a second check for high-alert medicines exists since 1.4). **Structured prescribing** (dose, route and frequency as fields) so timing and high-alert matching no longer depend on reading free text. **Filing a result in words as a result** (cultures, urine microscopy): today it is shown to a physician but stays outside the results table. Pressure-injury and fall-risk scores (Braden, Morse) are left out on purpose: both are copyrighted and need the clinic's own permission.
 11. **Care-team access** (only the treating team opens a chart) beyond role-wide access plus restricted records.
 12. **Multi-clinic** (tenant) support. One clinic per installation today.
 13. **A larger reference library**: loading PDF guidelines directly, and multilingual search.

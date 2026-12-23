@@ -77,7 +77,7 @@ export default async function StayPage({ params }: { params: Promise<{ id: strin
       {open && (can(actor, "inpatient:discharge") ? (
         <section className="panel space-y-3" aria-labelledby="dc">
           <h2 id="dc">Discharge</h2>
-          <p className="hint">Discharging signs the summary in your name, frees the bed for cleaning and cannot be undone.</p>
+          <p className="hint">Discharging signs the summary in your name, frees the bed for cleaning and cannot be undone. The patient can read the summary and the follow-up in their own portal.</p>
           <LetterEditor save={dischargeAction.bind(null, stay.id)} draft={can(actor, "ai:use") ? draftDischargeAction.bind(null, stay.id) : undefined} rate={rateAiAction} name="dischargeSummary" label="Discharge summary" submit="Sign summary and discharge" assistant={BRAND.assistant}>
             <div className="grid gap-3 sm:grid-cols-2">
               <div><label className="label" htmlFor="disposition">Leaving to</label><select id="disposition" name="disposition" required className="field">{Object.entries(DISPOSITIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>

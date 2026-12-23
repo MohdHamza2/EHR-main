@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4.0 (23 December 2026): closing the loop on results, high-alert medicines and account resets
+
+Branch `feat/closed-loop-safety`, on top of 1.3.0. Nothing from 1.3.0 was removed; every earlier test still passes.
+
+### Added
+
+- **A result a laboratory sent that could not be filed is no longer silent.** A result in words (a culture report), in a unit this record does not use, or not yet final cannot be filed as a number. It is now kept, shown under "Results to review" and on the patient's chart, and counted in the menu, until a physician records what was done about it. That note stays readable on the chart. A message in which nothing could be filed is still refused to the laboratory, and still reaches the clinicians. This follows the test-result follow-up practice in the ONC SAFER guide "Test Results Reporting and Follow-Up".
+- **Second check for high-alert medicines.** On the medicines round, insulin, anticoagulants, opioids, methotrexate and injected potassium, magnesium and digoxin (classes from the ISMP list of high-alert medications in acute care) are marked. A dose cannot be recorded as given until a different person, signed in as themselves, has confirmed an independent check within the last 30 minutes. A check is used once. If nobody else can be reached, the nurse says why in its own box, and the dose is recorded and shown as given with no second check.
+- **How the round reads a prescription, in plain words.** The prescriber sees it while typing the instructions ("twice a day (every 12 hours)", or "no timing could be read"), and the nurse sees it on every line of the round. The bed board counts medicines whose timing could not be read instead of saying nothing about them.
+- **A table of 66 prescription wordings and how each is read** (`src/lib/clinical/nursing.test.ts`), written so a clinician can review it line by line. Any change to the reader that alters one reading fails the tests.
+- **Two administrators to take over an account.** The administrator who reset a password cannot also remove that account's two-step sign-in, and the other way round, until the account's owner has taken the account back (set their own password, or set up two-step again). Waiting does not lift it. Refusals are written to the audit log.
+- **Audit receipt.** The audit check gives a short receipt (entry number and fingerprint) to keep outside the system, and takes an earlier receipt back: if that entry is gone or reads differently, the log was cut or rewritten. `scripts/backup.sh` saves a receipt beside every backup.
+- **Patients can read their own discharge summary and follow-up** in the portal once a stay has ended. The discharge form tells the physician so.
+
+### Changed
+
+- `scripts/backup.sh` gives the database password to the PostgreSQL tools through the environment, not on the command line.
+- A laboratory result in words is kept up to 240 characters (it was cut at 40) and marked where it is cut.
+
+### Security
+
+- A fifth independent review read the 1.4.0 code: no critical findings, 4 high, 3 medium, 6 low; 11 fixed, 2 partly. All four high findings were in the new work and were fixed before this version was offered: unfiled results could be dropped when two had the same name, an ordinary "reason" could waive the second check, the high-alert list missed common wording ("Inj. potassium chloride", "sulfate", brand names), and the two-administrator rule could be passed by waiting a day or by two requests at the same moment. See [docs/SECURITY.md](docs/SECURITY.md).
+
 ## 1.3.0 (23 December 2026): nursing round, fluid chart, handover, prescriptions on paper, imaging and analyser interfaces
 
 Branch `feat/care-continuity`, on top of 1.2.0. Nothing from 1.2.0 was removed; every earlier test still passes.
