@@ -48,15 +48,16 @@ export async function deterioratingPatients(actor: Actor) {
 /** Counts for the home screen. Each number is only computed for people allowed to act on it. */
 export async function workCounts(actor: Actor) {
   const startOfDay = new Date(new Date().toDateString());
-  const [appointmentsToday, requests, openThreads, urgentThreads, abnormal, unfiled, draftNotes] = await Promise.all([
+  const [accountRequests, appointmentsToday, requests, openThreads, urgentThreads, abnormal, unfiled, draftNotes] = await Promise.all([
+    can(actor, "users:approve") ? db.accountRequest.count({ where: { decidedAt: null, requestedById: { not: actor.id }, userId: { not: actor.id } } }) : null,
     can(actor, "schedule:read") ? db.appointment.count({ where: { start: { gte: startOfDay, lt: new Date(startOfDay.getTime() + DAY) }, status: { in: ["BOOKED", "ARRIVED"] } } }) : null,
     can(actor, "schedule:read") ? db.appointment.count({ where: { status: "REQUESTED" } }) : null,
     can(actor, "messages:staff") ? db.messageThread.count({ where: { status: "OPEN" } }) : null,
     can(actor, "messages:staff") ? db.messageThread.count({ where: { status: "OPEN", priority: { in: ["URGENT", "EMERGENCY"] } } }) : null,
     can(actor, "clinical:read") ? db.labResult.count({ where: { isAbnormal: true, acknowledgedAt: null, patient: { deletedAt: null } } }) : null,
-    can(actor, "clinical:read") ? db.unfiledResult.count({ where: { resolvedAt: null, patient: { deletedAt: null } } }) : null,
+    can(actor, "clinical:read") ? Promise.all([db.unfiledResult.count({ where: { resolvedAt: null, patient: { deletedAt: null } } }), db.labReport.count({ where: { acknowledgedAt: null, patient: { deletedAt: null } } })]).then(([u, r]) => u + r) : null,
     can(actor, "notes:write") ? db.clinicalNote.count({ where: { status: "DRAFT", authorId: actor.id } }) : null,
   ]);
   const unackResults = abnormal === null ? null : abnormal + (unfiled ?? 0); // one number in the menu: results waiting for a person, filed or not
-  return { appointmentsToday, requests, openThreads, urgentThreads, unackResults, draftNotes };
+  return { appointmentsToday, requests, openThreads, urgentThreads, unackResults, draftNotes, accountRequests };
 }

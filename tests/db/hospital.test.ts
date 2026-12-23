@@ -120,10 +120,10 @@ describe("restricted records", () => {
 
     // waiting results: whose and how serious, not what
     await db.labResult.create({ data: { patientId: pt.lakshmi, testName: "Potassium", value: 6.4, unit: "mmol/L", interpretation: "CRITICAL", isAbnormal: true, isCritical: true, collectedAt: new Date(), reportedAt: new Date() } });
-    const waiting = (await unacknowledgedResults(dr)).filter((r) => r.patientId === pt.lakshmi);
+    const waiting = (await unacknowledgedResults(dr)).rows.filter((r) => r.patientId === pt.lakshmi);
     expect(waiting.length).toBeGreaterThan(0);
     expect(waiting.every((r) => r.hidden && r.testName === "" && r.value === 0 && r.isCritical !== undefined)).toBe(true);
-    expect((await unacknowledgedResults(who["nurse.priya"])).some((r) => r.patientId === pt.lakshmi && r.testName === "Potassium" && !r.hidden)).toBe(true);
+    expect((await unacknowledgedResults(who["nurse.priya"])).rows.some((r) => r.patientId === pt.lakshmi && r.testName === "Potassium" && !r.hidden)).toBe(true);
 
     await breakGlass(dr, pt.lakshmi, { reason: "Discharging her and lifting the restriction" });
     await ward.discharge(dr, stay.id, summary);

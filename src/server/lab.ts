@@ -1,6 +1,7 @@
 // Laboratory: clinicians order tests, the bench collects and enters results, and results from an
 // outside lab arrive as HL7 messages. The bench role sees who the sample belongs to and nothing else of the chart.
 import { z } from "zod";
+import { findReportTest, isolatesOf, kindOf, MAX_REPORT_TEXT, parseIsolates, REPORT_KINDS, type Isolate, type ReportKind } from "@/lib/labReport";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
@@ -14,7 +15,7 @@ import { knownTest, labResultData } from "./clinical";
 
 const orderInput = z.object({
   tests: z.array(z.string()).min(1, "Choose at least one test").max(15).transform((names, ctx) => {
-    const known = [...new Set(names.map((n) => findLabTest(n)?.name))];
+    const known = [...new Set(names.map((n) => findLabTest(n)?.name ?? findReportTest(n)))];
     if (known.includes(undefined)) ctx.addIssue({ code: "custom", message: "Choose tests from the list" });
     return known as string[];
   }),
@@ -50,7 +51,8 @@ export async function labQueue(actor: Actor) {
   authorize(actor, "labs:process");
   await audit(actor, { type: "read", action: "lab.queue.view", resourceType: "LabOrder" });
   const orders = await db.labOrder.findMany({ where: { status: { in: ["ORDERED", "COLLECTED"] }, patient: { deletedAt: null } }, orderBy: [{ priority: "desc" }, { orderedAt: "asc" }], take: 200, include: { patient: benchPatient } });
-  const done = await db.labResult.findMany({ where: { orderId: { in: orders.map((o) => o.id) } }, select: { orderId: true, testName: true } });
+  const ids = orders.map((o) => o.id);
+  const done = [...(await db.labResult.findMany({ where: { orderId: { in: ids } }, select: { orderId: true, testName: true } })), ...(await db.labReport.findMany({ where: { orderId: { in: ids }, status: { not: "PRELIMINARY" } }, select: { orderId: true, testName: true } }))];
   return orders.map((o) => ({ ...o, pending: o.tests.filter((t) => !done.some((d) => d.orderId === o.id && d.testName === t)) }));
 }
 
@@ -72,8 +74,8 @@ export async function enterResults(actor: Actor, id: string, raw: Record<string,
     const order = await tx.labOrder.findUnique({ where: { id } });
     if (!order) throw notFound("Order not found.");
     if (order.status === "RESULTED" || order.status === "CANCELLED") throw new AppError("This order is closed.", 409);
-    const already = (await tx.labResult.findMany({ where: { orderId: id }, select: { testName: true } })).map((x) => x.testName);
-    const entries = order.tests.filter((t) => !already.includes(t)).flatMap((t) => {
+    const already = [...new Set([...(await tx.labResult.findMany({ where: { orderId: id }, select: { testName: true } })), ...(await tx.labReport.findMany({ where: { orderId: id, status: { not: "PRELIMINARY" } }, select: { testName: true } }))].map((x) => x.testName))];
+    const entries = order.tests.filter((t) => !already.includes(t) && findLabTest(t)).flatMap((t) => {
       const value = number.parse(raw[`value:${t}`]);
       return value === undefined ? [] : [{ testName: t, value }];
     });
@@ -106,7 +108,7 @@ export async function importHl7(actor: Actor, raw: unknown) {
     throw new AppError((e as Error).message, 400);
   }
   if (!m.controlId) throw new AppError("The message has no control number (MSH-10), so a repeat could not be recognised. Not imported.", 400);
-  if (await db.labResult.count({ where: { sourceMessageId: m.controlId, performingLab: m.facility || null } })) throw new AppError(`Message ${m.controlId} was already imported. Nothing was added.`, 409);
+  if ((await db.labResult.count({ where: { sourceMessageId: m.controlId, performingLab: m.facility || null } })) || (await db.inboundMessage.count({ where: { controlId: m.controlId, facility: m.facility || "" } }))) throw new AppError(`Message ${m.controlId} was already imported. Nothing was added.`, 409);
   if (!m.patient.dateOfBirth) throw new AppError("The message has no valid date of birth (PID-7), so the patient cannot be confirmed by two identifiers. Nothing was imported.", 400);
   const patient = await db.patient.findFirst({ where: { mrn: m.patient.mrn, deletedAt: null }, select: { id: true, dateOfBirth: true } });
   if (!patient || m.patient.dateOfBirth !== patient.dateOfBirth.toISOString().slice(0, 10)) {
@@ -124,11 +126,15 @@ export async function importHl7(actor: Actor, raw: unknown) {
     notFiled.push({ name: o.name, reason: why });
     return [];
   });
+  const reports = m.reports.map((r, position) => ({
+    patientId: patient.id, kind: kindOf(`${r.testName}\n${r.text}`, r.isolates.length > 0), testName: r.testName, specimen: r.specimen, status: r.status, text: r.text, isolates: r.isolates, flagged: r.flagged,
+    collectedAt: r.at, performingLab: m.facility || undefined, sourceKey: `${m.controlId}|${m.facility}|${patient.id}|${position}`.slice(0, 400), recordedById: actor.id, recordedByName: actor.name,
+  }));
   const order = m.placerOrder ? await db.labOrder.findFirst({ where: { id: m.placerOrder, patientId: patient.id, status: { in: ["ORDERED", "COLLECTED"] } } }) : null;
   // What could not be filed goes on the clinicians' list, so a result is never missing without anyone knowing. A repeat of the message adds nothing.
   // The place in the message is part of the key: two results with one name (two organisms) are both kept, and the same message sent again adds nothing
   const unfiled = notFiled.map((n, position) => ({ patientId: patient.id, orderId: order?.id, testName: n.name.slice(0, 120), reason: n.reason.slice(0, 400), messageId: m.controlId, facility: m.facility || "", position }));
-  if (usable.length === 0) {
+  if (usable.length === 0 && reports.length === 0) {
     await db.unfiledResult.createMany({ data: unfiled, skipDuplicates: true });
     await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, outcome: "failure", detail: `message ${m.controlId.slice(0, 40)}: nothing filed, ${unfiled.length} put on the clinicians' list` });
     throw new AppError(`${m.observations.length === 0 ? "The message has no numeric results to import." : "Nothing could be imported."} ${skipped.join("; ")}${unfiled.length ? ". The clinicians have been told on their results list." : ""}`.trim().slice(0, 900), 400);
@@ -138,36 +144,123 @@ export async function importHl7(actor: Actor, raw: unknown) {
   const rows = await db.$transaction(async (tx) => {
     await tx.inboundMessage.create({ data: { controlId: m.controlId, facility: m.facility || "" } });
     if (unfiled.length) await tx.unfiledResult.createMany({ data: unfiled, skipDuplicates: true }); // unique: a second copy of this message fails here and nothing of it is saved
+    if (reports.length) await tx.labReport.createMany({ data: reports.map((r) => ({ ...r, orderId: order?.id })) });
     const saved = await Promise.all(usable.map((o) => tx.labResult.create({
       data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: order?.id, performingLab: m.facility || undefined, sourceMessageId: m.controlId, notes: o.notes }),
     })));
     if (order) {
       // The order closes only when every test it asked for has a result; a partial message leaves the rest on the bench queue.
-      const have = new Set((await tx.labResult.findMany({ where: { orderId: order.id }, select: { testName: true } })).map((x) => x.testName));
+      const have = new Set([...(await tx.labResult.findMany({ where: { orderId: order.id }, select: { testName: true } })), ...(await tx.labReport.findMany({ where: { orderId: order.id, status: { not: "PRELIMINARY" } }, select: { testName: true } }))].map((x) => x.testName));
       open = !order.tests.every((t) => have.has(t));
-      await tx.labOrder.update({ where: { id: order.id }, data: { collectedAt: order.collectedAt ?? saved[0].collectedAt, ...(open ? { status: "COLLECTED" } : { status: "RESULTED", resultedAt: now }) } });
+      await tx.labOrder.update({ where: { id: order.id }, data: { collectedAt: order.collectedAt ?? saved[0]?.collectedAt ?? now, ...(open ? { status: "COLLECTED" } : { status: "RESULTED", resultedAt: now }) } });
     }
     return saved;
   }).catch((e: { code?: string }) => {
     if (e.code === "P2002") throw new AppError(`Message ${m.controlId} was already imported. Nothing was added.`, 409);
     throw e;
   });
-  await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, detail: `message ${m.controlId.slice(0, 40)}: ${rows.length} imported, ${skipped.length} skipped, ${rows.filter((r) => r.isCritical).length} critical` });
-  return { imported: rows.length, abnormal: rows.filter((r) => r.isAbnormal).length, critical: rows.filter((r) => r.isCritical).length, skipped, linkedToOrder: !!order, orderStillOpen: open };
+  await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, detail: `message ${m.controlId.slice(0, 40)}: ${rows.length} imported, ${reports.length} report(s) in words, ${skipped.length} skipped, ${rows.filter((r) => r.isCritical).length} critical` });
+  return { reports: reports.length, imported: rows.length, abnormal: rows.filter((r) => r.isAbnormal).length, critical: rows.filter((r) => r.isCritical).length, skipped, linkedToOrder: !!order, orderStillOpen: open };
 }
 
-/** Results an outside laboratory sent that could not be filed, oldest first, until someone records what was done about each. */
-export async function unfiledResults(actor: Actor, patientId?: string) {
+export const RESULTS_PAGE = 50;
+const who = { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } as const;
+const paging = (page: number) => ({ skip: (Math.max(1, Math.floor(page) || 1) - 1) * RESULTS_PAGE, take: RESULTS_PAGE });
+
+/**
+ * Results an outside laboratory sent that could not be filed, oldest first, until someone records what was done about
+ * each. A page at a time with the true total, so a backlog can be worked through and nothing sits out of sight.
+ */
+export async function unfiledResults(actor: Actor, patientId?: string, page = 1) {
   authorize(actor, "clinical:read");
   if (patientId) await assertChartAccess(actor, patientId);
-  const rows = await db.unfiledResult.findMany({
-    where: { resolvedAt: null, patientId, patient: { deletedAt: null } }, orderBy: { receivedAt: "asc" }, take: 100,
-    include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } },
-  });
+  const where = { resolvedAt: null, patientId, patient: { deletedAt: null } };
+  const [found, total, oldest] = await Promise.all([
+    db.unfiledResult.findMany({ where, orderBy: [{ receivedAt: "asc" }, { id: "asc" }], ...paging(page), include: who }),
+    db.unfiledResult.count({ where }),
+    db.unfiledResult.findFirst({ where, orderBy: { receivedAt: "asc" }, select: { receivedAt: true } }),
+  ]);
   if (!patientId) await audit(actor, { type: "read", action: "results.unfiled.view", resourceType: "UnfiledResult" });
   // A restricted record this person has not opened: whose result is waiting, not what it is
-  const closed = await closedRecords(actor, rows.map((r) => r.patientId));
-  return rows.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", reason: "", facility: "" } : { ...r, hidden: false }));
+  const closed = await closedRecords(actor, found.map((r) => r.patientId));
+  const rows = found.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", reason: "", facility: "" } : { ...r, hidden: false }));
+  return { rows, total, pages: Math.max(1, Math.ceil(total / RESULTS_PAGE)), oldest: oldest?.receivedAt ?? null };
+}
+
+// ─── Reports in words: cultures, microscopy, any result that is not one number ──
+const reportInput = z.object({
+  testName: z.string().trim().min(2, "Name the test").max(120),
+  kind: z.enum(Object.keys(REPORT_KINDS) as [ReportKind, ...ReportKind[]]),
+  specimen: z.string().trim().max(120).optional().transform((v) => v || undefined),
+  status: z.enum(["PRELIMINARY", "FINAL", "CORRECTED"]).default("FINAL"),
+  text: z.string().trim().min(3, "Write the report").max(MAX_REPORT_TEXT),
+  isolates: z.string().max(6000).optional().transform((v) => v ?? ""),
+});
+
+/**
+ * The bench enters a report in words against an order: the text as read, and for a culture each organism with its
+ * sensitivities. It is filed in the chart and waits on the physicians' list; the bench does not interpret it.
+ */
+export async function enterReport(actor: Actor, orderId: string, raw: unknown) {
+  authorize(actor, "labs:process");
+  const i = reportInput.parse(raw);
+  const parsed = parseIsolates(i.isolates);
+  if ("problem" in parsed) throw new AppError(parsed.problem, 400);
+  if (i.kind !== "CULTURE" && parsed.isolates.length) throw new AppError("Organisms and sensitivities belong on a culture report. Choose “Culture and sensitivity”, or clear that box.", 400);
+  const now = new Date();
+  const report = await db.$transaction(async (tx) => {
+    const [locked] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "LabOrder" WHERE id = ${orderId} AND status IN ('ORDERED', 'COLLECTED') FOR UPDATE`;
+    if (!locked) throw new AppError("This order is no longer open. Reload the page.", 409);
+    const order = await tx.labOrder.findUniqueOrThrow({ where: { id: orderId } });
+    if (!order.tests.includes(i.testName)) throw new AppError("That test is not on this order.", 400);
+    const made = await tx.labReport.create({
+      data: { patientId: order.patientId, orderId, kind: i.kind, testName: i.testName, specimen: i.specimen, status: i.status, text: i.text, isolates: parsed.isolates, flagged: parsed.isolates.length > 0, collectedAt: order.collectedAt ?? now, recordedById: actor.id, recordedByName: actor.name },
+    });
+    // The order closes when every test it asked for has a number or a final report
+    const have = new Set([...(await tx.labResult.findMany({ where: { orderId }, select: { testName: true } })), ...(await tx.labReport.findMany({ where: { orderId, status: { not: "PRELIMINARY" } }, select: { testName: true } }))].map((x) => x.testName));
+    if (order.tests.every((t) => have.has(t))) await tx.labOrder.update({ where: { id: orderId }, data: { status: "RESULTED", resultedAt: now, collectedAt: order.collectedAt ?? now } });
+    return made;
+  });
+  await audit(actor, { type: "create", action: "lab.report.enter", resourceType: "LabReport", resourceId: report.id, patientId: report.patientId, detail: `${i.kind.toLowerCase()}, ${i.status.toLowerCase()}, ${parsed.isolates.length} organism(s)` });
+  return report;
+}
+
+/** Reports in words that no physician has read yet, flagged and oldest first, a page at a time. */
+export async function reportsToReview(actor: Actor, page = 1) {
+  authorize(actor, "clinical:read");
+  const where = { acknowledgedAt: null, patient: { deletedAt: null } };
+  const [found, total, oldest] = await Promise.all([
+    db.labReport.findMany({ where, orderBy: [{ flagged: "desc" }, { reportedAt: "asc" }, { id: "asc" }], ...paging(page), include: who }),
+    db.labReport.count({ where }),
+    db.labReport.findFirst({ where, orderBy: { reportedAt: "asc" }, select: { reportedAt: true } }),
+  ]);
+  await audit(actor, { type: "read", action: "results.reports.view", resourceType: "LabReport" });
+  const closed = await closedRecords(actor, found.map((r) => r.patientId));
+  const rows = found.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", specimen: null, text: "", isolates: [] as Isolate[], performingLab: null } : { ...r, hidden: false, isolates: isolatesOf(r.isolates) }));
+  return { rows, total, pages: Math.max(1, Math.ceil(total / RESULTS_PAGE)), oldest: oldest?.reportedAt ?? null };
+}
+
+/** Every report in words on one chart, newest first, read or not. */
+export async function reportsFor(actor: Actor, patientId: string) {
+  authorize(actor, "clinical:read");
+  await assertChartAccess(actor, patientId);
+  const rows = await db.labReport.findMany({ where: { patientId }, orderBy: { reportedAt: "desc" }, take: 50 });
+  return rows.map((r) => ({ ...r, isolates: isolatesOf(r.isolates) }));
+}
+
+/**
+ * A physician records that they have read a report, with what they did about it when they wish. Only once: the
+ * first reader's name and note stand. A preliminary report can be read too; the final one arrives as its own report.
+ */
+export async function acknowledgeReport(actor: Actor, id: string, raw: unknown = {}) {
+  authorize(actor, "labs:acknowledge");
+  const { note } = z.object({ note: z.string().trim().max(300).optional().transform((v) => v || undefined) }).parse(raw);
+  const row = await db.labReport.findUnique({ where: { id }, select: { patientId: true } });
+  if (!row) throw notFound("Report not found.");
+  await assertChartAccess(actor, row.patientId);
+  const { count } = await db.labReport.updateMany({ where: { id, acknowledgedAt: null }, data: { acknowledgedAt: new Date(), acknowledgedById: actor.id, acknowledgedByName: actor.name, acknowledgeNote: note } });
+  if (!count) throw new AppError("Someone has already read this report. Reload the page.", 409);
+  await audit(actor, { type: "update", action: "lab.report.acknowledge", resourceType: "LabReport", resourceId: id, patientId: row.patientId });
 }
 
 /** What was done about the unfiled results on one chart, newest first, so the note a physician left stays readable. */

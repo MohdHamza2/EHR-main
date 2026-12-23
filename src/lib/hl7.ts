@@ -22,7 +22,21 @@ export interface Hl7Result {
   skipped: string[];
   /** The same results, name and reason apart, for the clinicians' list. */
   notFiled: { name: string; reason: string }[];
+  /** Results in words, one report for each test requested: cultures with organisms and sensitivities, microscopy, any text result. Kept whole. */
+  reports: Hl7Report[];
 }
+
+export interface Hl7Report {
+  testName: string; // OBR-4
+  specimen?: string; // SPM-4, or OBR-15
+  status: "PRELIMINARY" | "FINAL" | "CORRECTED";
+  text: string;
+  isolates: { organism: string; quantity?: string; susceptibilities: { antibiotic: string; result: "S" | "I" | "R" | "SDD" | "NS"; mic?: string }[] }[];
+  flagged: boolean;
+  at?: Date;
+}
+
+import { isSusceptibility, MAX_REPORT_TEXT } from "./labReport";
 
 export class Hl7Error extends Error {}
 
@@ -79,14 +93,84 @@ export function parseOru(text: string): Hl7Result {
   const observations: Hl7Observation[] = [], skipped: string[] = [], notFiled: { name: string; reason: string }[] = [];
   const skip = (name: string, reason: string) => { skipped.push(`${name}: ${reason}`); notFiled.push({ name, reason }); };
   if (seg("OBX").length > MAX_OBSERVATIONS) throw new Hl7Error(`The message has more than ${MAX_OBSERVATIONS} results. Split it and import each part.`);
-  for (const obx of seg("OBX")) {
+
+  // Results in words are gathered into one report for each test requested (OBR). A sensitivity panel is its own OBR
+  // whose OBR-26 points at the organism it belongs to (HL7 v2.5.1, chapter 7, parent result): by sub-id, else by name.
+  type Draft = Hl7Report & { lines: string[]; subIds: Map<string, number> };
+  const drafts: Draft[] = [];
+  let current: Draft | undefined, parent: { subId: string; name: string } | undefined, pendingObr: string[] | undefined;
+  const specimen = comp(seg("SPM")[0]?.[4], 2) || comp(seg("SPM")[0]?.[4], 1) || undefined;
+  const draftFor = (o: string[] | undefined): Draft => {
+    const d: Draft = { testName: (comp(o?.[4], 2) || comp(o?.[4], 1) || "Laboratory report").slice(0, 120), specimen: (specimen || comp(o?.[15], 2) || comp(o?.[15], 1) || undefined)?.slice(0, 120), status: "FINAL", text: "", isolates: [], flagged: false, at: hl7Date(o?.[7] ?? "") ?? obrTime, lines: [], subIds: new Map() };
+    drafts.push(d);
+    return d;
+  };
+  const organismFor = (): Draft["isolates"][number] => {
+    // The organism a sensitivity belongs to: the parent the panel names, else the only organism in the message
+    for (const d of drafts) {
+      const i = parent?.subId ? d.subIds.get(parent.subId) : undefined;
+      if (i !== undefined) return d.isolates[i];
+      const byName = parent?.name ? d.isolates.find((x) => x.organism.toLowerCase() === parent!.name.toLowerCase()) : undefined;
+      if (byName) return byName;
+    }
+    const all = drafts.flatMap((d) => d.isolates);
+    if (all.length === 1 && !parent?.name) return all[0];
+    const home = drafts.find((d) => d.isolates.length) ?? current ?? draftFor(undefined);
+    const made = { organism: parent?.name || "Organism not named with these sensitivities", susceptibilities: [] };
+    home.isolates.push(made);
+    home.flagged = true;
+    return made;
+  };
+
+  for (const line of lines) {
+    const f = line.split(fs);
+    if (f[0] === "OBR") {
+      const isChild = !!(f[26] ?? "").trim() || !!(f[29] ?? "").trim();
+      parent = isChild ? { subId: comp(f[26], 2), name: comp(f[26], 3) } : undefined;
+      current = isChild ? current : undefined; // a child panel adds to the reports already open; a new test starts its own on first use
+      if (!isChild) pendingObr = f;
+      continue;
+    }
+    if (f[0] !== "OBX") continue;
+    const obx = f;
     const name = (comp(obx[3], 2) || comp(obx[3], 1) || "unnamed").slice(0, 120);
     const raw = unescape(obx[5] ?? "").trim();
     const status = (obx[11] ?? "").trim();
+    const flag = comp(obx[8], 1).toUpperCase();
     if (["X", "D", "W", "I", "N"].includes(status)) { skip(name, `not a final result (status ${status})`); continue; }
-    if (!/^-?\d+(?:\.\d+)?$/.test(raw)) { skip(name, `"${raw.length > 240 ? `${raw.slice(0, 240)}… (cut short: read the laboratory's own report)` : raw}" is not a plain number`); continue; }
-    observations.push({ code: comp(obx[3], 1), name, system: comp(obx[3], 3), value: Number(raw), unit: comp(obx[6], 1), ...hl7Range(unescape(obx[7] ?? "")), at: hl7Date(obx[14] ?? "") ?? obrTime });
+    if (isSusceptibility(flag)) {
+      const value = raw.split(cs).join(""); // a structured number (">^32") reads as the laboratory printed it
+      const mic = value ? `${value} ${comp(obx[6], 1)}`.trim().slice(0, 40) : "";
+      organismFor().susceptibilities.push({ antibiotic: name.slice(0, 80), result: flag as "S" | "I" | "R" | "SDD" | "NS", mic: mic || undefined });
+      continue;
+    }
+    if (/^-?\d+(?:\.\d+)?$/.test(raw)) {
+      observations.push({ code: comp(obx[3], 1), name, system: comp(obx[3], 3), value: Number(raw), unit: comp(obx[6], 1), ...hl7Range(unescape(obx[7] ?? "")), at: hl7Date(obx[14] ?? "") ?? obrTime });
+      continue;
+    }
+    const type = (obx[2] ?? "").trim();
+    // A number the laboratory could not give as one (">14", "<0.01") is not a report in words: it stays off the chart until someone enters it by hand
+    if (type === "NM" || type === "SN") { skip(name, `"${raw.slice(0, 240)}" is not a plain number`); continue; }
+    if (!raw) continue; // a result line with nothing in it
+    current ??= draftFor(pendingObr);
+    if (status === "P") current.status = "PRELIMINARY";
+    else if (status === "C" && current.status !== "PRELIMINARY") current.status = "CORRECTED";
+    if (["A", "AA", "H", "HH", "L", "LL", "POS"].includes(flag)) current.flagged = true;
+    const coded = comp(obx[5], 2) || comp(obx[5], 1);
+    if ((type === "CE" || type === "CWE" || /organism|isolate|bacteria identified/i.test(name)) && coded && !/^(no growth|no organisms?|negative|sterile|normal flora)/i.test(coded)) {
+      const subId = (obx[4] ?? "").trim();
+      if (subId) current.subIds.set(subId, current.isolates.length);
+      current.isolates.push({ organism: coded.slice(0, 160), susceptibilities: [] });
+      current.flagged = true;
+    }
+    current.lines.push(`${name}: ${type === "CE" || type === "CWE" ? coded : raw}`);
   }
+  const reports: Hl7Report[] = drafts.map(({ lines: l, subIds, ...d }) => {
+    void subIds;
+    const text = l.join("\n");
+    // A report too long to keep whole is cut with a mark, and flagged so it is read against the laboratory's own copy
+    return text.length > MAX_REPORT_TEXT ? { ...d, flagged: true, text: `${text.slice(0, MAX_REPORT_TEXT - 80)}\n… (cut short: read the laboratory's own report)` } : { ...d, text };
+  });
   return {
     controlId: (mshF[9] ?? "").trim().slice(0, 120),
     facility: comp(mshF[3], 1).slice(0, 120),
@@ -95,6 +179,7 @@ export function parseOru(text: string): Hl7Result {
     observations,
     skipped,
     notFiled,
+    reports,
   };
 }
 

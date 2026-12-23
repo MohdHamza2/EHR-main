@@ -26,7 +26,8 @@ describe("HL7 v2 result message", () => {
   });
   it("lists what it could not import instead of dropping it", () => {
     const r = parseOru(MESSAGE);
-    expect(r.skipped).toEqual(['Urine colour: "Yellow" is not a plain number', 'HbA1c: ">14" is not a plain number']);
+    expect(r.skipped).toEqual(['HbA1c: ">14" is not a plain number']); // a number that is not one waits to be entered by hand
+    expect(r.reports).toEqual([expect.objectContaining({ testName: "Comprehensive metabolic panel", text: "Urine colour: Yellow", status: "FINAL", isolates: [], flagged: false })]); // a result in words is kept as a report
     expect(r.observations[2]).toMatchObject({ name: "Sodium", value: 139 }); // preliminary results are kept
   });
   it("accepts newline-separated text and the MLLP wrapper characters", () => {
@@ -135,5 +136,64 @@ describe("messages built to cause harm", () => {
     expect(parseOru(padded).observations.length).toBeGreaterThan(0);
     expect(hl7Segments(padded)[0][0]).toBe("MSH");
     expect(Date.now() - start).toBeLessThan(1000);
+  });
+});
+
+describe("cultures and reports in words", () => {
+  const head = ["MSH|^~\\&|LIS|MICRO LAB|||20261222090000||ORU^R01|C1|P|2.5.1", "PID|1||SH1^^^^MR||Verma^Asha||19680314|F"];
+  const culture = [
+    ...head,
+    "SPM|1|||UR^Urine, mid-stream",
+    "OBR|1|ORD9||630-4^Urine culture^LN|||20261220070000",
+    "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F",
+    "OBX|2|ST|564-5^Colony count^LN|1|>100,000 CFU/mL||||||F",
+    "OBX|3|CE|11475-1^Organism identified^LN|2|KPN^Klebsiella pneumoniae^L|||A|||F",
+    "OBR|2|ORD9||50545-3^Susceptibility panel^LN||||||||||||||||||||||11475-1&Organism identified&LN^1^Escherichia coli",
+    "OBX|1|SN|18864-9^Ampicillin^LN||>^32|ug/mL||R|||F",
+    "OBX|2|NM|18955-5^Nitrofurantoin^LN||16|ug/mL||S|||F",
+    "OBR|3|ORD9||50545-3^Susceptibility panel^LN||||||||||||||||||||||11475-1&Organism identified&LN^2^Klebsiella pneumoniae",
+    "OBX|1|ST|18906-8^Ciprofloxacin^LN|||ug/mL||I|||F",
+  ].join("\r");
+
+  it("keeps each organism with the sensitivities the laboratory reported for it, never as numbers in the chart", () => {
+    const r = parseOru(culture);
+    expect(r.observations).toEqual([]);
+    expect(r.skipped).toEqual([]);
+    expect(r.reports).toHaveLength(1);
+    const [rep] = r.reports;
+    expect(rep).toMatchObject({ testName: "Urine culture", specimen: "Urine, mid-stream", status: "FINAL", flagged: true, at: new Date(2026, 11, 20, 7, 0, 0) });
+    expect(rep.text).toBe("Organism identified: Escherichia coli\nColony count: >100,000 CFU/mL\nOrganism identified: Klebsiella pneumoniae");
+    expect(rep.isolates).toEqual([
+      { organism: "Escherichia coli", susceptibilities: [{ antibiotic: "Ampicillin", result: "R", mic: ">32 ug/mL" }, { antibiotic: "Nitrofurantoin", result: "S", mic: "16 ug/mL" }] },
+      { organism: "Klebsiella pneumoniae", susceptibilities: [{ antibiotic: "Ciprofloxacin", result: "I", mic: undefined }] },
+    ]);
+  });
+
+  it("does not guess which organism a sensitivity belongs to", () => {
+    const orphan = [...head, "OBR|1|||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L||||||F", "OBX|2|CE|11475-1^Organism identified^LN|2|KPN^Klebsiella pneumoniae^L||||||F", "OBX|3|NM|18864-9^Ampicillin^LN||4|ug/mL||S|||F"].join("\r");
+    const [rep] = parseOru(orphan).reports;
+    expect(rep.isolates.map((i) => [i.organism, i.susceptibilities.length])).toEqual([["Escherichia coli", 0], ["Klebsiella pneumoniae", 0], ["Organism not named with these sensitivities", 1]]);
+    expect(rep.flagged).toBe(true);
+    const single = [...head, "OBR|1|||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L||||||F", "OBX|2|NM|18864-9^Ampicillin^LN||4|ug/mL||S|||F"].join("\r");
+    expect(parseOru(single).reports[0].isolates).toEqual([{ organism: "Escherichia coli", susceptibilities: [{ antibiotic: "Ampicillin", result: "S", mic: "4 ug/mL" }] }]); // only one organism: no doubt
+  });
+
+  it("reads no growth as words, marks a preliminary report, and keeps a separate report for each test", () => {
+    const m = [...head, "OBR|1|||600-7^Blood culture^LN", "OBX|1|CE|11475-1^Organism identified^LN||NG^No growth after 48 hours^L||||||P", "OBR|2|||664-3^Gram stain^LN", "OBX|1|TX|664-3^Gram stain^LN||Gram-positive cocci in clusters|||A|||F", "OBX|2|TX|664-3^Gram stain^LN||Moderate pus cells||||||F", "OBX|3|TX|664-3^Gram stain^LN||Withdrawn line||||||X"].join("\r");
+    const r = parseOru(m);
+    expect(r.reports.map((x) => [x.testName, x.status, x.flagged, x.isolates.length])).toEqual([["Blood culture", "PRELIMINARY", false, 0], ["Gram stain", "FINAL", true, 0]]);
+    expect(r.reports[1].text).toBe("Gram stain: Gram-positive cocci in clusters\nGram stain: Moderate pus cells");
+    expect(r.skipped).toEqual(["Gram stain: not a final result (status X)"]);
+  });
+
+  it("keeps a long report whole and cuts only past the limit, saying so", () => {
+    const long = "Mixed growth. ".repeat(300); // 4,200 characters
+    const one = parseOru([...head, "OBR|1|||X^Sputum culture^L", `OBX|1|FT|X^Sputum culture^L||${long}||||||F`].join("\r")).reports[0];
+    expect(one.text).toBe(`Sputum culture: ${long.trim()}`);
+    expect(one.flagged).toBe(false);
+    const cut = parseOru([...head, "OBR|1|||X^Sputum culture^L", `OBX|1|FT|X^Sputum culture^L||${long}||||||F`, `OBX|2|FT|X^Sputum culture^L||${long}||||||F`].join("\r")).reports[0];
+    expect(cut.text.length).toBeLessThanOrEqual(8000);
+    expect(cut.text).toMatch(/cut short: read the laboratory's own report\)$/);
+    expect(cut.flagged).toBe(true);
   });
 });

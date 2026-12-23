@@ -17,6 +17,7 @@ export type Permission =
   | "ai:use"
   | "fhir:read"
   | "users:manage"
+  | "users:approve" // confirm, as the second person, an account change an administrator asked for
   | "audit:read"
   | "labs:order"
   | "labs:process" // the laboratory bench: see open orders, enter and import results. No chart access.
@@ -42,8 +43,8 @@ const SCHEDULING: Permission[] = ["patients:read", "patients:write", "schedule:r
 
 // Least privilege: administrators run the system but do not open clinical charts.
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
-  ADMIN: ["patients:read", "users:manage", "audit:read", "knowledge:read", "wards:manage", "billing:prices", "ai:monitor"], // registration details only: no schedule, no clinical data; what the library quotes is a clinical decision, so physicians manage it
-  PHYSICIAN: [...SCHEDULING, "clinical:read", "clinical:write", "meds:prescribe", "meds:administer", "notes:write", "notes:sign", "labs:write", "labs:acknowledge", "labs:order", "imaging:read", "imaging:write", "imaging:report", "messages:staff", "ai:use", "fhir:read", "knowledge:read", "knowledge:manage", "inpatient:read", "inpatient:manage", "inpatient:discharge", "referrals:write", "patients:restrict", "ai:monitor"],
+  ADMIN: ["patients:read", "users:manage", "users:approve", "audit:read", "knowledge:read", "wards:manage", "billing:prices", "ai:monitor"], // registration details only: no schedule, no clinical data; what the library quotes is a clinical decision, so physicians manage it
+  PHYSICIAN: [...SCHEDULING, "clinical:read", "clinical:write", "meds:prescribe", "meds:administer", "notes:write", "notes:sign", "labs:write", "labs:acknowledge", "labs:order", "users:approve", "imaging:read", "imaging:write", "imaging:report", "messages:staff", "ai:use", "fhir:read", "knowledge:read", "knowledge:manage", "inpatient:read", "inpatient:manage", "inpatient:discharge", "referrals:write", "patients:restrict", "ai:monitor"],
   NURSE: [...SCHEDULING, "clinical:read", "clinical:write", "meds:administer", "notes:write", "labs:write", "labs:order", "imaging:read", "imaging:write", "messages:staff", "ai:use", "knowledge:read", "inpatient:read", "inpatient:manage"],
   MEDICAL_ASSISTANT: ["patients:read", "schedule:read", "schedule:write", "clinical:read", "clinical:write", "knowledge:read", "inpatient:read"],
   FRONT_DESK: [...SCHEDULING, "billing:manage"],

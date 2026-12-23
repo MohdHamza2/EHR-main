@@ -27,6 +27,7 @@ import * as referrals from "@/server/referrals";
 import * as access from "@/server/access";
 import * as ai from "@/server/ai";
 import * as billing from "@/server/billing";
+import * as formulary from "@/server/formulary";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -64,13 +65,14 @@ export const stopMedicationAction = async (id: string, medicationId: string): Pr
 export interface PrescribeOutcome {
   saved: boolean;
   alerts: SafetyAlert[];
+  needsIdentity?: boolean;
 }
 export async function prescribeAction(id: string, _: S, fd: FormData): Promise<S<PrescribeOutcome>> {
   const r = await attempt((a) => clinical.prescribe(a, id, fields(fd)), { revalidate: chart(id) });
   if (!r.ok || !r.data) return { error: r.error };
   return r.data.ok
     ? { ok: true, message: "Prescription saved.", data: { saved: true, alerts: r.data.alerts } }
-    : { error: r.data.message, data: { saved: false, alerts: r.data.alerts } };
+    : { error: r.data.message, data: { saved: false, alerts: r.data.alerts, needsIdentity: r.data.needsIdentity } };
 }
 
 // ─── Notes and AI ─────────────────────────────────────────────────────────────
@@ -123,7 +125,7 @@ export async function importHl7Action(_: S, fd: FormData): Promise<S> {
   const r = await attempt((a) => lab.importHl7(a, fields(fd)), { revalidate: "/lab" });
   if (!r.ok || !r.data) return { error: r.error };
   const d = r.data;
-  return { ok: true, message: `Imported ${d.imported} result(s)${d.abnormal ? `, ${d.abnormal} outside the reference range` : ""}${d.critical ? `. ${d.critical} CRITICAL: phone the clinician now` : ""}.${d.linkedToOrder ? (d.orderStillOpen ? " Matched to an order; some of its tests are still awaited." : " Matched to an open order, now complete.") : ""}${d.skipped.length ? ` Not imported: ${d.skipped.join("; ")}.` : ""}` };
+  return { ok: true, message: `Imported ${d.imported} result(s)${d.reports ? ` and ${d.reports} report(s) in words for the physicians to read` : ""}${d.abnormal ? `, ${d.abnormal} outside the reference range` : ""}${d.critical ? `. ${d.critical} CRITICAL: phone the clinician now` : ""}.${d.linkedToOrder ? (d.orderStillOpen ? " Matched to an order; some of its tests are still awaited." : " Matched to an open order, now complete.") : ""}${d.skipped.length ? ` Not imported: ${d.skipped.join("; ")}.` : ""}` };
 }
 export const dispenseAction = async (requestId: string, _: S, fd: FormData): Promise<S> =>
   attempt((a) => pharmacy.dispense(a, requestId, fields(fd)), { revalidate: "/pharmacy", message: "Recorded." });
@@ -163,6 +165,8 @@ export async function admitAction(id: string, _: S, fd: FormData): Promise<S> {
 export const transferAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.transfer(a, stayId, fields(fd)), { revalidate: "/wards", message: "Patient moved. The old bed is marked for cleaning." });
 export const dischargeAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.discharge(a, stayId, fields(fd)), { revalidate: "/wards", message: "Discharged." });
 export const draftDischargeAction = async (stayId: string): Promise<S<LetterOutcome>> => letter(await attempt((a) => inpatient.draftDischargeSummary(a, stayId)));
+export const enterReportAction = async (orderId: string, _: S, fd: FormData): Promise<S> => attempt(async (a) => void (await lab.enterReport(a, orderId, fields(fd))), { revalidate: "/lab", message: "Report filed. It is on the physicians' list to be read." });
+export const acknowledgeReportAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => lab.acknowledgeReport(a, id, fields(fd)), { revalidate: "/results", message: "Recorded as read." });
 export const resolveUnfiledAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => lab.resolveUnfiled(a, id, fields(fd)), { revalidate: "/results", message: "Noted. It is off the list." });
 export const requestDoseCheckAction = async (stayId: string, medicationId: string): Promise<S> => attempt(async (a) => void (await nursing.requestDoseCheck(a, stayId, medicationId)), { revalidate: "/wards", message: "Asked. A second person now confirms from their own sign-in." });
 export const confirmDoseCheckAction = async (id: string): Promise<S> => attempt((a) => nursing.confirmDoseCheck(a, id), { revalidate: "/wards", message: "Second check recorded." });
@@ -235,7 +239,9 @@ export async function suggestReplyAction(threadId: string): Promise<S<{ text: st
 }
 
 // ─── Administration and account ───────────────────────────────────────────────
-const oneTime = (c: { email: string; password: string }) => `Temporary password for ${c.email}: ${c.password}  — copy it now, it will not be shown again. They must choose a new one at first sign-in.`;
+const oneTime = (c: admin.Issued) => c.half
+  ? `First half of the one-time password for ${c.email}: ${c.half}  — copy it now, it will not be shown again. Nothing changes until a second person (another administrator or a physician) confirms it under Account requests; they are shown the second half. The person types both halves together, then chooses their own password.`
+  : `Temporary password for ${c.email}: ${c.password}  — copy it now, it will not be shown again. They must choose a new one at first sign-in.`;
 export async function createUserAction(_: S, fd: FormData): Promise<S> {
   const r = await attempt((a) => admin.createUser(a, fields(fd)), { revalidate: "/admin" });
   return r.ok && r.data ? { ok: true, message: oneTime(r.data) } : { error: r.error };
@@ -263,8 +269,20 @@ export async function regenerateRecoveryCodesAction(_: S, fd: FormData): Promise
 }
 export const disableTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
   attempt((a) => admin.disableTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is off." });
-export const resetTwoFactorAction = async (userId: string): Promise<S> =>
-  attempt((a) => admin.resetTwoFactor(a, userId), { revalidate: "/admin", message: "Two-step sign-in removed. They sign in with their password and can set it up again." });
+export async function resetTwoFactorAction(userId: string): Promise<S> {
+  const r = await attempt((a) => admin.resetTwoFactor(a, userId), { revalidate: "/admin" });
+  if (!r.ok) return r;
+  return { ok: true, message: r.data?.waiting ? "Asked. Two-step sign-in stays on until a second person (another administrator or a physician) confirms it under Account requests." : "Two-step sign-in removed. They sign in with their password and can set it up again." };
+}
+export async function decideAccountRequestAction(id: string, confirm: boolean): Promise<S> {
+  const r = await attempt((a) => admin.decideAccountRequest(a, id, confirm), { revalidate: "/approvals" });
+  if (!r.ok || !r.data) return { error: r.error };
+  const d = r.data;
+  if (d.outcome !== "CONFIRMED") return { ok: true, message: d.outcome === "WITHDRAWN" ? "Withdrawn. Nothing was changed." : "Refused. Nothing was changed, and the refusal is in the audit log." };
+  return { ok: true, message: d.half
+    ? `Confirmed. Second half of the one-time password for ${d.email}: ${d.half}  — copy it now, it will not be shown again. Give it to the person yourself; they type the first half and this half together.`
+    : `Confirmed. Two-step sign-in is removed for ${d.email}. They sign in with their password and set it up again.` };
+}
 export async function verifyAuditAction(_?: S, fd?: FormData): Promise<S> {
   const receipt = fd ? String(fd.get("receipt") ?? "") : "";
   const r = await attempt((a) => admin.verifyAuditChain(a, receipt));
@@ -306,3 +324,8 @@ export const cancelOwnAppointmentAction = async (appointmentId: string): Promise
 export async function explainResultAction(labId: string): Promise<S<{ text: string; byAi: boolean }>> {
   return attempt((a) => portal.explainOwnResult(a, labId));
 }
+
+// ─── The clinic's medicine list ───────────────────────────────────────────────
+export const saveMedicineNameAction = async (_: S, fd: FormData): Promise<S> =>
+  attempt((a) => formulary.saveMedicineName(a, fields(fd)), { revalidate: "/pharmacy/medicines", message: "Saved. The name is now recognised on prescriptions and on the ward." });
+export const removeMedicineNameAction = async (id: string): Promise<S> => attempt((a) => formulary.removeMedicineName(a, id), { revalidate: "/pharmacy/medicines" });

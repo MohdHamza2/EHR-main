@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const bool = z.enum(["true", "false"]).default("false").transform((v) => v === "true");
+const onUnlessOff = z.enum(["true", "false"]).default("true").transform((v) => v === "true");
 
 const schema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
@@ -8,8 +9,8 @@ const schema = z.object({
   // Protects stored two-step secrets, recovery codes and the audit chain. Required in production; set it once and never change it.
   // In development it falls back to NEXTAUTH_SECRET.
   DATA_KEY: z.string().min(32).optional(),
-  // When true, staff must set up two-step sign-in before they can open anything.
-  REQUIRE_STAFF_2FA: bool,
+  // Staff must set up two-step sign-in before they can open anything. On unless it is switched off by name, which the administration page then reports.
+  REQUIRE_STAFF_2FA: onUnlessOff,
   // AI: any OpenAI-compatible endpoint. Default is a local Ollama, so PHI stays on this machine.
   AI_BASE_URL: z.string().url().default("http://127.0.0.1:11434/v1"),
   AI_MODEL: z.string().default("qwen3:8b"),

@@ -15,15 +15,24 @@ import { BRAND } from "@/lib/brand";
 import { newSecret, otpauthUri, verifyTotp } from "@/lib/auth/totp";
 import { countFailure } from "@/lib/auth/failures";
 import { newRecoveryCodes } from "@/lib/auth/recovery";
+import { applyAccountRequest, passwordHalf, requestExpired, REQUEST_HOURS } from "@/lib/auth/requests";
 
 const ROUNDS = 12;
 const tempPassword = () => randomBytes(12).toString("base64url"); // 96 bits, shown to the admin once
 
 export async function listUsers(actor: Actor) {
   authorize(actor, "users:manage");
-  return db.user.findMany({
-    orderBy: [{ isActive: "desc" }, { name: "asc" }],
-    select: { id: true, name: true, email: true, role: true, isActive: true, lastLoginAt: true, lockedUntil: true, mustChangePassword: true, totpEnabledAt: true, patient: { select: { mrn: true } } },
+  const [users, waiting] = await Promise.all([
+    db.user.findMany({
+      orderBy: [{ isActive: "desc" }, { name: "asc" }],
+      select: { id: true, name: true, email: true, role: true, isActive: true, lastLoginAt: true, lockedUntil: true, mustChangePassword: true, totpEnabledAt: true, patient: { select: { mrn: true } } },
+    }),
+    db.accountRequest.findMany({ where: { OR: [{ decidedAt: null }, { kind: "CREATE" }] }, orderBy: { requestedAt: "asc" }, select: { userId: true, kind: true, outcome: true } }),
+  ]);
+  return users.map((u) => {
+    const mine = waiting.filter((w) => w.userId === u.id);
+    const created = mine.filter((w) => w.kind === "CREATE").at(-1); // the latest decides whether the account may sign in
+    return { ...u, waiting: mine.filter((w) => !w.outcome).map((w) => w.kind), unconfirmed: !!created && created.outcome !== "CONFIRMED" };
   });
 }
 
@@ -34,8 +43,35 @@ const userInput = z.object({
   mrn: z.string().trim().max(20).optional().transform((v) => v || undefined),
 });
 
-/** Create an account with a one-time temporary password, which is returned once and never stored in clear. */
-export async function createUser(actor: Actor, raw: unknown): Promise<{ email: string; password: string }> {
+/**
+ * Is the caller the only person who could ever confirm an account change? Counted by account, active or not, so
+ * deactivating colleagues does not bring the one-person path back. True only for a clinic that has never had a
+ * second administrator or a physician: there, one person runs the accounts and the audit log is the only check.
+ */
+const alone = async (actor: Actor) => (await db.user.count({ where: { id: { not: actor.id }, role: { in: ["ADMIN", "PHYSICIAN"] } } })) === 0;
+
+export type Issued = { email: string; password?: string; half?: string };
+
+/** Open a request for a second person. An account has one open request of a kind; a stale one is closed first. */
+async function ask(tx: Prisma.TransactionClient, actor: Actor, userId: string, kind: "CREATE" | "PASSWORD" | "TWO_STEP", secret?: { hash: string; secondHalf: string }) {
+  const openKey = `${userId}:${kind}`;
+  await tx.accountRequest.updateMany({ where: { openKey, requestedAt: { lt: new Date(Date.now() - REQUEST_HOURS * 3_600_000) } }, data: { openKey: null, outcome: "EXPIRED", decidedAt: new Date(), sealedHalf: null, passwordHash: null } });
+  if (await tx.accountRequest.findUnique({ where: { openKey }, select: { id: true } })) throw new AppError("This is already waiting for a second person. They can confirm or refuse it under Account requests.", 409);
+  await tx.accountRequest.create({ data: { userId, kind, openKey, requestedById: actor.id, requestedByName: actor.name, passwordHash: secret?.hash, sealedHalf: secret ? seal(secret.secondHalf, "account-request") : undefined } });
+}
+
+/** A one-time password in two halves: the first goes to the person who asked, the second to the person who confirms. */
+async function twoHalves() {
+  const first = passwordHalf(), secondHalf = passwordHalf();
+  return { first, secret: { hash: await bcrypt.hash(first + secondHalf, ROUNDS), secondHalf } };
+}
+
+/**
+ * Create an account. Where a second person exists, the account cannot sign in until a different administrator or
+ * a physician confirms it, and the one-time password is split between the two of them, so nobody can create an
+ * account and use it alone. The password is never stored in clear.
+ */
+export async function createUser(actor: Actor, raw: unknown): Promise<Issued> {
   authorize(actor, "users:manage");
   const i = userInput.parse(raw);
   if (await db.user.findUnique({ where: { email: i.email }, select: { id: true } })) throw new AppError("An account with this email already exists.", 409);
@@ -47,19 +83,25 @@ export async function createUser(actor: Actor, raw: unknown): Promise<{ email: s
     if (patient.portalUser.length) throw new AppError("This patient already has a portal account.", 409);
     patientId = patient.id;
   }
-  const password = tempPassword();
+  const solo = await alone(actor);
+  const password = tempPassword(); // with a second person this stays unknown to everyone: the request carries the real one
+  const halves = solo ? null : await twoHalves();
   const [firstName, ...rest] = i.name.replace(/^dr\.?\s+/i, "").split(/\s+/);
-  const user = await db.user.create({
-    data: {
-      name: i.name, email: i.email, role: i.role, patient: patientId ? { connect: { id: patientId } } : undefined, mustChangePassword: true, password: await bcrypt.hash(password, ROUNDS), createdById: actor.id,
-      // Clinicians who see patients need a practitioner record to be bookable.
-      practitioner: i.role === "PHYSICIAN" || i.role === "NURSE"
-        ? { create: { identifier: `PR${randomInt(100000, 999999)}`, firstName, lastName: rest.join(" ") || firstName, prefix: i.role === "PHYSICIAN" ? "Dr." : undefined, email: i.email } }
-        : undefined,
-    },
+  const user = await db.$transaction(async (tx) => {
+    const u = await tx.user.create({
+      data: {
+        name: i.name, email: i.email, role: i.role, patient: patientId ? { connect: { id: patientId } } : undefined, mustChangePassword: true, password: await bcrypt.hash(password, ROUNDS), createdById: actor.id,
+        // Clinicians who see patients need a practitioner record to be bookable.
+        practitioner: i.role === "PHYSICIAN" || i.role === "NURSE"
+          ? { create: { identifier: `PR${randomInt(100000, 999999)}`, firstName, lastName: rest.join(" ") || firstName, prefix: i.role === "PHYSICIAN" ? "Dr." : undefined, email: i.email } }
+          : undefined,
+      },
+    });
+    if (halves) await ask(tx, actor, u.id, "CREATE", halves.secret);
+    return u;
   });
-  await audit(actor, { type: "create", action: "user.create", resourceType: "User", resourceId: user.id, patientId, detail: i.role });
-  return { email: i.email, password };
+  await audit(actor, { type: "create", action: "user.create", resourceType: "User", resourceId: user.id, patientId, detail: `${i.role}; ${solo ? "no second person exists to confirm it" : "waiting for a second person"}` });
+  return halves ? { email: i.email, half: halves.first } : { email: i.email, password };
 }
 
 export async function setUserActive(actor: Actor, id: string, active: boolean) {
@@ -70,10 +112,9 @@ export async function setUserActive(actor: Actor, id: string, active: boolean) {
 }
 
 /**
- * Taking over an account needs both its password and its two-step sign-in. One administrator may reset one of them;
- * the other stays closed to that same administrator until the account's owner has shown they hold the account again
- * (set their own password after a reset, or set up two-step again after it was removed). Waiting does not lift it:
- * a second administrator does, or the server's command line (scripts/reset-two-factor.ts), which is logged.
+ * The one-person path, used only where no second person exists (see `alone`). Taking over an account needs both its
+ * password and its two-step sign-in; the same administrator may reset one of them, and the other stays closed until
+ * the owner has shown they hold the account again. The way past it is the server's command line, which is logged.
  */
 async function resetByOne<T>(actor: Actor, id: string, about: "password" | "two-step", change: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
   const done = await db.$transaction(async (tx) => {
@@ -88,17 +129,99 @@ async function resetByOne<T>(actor: Actor, id: string, about: "password" | "two-
   if (done) return done.value;
   await audit(actor, { type: "update", action: "user.takeover.refused", resourceType: "User", resourceId: id, outcome: "failure", detail: `second reset (${about}) by the same administrator` });
   throw new AppError(about === "two-step"
-    ? "You issued this person's temporary password and they have not yet changed it. A different administrator must remove two-step sign-in, so that no one person can take over an account."
-    : "You removed this person's two-step sign-in and they have not set it up again. A different administrator must reset the password, so that no one person can take over an account.", 403);
+    ? "You issued this person's temporary password and they have not yet changed it. You cannot also remove their two-step sign-in. See the operating notes for the server command that does this."
+    : "You removed this person's two-step sign-in and they have not set it up again. You cannot also reset their password. See the operating notes for the server command that does this.", 403);
 }
 
-export async function resetPassword(actor: Actor, id: string): Promise<{ email: string; password: string }> {
+/** Has this account been created but not yet confirmed by a second person? Such an account cannot sign in. */
+export async function unconfirmed(userId: string, tx: Prisma.TransactionClient | typeof db = db) {
+  const latest = await tx.accountRequest.findFirst({ where: { userId, kind: "CREATE" }, orderBy: { requestedAt: "desc" }, select: { outcome: true } });
+  return !!latest && latest.outcome !== "CONFIRMED";
+}
+
+/**
+ * Ask for a new one-time password for someone. With a second person it changes nothing until they confirm, and each
+ * of the two holds half of the password. For an account that was never confirmed this asks for the account again.
+ */
+export async function resetPassword(actor: Actor, id: string): Promise<Issued> {
   authorize(actor, "users:manage");
   if (id === actor.id) throw new AppError("Use Password in the menu to change your own password.", 400);
-  const password = tempPassword(), hash = await bcrypt.hash(password, ROUNDS);
-  const user = await resetByOne(actor, id, "password", (tx) => tx.user.update({ where: { id }, data: { password: hash, mustChangePassword: true, passwordResetById: actor.id, passwordResetAt: new Date(), failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } } }));
-  await audit(actor, { type: "update", action: "user.password.reset", resourceType: "User", resourceId: id });
-  return { email: user.email, password };
+  if (await alone(actor)) {
+    const password = tempPassword(), hash = await bcrypt.hash(password, ROUNDS);
+    const user = await resetByOne(actor, id, "password", (tx) => tx.user.update({ where: { id }, data: { password: hash, mustChangePassword: true, passwordResetById: actor.id, passwordResetAt: new Date(), failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } } }));
+    await audit(actor, { type: "update", action: "user.password.reset", resourceType: "User", resourceId: id, detail: "no second person exists to confirm it" });
+    return { email: user.email, password };
+  }
+  const halves = await twoHalves();
+  const user = await db.$transaction(async (tx) => {
+    const u = await tx.user.findUnique({ where: { id }, select: { email: true } });
+    if (!u) throw notFound("User not found.");
+    await ask(tx, actor, id, (await unconfirmed(id, tx)) ? "CREATE" : "PASSWORD", halves.secret);
+    return u;
+  });
+  await audit(actor, { type: "update", action: "user.password.reset.request", resourceType: "User", resourceId: id });
+  return { email: user.email, half: halves.first };
+}
+
+/** For a lost phone. With a second person it changes nothing until they confirm. Returns whether it is waiting. */
+export async function resetTwoFactor(actor: Actor, id: string): Promise<{ waiting: boolean }> {
+  authorize(actor, "users:manage");
+  if (id === actor.id) throw new AppError("Another administrator must reset your two-step sign-in.", 400);
+  if (await alone(actor)) {
+    await resetByOne(actor, id, "two-step", (tx) => tx.user.update({ where: { id }, data: { totpResetById: actor.id, totpResetAt: new Date(), totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } }));
+    await audit(actor, { type: "update", action: "user.2fa.reset", resourceType: "User", resourceId: id, detail: "no second person exists to confirm it" });
+    return { waiting: false };
+  }
+  await db.$transaction(async (tx) => {
+    if (!(await tx.user.findUnique({ where: { id }, select: { id: true } }))) throw notFound("User not found.");
+    await ask(tx, actor, id, "TWO_STEP");
+  });
+  await audit(actor, { type: "update", action: "user.2fa.reset.request", resourceType: "User", resourceId: id });
+  return { waiting: true };
+}
+
+/** Requests waiting for a second person, oldest first, for the people who may confirm them. */
+export async function accountRequests(actor: Actor) {
+  authorize(actor, "users:approve");
+  const rows = await db.accountRequest.findMany({ where: { decidedAt: null }, orderBy: { requestedAt: "asc" }, take: 200, select: { id: true, userId: true, kind: true, requestedById: true, requestedByName: true, requestedAt: true } });
+  const people = await db.user.findMany({ where: { id: { in: rows.map((r) => r.userId) } }, select: { id: true, name: true, email: true, role: true, patient: { select: { mrn: true } } } });
+  return rows.map((r) => ({ ...r, user: people.find((p) => p.id === r.userId)!, mine: r.requestedById === actor.id, own: r.userId === actor.id, expired: requestExpired(r.requestedAt) })).filter((r) => r.user);
+}
+
+/**
+ * Confirm or refuse a request as the second person. The person who asked cannot confirm it, and nobody confirms a
+ * change to their own account. Confirming returns the second half of the one-time password, once.
+ */
+export async function decideAccountRequest(actor: Actor, id: string, confirm: boolean): Promise<{ email: string; kind: string; half?: string; outcome: string }> {
+  authorize(actor, "users:approve");
+  const out = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "AccountRequest" WHERE id = ${id} FOR UPDATE`; // two people deciding at once: one wins
+    const r = await tx.accountRequest.findUnique({ where: { id } });
+    if (!r) throw notFound("Request not found.");
+    if (r.decidedAt) throw new AppError("This request has already been dealt with.", 409);
+    const user = await tx.user.findUnique({ where: { id: r.userId }, select: { email: true } });
+    if (!user) throw notFound("User not found.");
+    const close = (outcome: string) => tx.accountRequest.update({ where: { id }, data: { outcome, openKey: null, decidedAt: new Date(), decidedById: actor.id, decidedByName: actor.name, sealedHalf: null, passwordHash: null } });
+    const base = { email: user.email, kind: r.kind, userId: r.userId, half: undefined as string | undefined };
+    if (!confirm) {
+      const outcome = r.requestedById === actor.id ? "WITHDRAWN" : "REFUSED";
+      await close(outcome);
+      return { ...base, outcome };
+    }
+    if (r.requestedById === actor.id) return { ...base, outcome: "SAME_PERSON" };
+    if (r.userId === actor.id) return { ...base, outcome: "OWN_ACCOUNT" };
+    if (requestExpired(r.requestedAt)) {
+      await close("EXPIRED");
+      return { ...base, outcome: "EXPIRED" };
+    }
+    return { ...base, outcome: "CONFIRMED", half: await applyAccountRequest(tx, r, actor) };
+  });
+  const ok = out.outcome === "CONFIRMED" || out.outcome === "REFUSED" || out.outcome === "WITHDRAWN";
+  await audit(actor, { type: "update", action: `user.request.${out.outcome.toLowerCase().replace("_", "-")}`, resourceType: "User", resourceId: out.userId, outcome: ok ? "success" : "failure", detail: out.kind });
+  if (out.outcome === "SAME_PERSON") throw new AppError("You asked for this. A different administrator or a physician must confirm it, so that no one person can open or take over an account.", 403);
+  if (out.outcome === "OWN_ACCOUNT") throw new AppError("This is about your own account. Someone else must confirm it.", 403);
+  if (out.outcome === "EXPIRED") throw new AppError(`This request waited more than ${REQUEST_HOURS} hours and has lapsed. Ask the administrator to make it again.`, 410);
+  return { email: out.email, kind: out.kind, half: out.half, outcome: out.outcome };
 }
 
 const passwordInput = z.object({
@@ -187,14 +310,6 @@ export async function disableTwoFactor(actor: Actor, raw: unknown) {
   await audit(actor, { type: "update", action: "user.2fa.disable", resourceType: "User", resourceId: actor.id });
 }
 
-/** For a lost phone. Ends the person's sessions; they sign in with their password and set it up again. */
-export async function resetTwoFactor(actor: Actor, id: string) {
-  authorize(actor, "users:manage");
-  if (id === actor.id) throw new AppError("Another administrator must reset your two-step sign-in.", 400);
-  await resetByOne(actor, id, "two-step", (tx) => tx.user.update({ where: { id }, data: { totpResetById: actor.id, totpResetAt: new Date(), totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } }));
-  await audit(actor, { type: "update", action: "user.2fa.reset", resourceType: "User", resourceId: id });
-}
-
 /** Recompute every fingerprint in order. A changed, removed or inserted entry breaks the chain at that point. */
 export async function verifyAuditChain(actor: Actor, receipt?: string) {
   authorize(actor, "audit:read");
@@ -240,11 +355,12 @@ export async function auditLog(actor: Actor, q = "", page = 1) {
 export async function systemHealth(actor: Actor) {
   authorize(actor, "users:manage");
   const week = new Date(Date.now() - 7 * 24 * 3600 * 1000);
-  const [ai, patients, users, byTask] = await Promise.all([
+  const [ai, patients, users, staffWithoutTwoStep, byTask] = await Promise.all([
     aiStatus(),
     db.patient.count({ where: { deletedAt: null } }),
     db.user.count({ where: { isActive: true } }),
+    db.user.count({ where: { isActive: true, role: { not: "PATIENT" }, totpEnabledAt: null } }),
     db.aiInteraction.groupBy({ by: ["task", "outcome"], where: { createdAt: { gte: week } }, _count: true, _avg: { latencyMs: true }, _sum: { ungrounded: true } }),
   ]);
-  return { ai, patients, users, byTask };
+  return { ai, patients, users, byTask, twoStepRequired: env().REQUIRE_STAFF_2FA, staffWithoutTwoStep };
 }

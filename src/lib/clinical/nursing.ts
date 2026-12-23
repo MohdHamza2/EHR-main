@@ -68,23 +68,66 @@ export function describeFrequency(f: Frequency | null): string {
   return plain ? `${plain} (every ${h} hours)` : `every ${h} hours`;
 }
 
-// A starter set of ISMP high-alert classes, matched on the words of the prescription (name and instructions together).
-// Generic names and the brand names most often written instead of them. A brand that is not here gets no check: the
-// list is a floor, not the whole of a ward's policy. Potassium, magnesium and digoxin count only when injected.
+// High-alert medicines, matched on the words of the prescription (active ingredient, name and instructions together).
+// Sources: the "A PINCH" groups in WHO, Medication Safety in High-risk Situations (2019), which gives anti-infectives
+// (amphotericin, aminoglycosides), injected potassium and other electrolytes, insulin, opioids and sedatives,
+// chemotherapy, and heparin and other anticoagulants; and the classes named in the ISMP List of High-Alert Medications
+// in Acute Care Settings. Our narrowing, to keep the check for the doses where a slip does most harm: benzodiazepines,
+// aminoglycosides, electrolytes and digoxin count only when injected. Generic names and the brand names most often
+// written instead of them. This list is a floor: a clinic adds its own names and brands in its medicine list, and a
+// name nothing recognises is handled as high-alert (see `alertClass`).
 const INJECTED = /\b(inj|injection|injectable|infusion|iv|ivi|intravenous|intravenously|concentrate|ampoule|ampoules|amp|vial|drip|bolus)\b/;
 const HIGH_ALERT: [RegExp, string, injectedOnly?: boolean][] = [
   [/\b(insulin|glargine|detemir|degludec|aspart|lispro|glulisine|lantus|basalog|toujeo|tresiba|levemir|humalog|novorapid|novomix|mixtard|actrapid|huminsulin|insulatard|apidra|ryzodeg)\b/, "insulin"],
   [/\b(warfarin|acenocoumarol|nicoumalone|acitrom|heparin|enoxaparin|clexane|lovenox|dalteparin|fragmin|fondaparinux|apixaban|eliquis|rivaroxaban|xarelto|dabigatran|pradaxa|edoxaban)\b/, "anticoagulant"],
-  [/\b(morphine|fentanyl|oxycodone|hydromorphone|pethidine|meperidine|methadone|buprenorphine|tramadol|codeine|tapentadol|pentazocine)\b/, "opioid"],
+  [/\b(morphine|fentanyl|alfentanil|remifentanil|oxycodone|hydromorphone|pethidine|meperidine|methadone|buprenorphine|tramadol|codeine|tapentadol|pentazocine)\b/, "opioid"],
   [/\bmethotrexate\b/, "methotrexate"],
+  [/\b(vincristine|vinblastine|etoposide|azathioprine|cyclophosphamide|cisplatin|carboplatin|oxaliplatin|doxorubicin|daunorubicin|paclitaxel|docetaxel|fluorouracil|capecitabine|cytarabine|bleomycin|mercaptopurine)\b/, "chemotherapy"],
+  [/\b(propofol|ketamine|thiopentone|thiopental|etomidate)\b/, "anaesthetic"],
+  [/\bamphotericin\b/, "amphotericin"],
+  [/\b(midazolam|diazepam|lorazepam)\b/, "injected sedative", true],
+  [/\b(gentamicin|amikacin|tobramycin|streptomycin|netilmicin)\b/, "injected aminoglycoside", true],
   [/\bpotassium (chloride|phosphate)\b|\bkcl\b/, "injected potassium", true],
   [/\bmagnesium sul(ph|f)ate\b|\bmgso4\b/, "injected magnesium", true],
+  [/\bcalcium (chloride|gluconate)\b/, "injected calcium", true],
+  [/\b(hypertonic (saline|sodium chloride)|sodium chloride (3|5|7\.5|23\.4) ?%)/, "hypertonic sodium chloride"],
   [/\bdigoxin\b/, "injected digoxin", true],
 ];
-/** The high-alert class of a medicine, or null. Such a dose needs a second person's independent check before it is recorded as given. */
-export function highAlert(drug: string, instruction: string | null = ""): string | null {
+/** Routes where any medicine is high-alert whatever it is (ISMP: epidural and intrathecal medications). */
+const HIGH_ALERT_ROUTES: Record<string, string> = { EPIDURAL: "epidural medicine", INTRATHECAL: "intrathecal medicine" };
+const INJECTED_ROUTES = ["IV", "IM", "SC", "EPIDURAL", "INTRATHECAL"];
+/** The high-alert class of a medicine from the published lists, or null. `route` is the structured route code, when the prescription has one. */
+export function highAlert(drug: string, instruction: string | null = "", route: string | null = null): string | null {
+  if (route && HIGH_ALERT_ROUTES[route]) return HIGH_ALERT_ROUTES[route];
   const text = `${drug} ${instruction ?? ""}`.toLowerCase().replace(/\bi\.v\./g, "iv");
-  return HIGH_ALERT.find(([re, , injectedOnly]) => re.test(text) && (!injectedOnly || INJECTED.test(text)))?.[1] ?? null;
+  const injected = (route ? INJECTED_ROUTES.includes(route) : false) || INJECTED.test(text);
+  return HIGH_ALERT.find(([re, , injectedOnly]) => re.test(text) && (!injectedOnly || injected))?.[1] ?? null;
+}
+
+/** What is known about a prescription when the ward asks whether a dose needs a second check. */
+export interface MedicineIdentity {
+  drug: string; instruction?: string | null; route?: string | null;
+  genericName?: string | null;
+  /** The prescriber's decision at prescribing; null or undefined on prescriptions written before there was one. */
+  declared?: boolean | null;
+  /** The written name is one the safety rules or the clinic's own medicine list recognise. */
+  recognised: boolean;
+  /** The clinic's own list marks this name high-alert. */
+  clinicHighAlert?: boolean;
+}
+export const UNRECOGNISED = "name not recognised";
+/**
+ * Why a dose needs a second check, or null when it does not. Fails closed: a published class always counts, whatever
+ * anyone declared; then the clinic's list and the prescriber's decision; and a name that nothing recognises and nobody
+ * has classified is handled as high-alert, so a brand name cannot slip past the check by being unknown.
+ */
+export function alertClass(m: MedicineIdentity): string | null {
+  const listed = highAlert(`${m.genericName ?? ""} ${m.drug}`, m.instruction, m.route);
+  if (listed) return listed;
+  if (m.clinicHighAlert) return "on the clinic's high-alert list";
+  if (m.declared === true) return "marked high-alert by the prescriber";
+  if (m.declared === false || m.recognised) return null;
+  return UNRECOGNISED;
 }
 /** How long a second check stays usable. A working window for the bedside, not a clinical limit. */
 export const CHECK_VALID_MINUTES = 30;
@@ -115,6 +158,25 @@ export function doseStatus(f: Frequency | null, lastHandled: Date | undefined, l
   const dueAt = new Date(lastHandled.getTime() + span);
   const state = now.getTime() > dueAt.getTime() + grace ? "overdue" : now.getTime() >= dueAt.getTime() - grace ? "due" : "not-due";
   return { state, dueAt, earliest };
+}
+
+/**
+ * Where a prescription with fixed times of day stands. A slot is the dose due at one of those times; the one that
+ * counts is the latest whose window (the ISMP grace either side) has opened. Slots before `start` (when it was
+ * prescribed, or the stay began) are not counted, so a new prescription is never overdue for a time already past.
+ * Times are the server's local time, like appointments.
+ */
+export function slotStatus(times: string[], everyHours: number, start: Date, lastHandled: Date | undefined, lastGiven: Date | undefined, now = new Date()): DoseStatus {
+  const grace = graceHours(everyHours) * HOUR;
+  const at = (dayOffset: number, t: string) => { const [h, m] = t.split(":").map(Number); const d = new Date(now); d.setDate(d.getDate() + dayOffset); d.setHours(h, m, 0, 0); return d; };
+  const slots = [-1, 0, 1].flatMap((o) => times.map((t) => at(o, t))).sort((a, b) => a.getTime() - b.getTime());
+  // The shortest gap between two neighbouring times is the least a prescriber meant between doses
+  const gaps = slots.slice(1).map((s, i) => s.getTime() - slots[i].getTime());
+  const earliest = lastGiven && new Date(lastGiven.getTime() + Math.max(Math.min(...gaps) - grace, REPEAT_GUARD_HOURS * HOUR));
+  const current = slots.filter((s) => s.getTime() - grace <= now.getTime() && s.getTime() >= start.getTime()).at(-1);
+  const next = slots.find((s) => s.getTime() - grace > now.getTime());
+  if (!current || (lastHandled && lastHandled.getTime() >= current.getTime() - grace)) return { state: "not-due", dueAt: next, earliest };
+  return { state: now.getTime() > current.getTime() + grace ? "overdue" : "due", dueAt: current, earliest };
 }
 
 /** True when giving now would be earlier than the schedule allows after the last dose given. */

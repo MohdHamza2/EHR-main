@@ -1,11 +1,13 @@
 import { z } from "zod";
+import { FREQUENCIES, parseTimes, sigProblem, sigText, type Sig } from "@/lib/clinical/sig";
+import { identifyMedicine } from "@/server/formulary";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { ACVPU, CONSCIOUSNESS, findLabTest, interpretLab, LAB_TESTS, ON_OXYGEN, VITALS, type VitalKey } from "@/lib/clinical/catalog";
-import { blocking, checkPrescription, type SafetyAlert } from "@/lib/clinical/medSafety";
+import { nameForChecks, blocking, checkPrescription, type SafetyAlert } from "@/lib/clinical/medSafety";
 import { sameUnit } from "@/lib/hl7";
 import { convertToCatalogue } from "@/lib/clinical/units";
 import { chartForTask, derive } from "./chart";
@@ -98,11 +100,24 @@ export async function removeAllergy(actor: Actor, id: string) {
 }
 
 // ─── Prescribing ──────────────────────────────────────────────────────────────
+const blankNumber = (max: number) => z.preprocess((v) => (v === "" || v == null ? undefined : Number(v)), z.number().positive().max(max).optional());
 const prescriptionInput = z.object({
   drug: text(160),
-  instructions: text(300),
+  instructions: optionalText(300),
   duration: optionalText(60),
   overrideReason: optionalText(500),
+  // The instruction as fields. When "how often" or "only when needed" is filled in, the fields are the instruction.
+  doseAmount: blankNumber(100_000),
+  doseUnit: optionalText(20),
+  route: optionalText(20),
+  frequency: optionalText(10),
+  times: optionalText(80),
+  asNeeded: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()),
+  minIntervalHours: blankNumber(168),
+  durationDays: blankNumber(365),
+  // Asked for only when nothing recognises the medicine's name
+  generic: optionalText(120),
+  highAlertDeclared: z.enum(["yes", "no"]).optional().or(z.literal("").transform(() => undefined)),
 });
 
 export async function safetyContext(patientId: string) {
@@ -112,7 +127,7 @@ export async function safetyContext(patientId: string) {
     ageYears: d.age,
     egfr: d.egfr?.value,
     pregnant: d.activeCodes.some((c) => /^(O|Z3[34])/.test(c)), // ICD-10 chapter O, Z33/Z34 pregnancy supervision
-    activeMedications: chart.medications.map((m) => m.medicationDisplay),
+    activeMedications: chart.medications.map((m) => nameForChecks(m.medicationDisplay, m.genericName)), // a brand someone has identified is checked as what it contains
     allergies: chart.allergies.map((a) => a.codeDisplay),
     conditionCodes: d.activeCodes,
   };
@@ -125,26 +140,48 @@ export async function checkMedication(actor: Actor, patientId: string, drug: str
   return checkPrescription(drug.slice(0, 160), await safetyContext(patientId));
 }
 
-export type PrescribeResult = { ok: true; alerts: SafetyAlert[] } | { ok: false; alerts: SafetyAlert[]; message: string };
+export type PrescribeResult = { ok: true; alerts: SafetyAlert[] } | { ok: false; alerts: SafetyAlert[]; message: string; needsIdentity?: boolean };
 
 export async function prescribe(actor: Actor, patientId: string, raw: unknown): Promise<PrescribeResult> {
   authorize(actor, "meds:prescribe");
   const i = prescriptionInput.parse(raw);
   await assertChartAccess(actor, patientId); // the alerts name the patient's allergies, medicines and conditions
-  const alerts = checkPrescription(i.drug, await safetyContext(patientId));
+
+  // Fields or words. Fields are checked against each other; words are kept as before and read by the round as best it can.
+  const structured = !!i.frequency || i.asNeeded;
+  let sig: Sig | null = null;
+  if (structured) {
+    const times = i.asNeeded ? [] : i.times ? parseTimes(i.times) : [...(FREQUENCIES[i.frequency ?? ""]?.times ?? [])];
+    if (!times) throw new AppError("Write the times of day as hours and minutes separated by commas, for example 08:00, 20:00.", 400);
+    sig = { doseAmount: i.doseAmount ?? 0, doseUnit: i.doseUnit ?? "", route: i.route ?? "", frequency: i.frequency ?? null, scheduledTimes: times, asNeeded: i.asNeeded, minIntervalHours: i.minIntervalHours ?? null, durationDays: i.durationDays ?? null };
+    const problem = sigProblem(sig);
+    if (problem) throw new AppError(problem, 400);
+  } else if (!i.instructions) throw new AppError("Choose how often the medicine is given, or write the instructions in words.", 400);
+  const instruction = sig ? `${sigText(sig)}${i.instructions ? `; ${i.instructions}` : ""}` : i.instructions!;
+
+  // What the name is, from the rules, the clinic's list or the prescriber; the checks then read the ingredients, not only the brand
+  const identity = await identifyMedicine(i.drug, instruction, sig?.route ?? null, { generic: i.generic, highAlert: i.highAlertDeclared === undefined ? undefined : i.highAlertDeclared === "yes" }, actor.name);
+  const alerts = checkPrescription(nameForChecks(i.drug, identity.genericName), await safetyContext(patientId));
   const hard = blocking(alerts);
   if (hard.length && (i.overrideReason?.length ?? 0) < 10)
     return { ok: false, alerts, message: "This order has safety alerts. To proceed, document your clinical reason (at least 10 characters)." };
 
+  // A name nothing recognises cannot be left unclassified: on a ward it would otherwise pass the high-alert check unseen
+  if (identity.needsAnswer)
+    return { ok: false, alerts, needsIdentity: true, message: `"${i.drug}" is not a name this system recognises, so it cannot tell whether it is a high-alert medicine. Write its active ingredient and say whether it is high-alert. A pharmacist can add the name to the clinic's medicine list so nobody is asked again.` };
+
   const order = await db.medicationRequest.create({
     data: {
-      patientId, requesterId: actor.id, medicationCode: i.drug.toLowerCase(), medicationDisplay: i.drug, dosageInstruction: i.instructions, duration: i.duration,
+      patientId, requesterId: actor.id, medicationCode: i.drug.toLowerCase(), medicationDisplay: i.drug, dosageInstruction: instruction, duration: sig?.durationDays ? `${sig.durationDays} days` : i.duration,
+      ...(sig ? { doseAmount: sig.doseAmount, doseUnit: sig.doseUnit, route: sig.route, frequency: sig.frequency, scheduledTimes: sig.scheduledTimes, asNeeded: sig.asNeeded, minIntervalHours: sig.minIntervalHours, durationDays: sig.durationDays } : {}),
+      genericName: identity.genericName, highAlert: identity.highAlert, highAlertBasis: identity.basis,
       note: hard.length ? `Safety override by ${actor.name}: ${i.overrideReason}. Alerts overridden: ${hard.map((a) => a.title).join("; ")}` : undefined,
     },
   });
   await audit(actor, {
     type: "create", action: hard.length ? "medication.prescribe.override" : "medication.prescribe", resourceType: "MedicationRequest", resourceId: order.id, patientId,
-    detail: hard.length ? `${hard.length} safety alert(s) overridden; the reason is in the order` : undefined, // no clinical text: administrators read this log
+    // no clinical text: administrators read this log
+    detail: [hard.length ? `${hard.length} safety alert(s) overridden; the reason is in the order` : "", sig ? "structured" : "in words", i.highAlertDeclared ? `prescriber classified an unrecognised name as ${i.highAlertDeclared === "yes" ? "high-alert" : "not high-alert"}` : ""].filter(Boolean).join("; "),
   });
   return { ok: true, alerts };
 }
@@ -216,18 +253,21 @@ export async function acknowledgeLab(actor: Actor, id: string) {
 }
 
 /** Abnormal results nobody has acknowledged yet, critical and oldest first. */
-export async function unacknowledgedResults(actor: Actor) {
+export async function unacknowledgedResults(actor: Actor, page = 1) {
   authorize(actor, "clinical:read");
   await audit(actor, { type: "read", action: "results.worklist.view", resourceType: "LabResult" });
-  const rows = await db.labResult.findMany({
-    where: { isAbnormal: true, acknowledgedAt: null, patient: { deletedAt: null } },
-    orderBy: [{ isCritical: "desc" }, { reportedAt: "asc" }],
-    take: 50,
-    include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } },
-  });
+  const where = { isAbnormal: true, acknowledgedAt: null, patient: { deletedAt: null } };
+  const size = 50;
+  const [found, total, critical, oldest] = await Promise.all([
+    db.labResult.findMany({ where, orderBy: [{ isCritical: "desc" }, { reportedAt: "asc" }, { id: "asc" }], skip: (Math.max(1, Math.floor(page) || 1) - 1) * size, take: size, include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } }),
+    db.labResult.count({ where }),
+    db.labResult.count({ where: { ...where, isCritical: true } }),
+    db.labResult.findFirst({ where, orderBy: { reportedAt: "asc" }, select: { reportedAt: true } }),
+  ]);
   // A restricted record this person has not opened with a reason: the list still says whose result is waiting and how serious, not what it is
-  const closed = await closedRecords(actor, rows.map((r) => r.patientId));
-  return rows.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", value: 0, unit: "", referenceLow: null, referenceHigh: null } : { ...r, hidden: false }));
+  const closed = await closedRecords(actor, found.map((r) => r.patientId));
+  const rows = found.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", value: 0, unit: "", referenceLow: null, referenceHigh: null } : { ...r, hidden: false }));
+  return { rows, total, critical, pages: Math.max(1, Math.ceil(total / size)), oldest: oldest?.reportedAt ?? null };
 }
 
 // ─── Immunizations ────────────────────────────────────────────────────────────
