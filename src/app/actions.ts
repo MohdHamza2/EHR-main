@@ -163,6 +163,9 @@ export async function admitAction(id: string, _: S, fd: FormData): Promise<S> {
 export const transferAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.transfer(a, stayId, fields(fd)), { revalidate: "/wards", message: "Patient moved. The old bed is marked for cleaning." });
 export const dischargeAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.discharge(a, stayId, fields(fd)), { revalidate: "/wards", message: "Discharged." });
 export const draftDischargeAction = async (stayId: string): Promise<S<LetterOutcome>> => letter(await attempt((a) => inpatient.draftDischargeSummary(a, stayId)));
+export const resolveUnfiledAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => lab.resolveUnfiled(a, id, fields(fd)), { revalidate: "/results", message: "Noted. It is off the list." });
+export const requestDoseCheckAction = async (stayId: string, medicationId: string): Promise<S> => attempt(async (a) => void (await nursing.requestDoseCheck(a, stayId, medicationId)), { revalidate: "/wards", message: "Asked. A second person now confirms from their own sign-in." });
+export const confirmDoseCheckAction = async (id: string): Promise<S> => attempt((a) => nursing.confirmDoseCheck(a, id), { revalidate: "/wards", message: "Second check recorded." });
 export const recordDoseAction = async (stayId: string, medicationId: string, _: S, fd: FormData): Promise<S> => attempt((a) => nursing.recordDose(a, stayId, medicationId, fields(fd)), { revalidate: "/wards", message: "Recorded." });
 export const recordFluidAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => nursing.recordFluid(a, stayId, fields(fd)), { revalidate: "/wards", message: "Added to the chart." });
 export const saveHandoverAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => nursing.saveHandover(a, stayId, fields(fd)), { revalidate: "/wards", message: "Handover saved." });
@@ -262,14 +265,18 @@ export const disableTwoFactorAction = async (_: S, fd: FormData): Promise<S> =>
   attempt((a) => admin.disableTwoFactor(a, fields(fd)), { revalidate: "/account", message: "Two-step sign-in is off." });
 export const resetTwoFactorAction = async (userId: string): Promise<S> =>
   attempt((a) => admin.resetTwoFactor(a, userId), { revalidate: "/admin", message: "Two-step sign-in removed. They sign in with their password and can set it up again." });
-export async function verifyAuditAction(): Promise<S> {
-  const r = await attempt((a) => admin.verifyAuditChain(a));
+export async function verifyAuditAction(_?: S, fd?: FormData): Promise<S> {
+  const receipt = fd ? String(fd.get("receipt") ?? "") : "";
+  const r = await attempt((a) => admin.verifyAuditChain(a, receipt));
   if (!r.ok || !r.data) return { error: r.error };
   const d = r.data;
+  if (!d.intact) return { error: `The audit log has been altered: entry ${d.brokenAt} does not match its fingerprint. ${d.checked} earlier entries are intact.` };
+  if (d.kept === "unreadable") return { error: "That is not a receipt. A receipt looks like 1234:9f2c… (an entry number, a colon, and at least 16 characters of its fingerprint)." };
+  if (d.kept === "missing") return { error: "The entry on your receipt is no longer in the log. Entries have been removed. Treat the log as altered and find out who had database access." };
+  if (d.kept === "changed") return { error: "The entry on your receipt now has a different fingerprint. The log was rewritten after you took the receipt. Treat it as altered." };
   const legacy = d.legacy ? ` ${d.legacy} older entries were written before fingerprints existed and are not covered.` : "";
-  return d.intact
-    ? { ok: true, message: `Intact: ${d.checked} entries verified${d.since ? `, fingerprinted since ${d.since.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : ""}.${legacy} If that start date is later than you expect, or the count of older entries has grown, fingerprints were removed. Latest fingerprint (entry ${d.headSeq}): ${d.head?.slice(0, 16) ?? "none"}. Note it somewhere outside this system to detect removal of the newest entries.` }
-    : { error: `The audit log has been altered: entry ${d.brokenAt} does not match its fingerprint. ${d.checked} earlier entries are intact.` };
+  const since = d.since ? `, fingerprinted since ${d.since.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : "";
+  return { ok: true, message: `Intact: ${d.checked} entries verified${since}.${legacy}${d.kept === "ok" ? " Your receipt matches: nothing up to that entry was removed or rewritten." : ""} Receipt for today: ${d.headSeq}:${d.head?.slice(0, 32) ?? "none"}. Keep it outside this system (print it, or email it to yourself) and paste it here next time. A receipt proves the log up to its own entry, so take a new one often: entries written after your latest receipt are the ones whose removal it cannot show.` };
 }
 
 export async function changePasswordAction(_: S, fd: FormData): Promise<S> {

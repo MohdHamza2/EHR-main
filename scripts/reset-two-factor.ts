@@ -10,7 +10,7 @@ async function main() {
   if (!email) throw new Error("Give the account's email address.");
   const user = await db.user.findUnique({ where: { email }, select: { id: true } });
   if (!user) throw new Error("No account has that email address.");
-  await db.user.update({ where: { id: user.id }, data: { totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } });
+  await db.user.update({ where: { id: user.id }, data: { totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, totpResetById: null, totpResetAt: null, sessionVersion: { increment: 1 } } });
   await appendAudit({ type: "update", action: "user.2fa.reset", userName: "server operator (script)", resourceType: "User", resourceId: user.id, outcome: "success", outcomeDescription: "break-glass reset from the command line" });
   console.log("Two-step sign-in is off for that account. They sign in with their password and can set it up again.");
 }

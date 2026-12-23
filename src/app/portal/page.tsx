@@ -7,6 +7,7 @@ import { ExplainResult } from "@/components/portal-widgets";
 import { ActionForm } from "@/components/action-form";
 import { explainResultAction, startThreadAction } from "@/app/actions";
 import { loadOwnChart } from "@/server/chart";
+import { ownStays } from "@/server/portal";
 
 export const metadata = { title: "My record" };
 
@@ -15,7 +16,7 @@ const range = (low: number | null, high: number | null) =>
 
 export default async function PortalHome() {
   const actor = await requireUser();
-  const chart = await loadOwnChart(actor);
+  const [chart, stays] = await Promise.all([loadOwnChart(actor), ownStays(actor)]);
   const latest = chart.vitals[0];
   const active = chart.conditions.filter((c) => c.clinicalStatus !== "RESOLVED" && c.clinicalStatus !== "INACTIVE");
   return (
@@ -82,6 +83,25 @@ export default async function PortalHome() {
           {chart.immunizations.length === 0 ? <Empty>None recorded.</Empty> : <ul className="space-y-1 text-sm">{chart.immunizations.map((i) => <li key={i.id}>{i.vaccine} · {formatDate(i.occurredAt)}</li>)}</ul>}
         </section>
       </div>
+
+      {stays.length > 0 && (
+        <section className="panel space-y-3" aria-labelledby="stays">
+          <h2 id="stays">My hospital stays</h2>
+          <ul className="divide-y">
+            {stays.map((s) => (
+              <li key={s.id} className="space-y-1 py-3 first:pt-0 last:pb-0">
+                <p className="font-medium">{formatDate(s.admittedAt)} to {s.dischargedAt ? formatDate(s.dischargedAt) : ""} · {s.diagnosis || s.reason}</p>
+                {s.followUp && <p className="text-sm"><span className="font-medium">Follow-up:</span> {s.followUp}</p>}
+                <details className="text-sm">
+                  <summary className="cursor-pointer font-medium text-primary">Read the discharge summary{s.dischargedByName ? ` written by ${s.dischargedByName}` : ""}</summary>
+                  <p className="mt-2 whitespace-pre-wrap">{s.dischargeSummary}</p>
+                  <p className="hint mt-2">This was written for you and your own doctor. If any of it is unclear, send a message from this page and ask.</p>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="panel space-y-2" aria-labelledby="download">
         <h2 id="download">Take my record with me</h2>

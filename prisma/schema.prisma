@@ -42,6 +42,13 @@ model User {
   totpSecret    String?
   totpEnabledAt DateTime?
   totpLastStep  Int? // last accepted 30-second step, so a code cannot be used twice
+
+  // Which administrator last reset the password or two-step sign-in, and when. One administrator may not do both
+  // to the same account within a day, so taking over an account needs two people.
+  passwordResetById String?
+  passwordResetAt   DateTime?
+  totpResetById     String?
+  totpResetAt       DateTime?
   recoveryCodes String? // encrypted list of one-time codes for a lost phone
 
   // Audit
@@ -228,6 +235,7 @@ model Patient {
   appointments  Appointment[]
   labResults    LabResult[]
   labOrders     LabOrder[]
+  unfiledResults UnfiledResult[]
   imagingStudies ImagingStudy[]
   notes         ClinicalNote[]
   threads       MessageThread[]
@@ -1262,6 +1270,33 @@ model InboundMessage {
   @@unique([controlId, facility])
 }
 
+// A result an outside laboratory sent that could not be filed: a text result, an unknown unit, a result that is not final.
+// It stays on the clinicians' list until someone records what was done about it, so no result goes missing silently.
+model UnfiledResult {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+  orderId   String?
+
+  testName   String
+  reason     String // as the import described it, including the reported text where there was one
+  messageId  String
+  facility   String   @default("")
+  position   Int      @default(0) // its place among the unfiled results of that message
+  receivedAt DateTime @default(now())
+
+  resolvedAt     DateTime?
+  resolvedById   String?
+  resolvedByName String?
+  resolution     String? // what was done: entered by hand, repeat requested, not needed
+
+  // the same message sent again adds nothing; another patient's message with a reused number is still kept
+  @@unique([messageId, facility, patientId, position])
+  @@index([resolvedAt, receivedAt])
+  @@index([patientId])
+}
+
 // ─── In-patient care ──────────────────────────────────────────────────────────
 model Ward {
   id        String   @id @default(cuid())
@@ -1315,6 +1350,7 @@ model Admission {
 
   transfers BedTransfer[]
   doses     MedicationAdministration[]
+  doseChecks DoseCheck[]
   fluids    FluidEntry[]
   handovers Handover[]
 
@@ -1337,6 +1373,7 @@ model MedicationAdministration {
   instruction String?
   status      String // GIVEN | HELD | REFUSED
   reason      String? // why it was held, refused or given early
+  secondCheck String? // high-alert medicines only: who checked, or why nobody could
 
   recordedAt     DateTime @default(now())
   recordedById   String?
@@ -1344,6 +1381,27 @@ model MedicationAdministration {
 
   @@index([admissionId, recordedAt])
   @@index([medicationRequestId, recordedAt])
+}
+
+// An independent second check of a high-alert medicine before it is given. One person asks, a different person
+// confirms from their own sign-in, and the dose recorded next uses the check up.
+model DoseCheck {
+  id String @id @default(cuid())
+
+  admissionId         String
+  admission           Admission @relation(fields: [admissionId], references: [id])
+  patientId           String
+  medicationRequestId String
+
+  requestedById   String
+  requestedByName String
+  requestedAt     DateTime  @default(now())
+  checkedById     String?
+  checkedByName   String?
+  checkedAt       DateTime?
+  usedAt          DateTime? // the dose it was made for has been recorded
+
+  @@index([admissionId, medicationRequestId, requestedAt])
 }
 
 // A nurse's handover of one patient to the next shift. Added, never edited.

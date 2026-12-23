@@ -30,6 +30,8 @@ Transport is HTTPS. For an analyser that only speaks the classic MLLP socket, ru
 
 **Units.** A result in the catalogue's unit is filed as it is. A result in a unit on the published list in `src/lib/clinical/units.ts` (for example creatinine in µmol/L) is converted, and the original value and factor are kept in the result's note. Any other unit is skipped and named in the acknowledgement.
 
+**Results that cannot be filed.** A result in words (a culture report), in a unit that is not converted, or not marked final is not put in the results table. Since 1.4 it is not lost either: each one is named in the acknowledgement, kept with the laboratory's text (up to 240 characters), and shown to clinicians on "Results to review" and on the patient's chart until a physician records what was done. A message in which nothing can be filed is answered with a rejection (`AR`, HTTP 400), so the laboratory knows, and the clinicians are told as well. Sending the same message again adds nothing.
+
 ## DICOM
 
 Import of DICOM Part 10 files through the browser, and receipt from a scanner gateway or PACS over DICOMweb, both described in [RADIOLOGY.md](RADIOLOGY.md).

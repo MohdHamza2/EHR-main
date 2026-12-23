@@ -37,3 +37,14 @@ export async function ownPrescription(actor: Actor) {
   await audit(actor, { type: "read", action: "portal.prescription.view", resourceType: "Patient", resourceId: patientId, patientId });
   return sheet;
 }
+
+/** My hospital stays that have ended, newest first: what I was told when I left and what follow-up was arranged. */
+export async function ownStays(actor: Actor) {
+  const patientId = ownPatientId(actor);
+  const stays = await db.admission.findMany({
+    where: { patientId, status: "DISCHARGED" }, orderBy: { dischargedAt: "desc" }, take: 20,
+    select: { id: true, reason: true, diagnosis: true, admittedAt: true, dischargedAt: true, dischargedByName: true, dischargeSummary: true, followUp: true },
+  });
+  if (stays.length) await audit(actor, { type: "read", action: "portal.stays.view", resourceType: "Admission", patientId });
+  return stays;
+}

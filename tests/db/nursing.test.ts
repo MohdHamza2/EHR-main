@@ -54,9 +54,9 @@ describe("the medicines round", () => {
     await expect(nursing.recordDose(who["nurse.priya"], stayId, metformin, { status: "HELD" })).rejects.toEqual(status(400));
     // Move every metformin record 14 hours back: twice daily plus the one-hour window has passed.
     await db.medicationAdministration.updateMany({ where: { admissionId: stayId, medicationRequestId: metformin }, data: { recordedAt: new Date(Date.now() - 14 * HOUR) } });
-    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId]).toEqual({ due: 0, overdue: 1 });
+    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId]).toEqual({ due: 0, overdue: 1, untimed: 0 });
     await nursing.recordDose(who["nurse.priya"], stayId, metformin, { status: "REFUSED", reason: "Nausea" });
-    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId]).toEqual({ due: 0, overdue: 0 });
+    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId]).toEqual({ due: 0, overdue: 0, untimed: 0 });
   });
 
   it("will not record a drug the patient is allergic to as given", async () => {

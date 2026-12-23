@@ -83,7 +83,9 @@ async function Audit({ q, page }: { q: string; page: number }) {
     <section className="panel space-y-3" aria-labelledby="audit">
       <h2 id="audit">Audit log ({total} events)</h2>
       <p className="hint">Every read and change of patient data is recorded here with who did it and from where. Entries cannot be edited or deleted from the application, and each one carries a fingerprint of the entry before it.</p>
-      <div className="flex justify-start"><ActionButton action={verifyAuditAction}>Check the log has not been altered</ActionButton></div>
+      <ActionForm action={verifyAuditAction} submit="Check the log has not been altered" variant="outline" keepValues className="flex flex-wrap items-end gap-2">
+        <div className="min-w-64 flex-1"><label className="label" htmlFor="receipt">Receipt from an earlier check <span className="font-normal">(optional)</span></label><input id="receipt" name="receipt" maxLength={90} className="field font-mono" placeholder="1234:9f2c4e…" autoComplete="off" /></div>
+      </ActionForm>
       <form className="flex gap-2" role="search"><input type="hidden" name="tab" value="audit" /><label htmlFor="q" className="sr-only">Filter</label><input id="q" name="q" defaultValue={q} placeholder="Filter by person, action or record type" className="field max-w-sm" /><button className="h-10 rounded-md border border-input bg-white px-4 text-sm font-medium hover:bg-accent">Filter</button></form>
       {rows.length === 0 ? <Empty>No events match.</Empty> : (
         <div className="overflow-x-auto">
