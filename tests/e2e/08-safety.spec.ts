@@ -4,43 +4,62 @@
 import { expect, test } from "@playwright/test";
 import { as, done, openChart } from "./helpers";
 
-test("a result the laboratory sent in words is not lost: a clinician sees it, deals with it, and it leaves the list", async ({ browser, request }) => {
+test("what a laboratory sends is never lost: a culture is filed whole for a physician to read, and a number that is not one waits on a list", async ({ browser, request }) => {
   const doctor = await as(browser, "doctor");
   const id = await openChart(doctor, "Sharma", "results");
   const mrn = (await doctor.getByText(/MRN SH\d+/).first().innerText()).match(/SH\d+/)![0];
   const dob = (await (await doctor.request.get(`/api/fhir/Patient/${id}/$everything`)).json()).entry[0].resource.birthDate.replace(/-/g, "");
   const key = { Authorization: `Bearer ${process.env.HL7_API_KEY}` };
-  const head = (n: string) => [`MSH|^~\\&|LIS|CITY LAB|||20261223120000||ORU^R01|${n}${Date.now()}|P|2.5.1`, `PID|1||${mrn}^^^CLINIC^MR||Sharma^Sunita||${dob}|F`, "OBR|1|||MICRO^Microbiology"];
+  const head = (n: string) => [`MSH|^~\\&|LIS|CITY LAB|||20261223120000||ORU^R01|${n}${Date.now()}|P|2.5.1`, `PID|1||${mrn}^^^CLINIC^MR||Sharma^Sunita||${dob}|F`];
 
-  const mixed = await request.post("/api/hl7", { headers: key, data: [...head("UNF"), "OBX|1|NM|718-7^Haemoglobin^LN||12.9|g/dL|12-15||||F", "OBX|2|ST|630-4^Urine culture^LN||E. coli, more than 100000 CFU/mL||||||F"].join("\r") });
-  expect([mixed.status(), await mixed.text()]).toEqual([200, expect.stringMatching(/1 result imported.*1 NOT filed: Urine culture/)]);
-  const words = await request.post("/api/hl7", { headers: key, data: [...head("UNG"), "OBX|1|ST|600-7^Blood culture^LN||No growth after 5 days||||||F"].join("\r") });
-  expect([words.status(), await words.text()]).toEqual([400, expect.stringContaining("clinicians have been told")]); // refused, and still not lost
+  const culture = await request.post("/api/hl7", { headers: key, data: [...head("CUL"), "SPM|1|||UR^Urine, mid-stream", "OBR|1|||630-4^Urine culture^LN",
+    "OBX|1|NM|718-7^Haemoglobin^LN||12.9|g/dL|12-15||||F", "OBX|2|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F", "OBX|3|NM|4548-4^HbA1c^LN||>14|%|<5.7|H|||F",
+    "OBR|2|||50545-3^Susceptibility panel^LN||||||||||||||||||||||11475-1&Organism identified&LN^1^Escherichia coli", "OBX|1|NM|18864-9^Ampicillin^LN||32|ug/mL||R|||F", "OBX|2|NM|18955-5^Nitrofurantoin^LN||16|ug/mL||S|||F"].join("\r") });
+  expect([culture.status(), await culture.text()]).toEqual([200, expect.stringMatching(/1 result imported, 1 report\(s\) in words filed.*1 NOT filed: HbA1c/)]);
+  const number = await request.post("/api/hl7", { headers: key, data: [...head("TRO"), "OBR|1|||10839-9^Troponin I^LN", "OBX|1|NM|10839-9^Troponin I^LN||<0.01|ng/mL|||||F"].join("\r") });
+  expect([number.status(), await number.text()]).toEqual([400, expect.stringContaining("clinicians have been told")]); // refused, and still not lost
 
-  await doctor.reload();
-  await expect(doctor.getByText("Not everything the laboratory sent is here")).toBeVisible(); // on the chart itself
-  await doctor.goto("/results");
+  await doctor.reload(); // on the chart itself: the report as the laboratory sent it, and a notice of what is missing
+  await expect(doctor.getByText("Not everything the laboratory sent is here")).toBeVisible();
+  const onChart = doctor.getByRole("article", { name: /Urine culture/ });
+  await expect(onChart).toContainText("Specimen: Urine, mid-stream");
+  await expect(onChart.getByRole("row", { name: /Ampicillin/ })).toContainText("R · resistant");
+  await expect(doctor.getByRole("row", { name: /Ampicillin/ }).filter({ hasText: "32" }).locator("xpath=ancestor::section[@aria-labelledby='all-results']"), "a sensitivity is never a number in the results table").toHaveCount(0);
+
+  await doctor.goto("/results?list=reports");
+  const report = doctor.getByRole("article", { name: /Urine culture/ });
+  await expect(report).toContainText("Sunita Sharma");
+  await expect(report.getByRole("row", { name: /Nitrofurantoin/ })).toContainText("S · sensitive");
+  await doctor.screenshot({ path: "test-results/evidence/culture-report.png", fullPage: true });
+  const nurse = await as(browser, "nurse"); // a nurse reads it; marking it read is the physician's step
+  await nurse.goto("/results?list=reports");
+  await expect(nurse.getByRole("article", { name: /Urine culture/ })).toContainText("waiting for a physician to read it");
+  await expect(nurse.getByRole("button", { name: "I have read this report" })).toHaveCount(0);
+  await report.getByLabel(/What was done about Urine culture/).fill("Started nitrofurantoin");
+  await report.getByRole("button", { name: "I have read this report" }).click();
+  await expect(doctor.getByRole("article", { name: /Urine culture/ })).toHaveCount(0);
+
+  await doctor.goto("/results?list=unfiled");
   const waiting = doctor.getByRole("region", { name: /Sent by a laboratory but not filed/ });
-  await expect(waiting.getByRole("listitem").filter({ hasText: "Urine culture" })).toContainText("E. coli");
-  await expect(waiting.getByRole("listitem").filter({ hasText: "Blood culture" })).toContainText("Sunita Sharma");
+  await expect(waiting.getByRole("listitem").filter({ hasText: "HbA1c" })).toContainText("not a plain number");
+  await expect(waiting.getByRole("listitem").filter({ hasText: "Troponin I" })).toContainText("Sunita Sharma");
   await doctor.screenshot({ path: "test-results/evidence/unfiled-results.png", fullPage: true });
-
-  const nurse = await as(browser, "nurse"); // a nurse sees what is waiting; saying what was done is the physician's step
-  await nurse.goto("/results");
-  await expect(nurse.getByRole("listitem").filter({ hasText: "Blood culture" })).toBeVisible();
+  await nurse.goto("/results?list=unfiled");
+  await expect(nurse.getByRole("listitem").filter({ hasText: "Troponin I" })).toBeVisible();
   await expect(nurse.getByRole("button", { name: "Mark as dealt with" })).toHaveCount(0);
-  const item = doctor.getByRole("listitem").filter({ hasText: "Blood culture" });
-  await item.getByLabel(/What was done about Blood culture/).fill("Read the report: no growth after 5 days. No action needed.");
+  const item = doctor.getByRole("listitem").filter({ hasText: "Troponin I" });
+  await item.getByLabel(/What was done about Troponin I/).fill("Phoned the laboratory: below their limit. No action needed.");
   await item.getByRole("button", { name: "Mark as dealt with" }).click();
-  await expect(doctor.getByRole("listitem").filter({ hasText: "Blood culture" })).toHaveCount(0);
+  await expect(doctor.getByRole("listitem").filter({ hasText: "Troponin I" })).toHaveCount(0);
   await doctor.reload();
-  await expect(doctor.getByRole("listitem").filter({ hasText: "Urine culture" })).toHaveCount(1);
+  await expect(doctor.getByRole("listitem").filter({ hasText: "HbA1c" })).toHaveCount(1);
   await doctor.goto(`/patients/${id}?tab=results`); // what was done stays readable on the chart
   await doctor.getByText(/could not be filed, and what was done \(1\)/).click();
   await expect(doctor.getByText("No action needed.")).toBeVisible();
+  await expect(doctor.getByRole("article", { name: /Urine culture/ })).toContainText("Read by Dr."); // and so does who read the report
 
   const lab = await as(browser, "lab"); // the bench has no business on the clinicians' list
-  await lab.goto("/results");
+  await lab.goto("/results?list=reports");
   await expect(lab.getByText("Urine culture")).toHaveCount(0);
   for (const p of [doctor, nurse, lab]) await p.context().close();
 });
@@ -86,7 +105,7 @@ test("a high-alert medicine cannot be recorded as given until a second person ha
 test("the prescriber sees, while typing, how the ward round will read the instructions", async ({ browser }) => {
   const doctor = await as(browser, "doctor");
   await openChart(doctor, "Mehta", "medications");
-  const box = doctor.getByLabel("Instructions", { exact: false });
+  const box = doctor.getByLabel("Instructions in words");
   await box.fill("1 tablet twice daily after food");
   await expect(doctor.locator("#read-as")).toContainText("twice a day (every 12 hours)");
   await box.fill("1-0-1");
@@ -119,4 +138,53 @@ test("a patient reads their own discharge summary and follow-up", async ({ brows
   await expect(stays.getByText(/written for you and your own doctor/).first()).toBeVisible();
   await patient.screenshot({ path: "test-results/evidence/portal-stays.png", fullPage: true });
   await patient.context().close();
+});
+
+test("a prescription written as fields reads back in plain words, follows its times on the ward, and an unknown name is questioned", async ({ browser }) => {
+  const doctor = await as(browser, "doctor");
+  const id = await openChart(doctor, "Mehta", "medications");
+  await doctor.getByLabel("Medicine and strength").fill("Cetirizine 10 mg tablet");
+  await doctor.getByLabel("Dose", { exact: true }).fill("1");
+  await doctor.getByLabel("Unit").selectOption("tablet");
+  await doctor.getByLabel("How often").selectOption("BD");
+  await expect(doctor.locator("#read-as")).toContainText("1 tablet by mouth twice a day at 08:00 and 20:00");
+  await doctor.getByLabel("Times of day").fill("08:00");
+  await expect(doctor.locator("#read-as")).toContainText("2 time"); // the fields disagree: said before anything is saved
+  await expect(doctor.getByRole("button", { name: "Check and prescribe" })).toBeDisabled();
+  await doctor.getByLabel("Times of day").fill("07:00, 19:00");
+  await doctor.getByLabel("Days").fill("5");
+  await doctor.screenshot({ path: "test-results/evidence/structured-prescription.png", fullPage: true });
+  await doctor.getByRole("button", { name: "Check and prescribe" }).click();
+  await expect(doctor.getByRole("region", { name: /Current medicines/ }).first()).toContainText("1 tablet by mouth twice a day at 07:00 and 19:00 for 5 days");
+
+  // a name nothing recognises: the prescriber is asked what it is before anything is written
+  await doctor.getByLabel("Medicine and strength").fill("Zyxomab 10 mg tablet");
+  await doctor.getByLabel("Instructions in words").fill("1 tablet once a day");
+  await doctor.getByRole("button", { name: "Check and prescribe" }).click();
+  await expect(doctor.getByText("This name is not recognised")).toBeVisible();
+  await expect(doctor.getByRole("region", { name: /Current medicines/ }).first()).not.toContainText("Zyxomab");
+  await doctor.getByLabel("Active ingredient").fill("zyxomab");
+  await doctor.getByLabel("Is it a high-alert medicine?").selectOption("no");
+  await doctor.getByRole("button", { name: "Check and prescribe" }).click();
+  await expect(doctor.getByRole("region", { name: /Current medicines/ }).first()).toContainText("Zyxomab 10 mg tablet");
+
+  // the printed sheet carries a Telugu line for the prescription written as fields, and says what it is
+  await doctor.goto(`/patients/${id}/prescription?lang=te`);
+  const sheet = doctor.getByRole("article");
+  await expect(sheet).toContainText("1 tablet by mouth twice a day at 07:00 and 19:00 for 5 days");
+  await expect(sheet.locator('p[lang="te"]')).toContainText("07:00, 19:00");
+  await expect(sheet).toContainText("have not yet been checked by a clinician who is a native speaker");
+  await expect(sheet).toContainText("written in words and shown in English only");
+  await doctor.emulateMedia({ media: "print" });
+  await expect(doctor.getByRole("link", { name: "English" })).toBeHidden();
+  await doctor.screenshot({ path: "test-results/evidence/prescription-telugu.png", fullPage: true });
+  await doctor.context().close();
+
+  const pharmacist = await as(browser, "pharmacist"); // the pharmacy keeps the clinic's list of names
+  await pharmacist.goto("/pharmacy/medicines");
+  await pharmacist.getByLabel(/Name as written/).fill("Zyxomab");
+  await pharmacist.getByLabel(/Active ingredient/).fill("zyxomab");
+  await pharmacist.getByRole("button", { name: /Save/ }).click();
+  await expect(pharmacist.getByRole("row", { name: /zyxomab/ })).toBeVisible();
+  await pharmacist.context().close();
 });

@@ -18,7 +18,9 @@ beforeAll(async () => {
   // A patient of this file's own, so nothing here changes what the other files count
   const p = await db.patient.create({ data: { mrn: "SHPAPER0001", firstName: "Paper", lastName: "Test", dateOfBirth: new Date("1980-01-01"), gender: "FEMALE" } });
   const u = await db.user.create({ data: { email: "paper.test@example.com", name: "Paper Test", role: "PATIENT", password: "x", patientId: p.id } });
-  mine = { id: u.id, name: u.name, role: "PATIENT", patientId: p.id }, other = who["farhan.khan"], patientId = p.id;
+  mine = { id: u.id, name: u.name, role: "PATIENT", patientId: p.id };
+  other = who["farhan.khan"];
+  patientId = p.id;
   const dr = who["dr.rao"];
   signed = (await db.clinicalNote.create({ data: { patientId, authorId: dr.id, authorName: dr.name, status: "SIGNED", signedAt: new Date(), assessment: "Clinician's working diagnosis, not for the handout", plan: "Clinician's plan", patientSummary: "Your blood pressure is better. Keep taking the tablets and come back in a month." } })).id;
   draft = (await db.clinicalNote.create({ data: { patientId, authorId: dr.id, authorName: dr.name, patientSummary: "Not signed yet" } })).id;

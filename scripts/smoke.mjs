@@ -104,7 +104,7 @@ const tech = session();
 check("lab technician signs in", await tech.signIn("lab@sanativa.health"));
 check("lab technician lands on the bench queue", (await tech.text("/")).location.endsWith("/lab"));
 check("lab technician sees the queue and the HL7 import", (await tech.text("/lab")).body.includes("Import results from an outside laboratory"));
-check("lab technician cannot open the clinicians' results list", !(await tech.text("/results")).body.includes("Abnormal results stay on this list"));
+check("lab technician cannot open the clinicians' results list", !(await tech.text("/results")).body.includes("Nothing leaves these lists until a physician acknowledges it"));
 const techChart = await tech.text(`/patients/${ramesh}`);
 check("lab technician cannot read a chart", !techChart.body.includes("Warfarin") && !techChart.body.includes("NEWS2"));
 check("lab technician cannot export clinical data", (await tech.call(`/api/fhir/Patient/${ramesh}/$everything`)).status === 403);
@@ -123,7 +123,7 @@ check("imaging needs a session", (await anon.call("/api/imaging/none")).status =
 check("physician gets 404 for an unknown image", (await doc.call("/api/imaging/none")).status === 404);
 check("physician can file and report imaging", (await doc.text(`/patients/${asha}?tab=imaging`)).body.includes("File a study"));
 check("front desk has no imaging tab", !(await desk.text(`/patients/${asha}?tab=imaging`)).body.includes("File a study"));
-check("nurse sees the results list, where results a laboratory sent but could not file wait", (await nurse.text("/results")).body.includes("Abnormal results stay on this list"));
+check("nurse sees the results list, where results a laboratory sent but could not file wait", (await nurse.text("/results")).body.includes("Nothing leaves these lists until a physician acknowledges it"));
 check("nurse can order tests", (await nurse.text(`/patients/${asha}?tab=results`)).body.includes("Order tests"));
 check("physician opens the reference library and can add documents", (await doc.text("/knowledge")).body.includes("Add a document"));
 check("nurse can ask the library but not change it", ((b) => b.includes("Your question") && !b.includes("Add a document"))((await nurse.text("/knowledge")).body));
@@ -162,6 +162,21 @@ check("physician prints a prescription", ((b) => b.includes("Prescription") && b
 check("front desk and pharmacist cannot open a prescription sheet", !(await desk.text(`/patients/${asha}/prescription`)).body.includes("Telmisartan") && !(await pharm.text(`/patients/${asha}/prescription`)).body.includes("Telmisartan"));
 check("patient prints only their own prescription", ((b) => b.includes("Telmisartan") && !b.includes("Warfarin"))((await pt.text("/portal/prescription")).body) && (await pt.text(`/patients/${ramesh}/prescription`)).status === 307);
 check("staff are kept out of the portal prescription", (await doc.text("/portal/prescription")).status === 307);
+
+// Version 1.5: account requests, the clinic's medicine list, laboratory reports in words, printed documents
+const TWO = "each need two people", NAMES = "The clinic&#x27;s own list of brand and local names", REPORTS = "Filed in the chart exactly as the laboratory reported them";
+check("administrator and physician open account requests", (await admin.text("/approvals")).body.includes(TWO) && (await doc.text("/approvals")).body.includes(TWO));
+for (const [name, s] of [["nurse", nurse], ["front desk", desk], ["lab technician", tech], ["pharmacist", pharm], ["patient", pt]]) check(`${name} cannot open account requests`, !(await s.text("/approvals")).body.includes(TWO));
+check("pharmacist and physician keep the clinic's medicine list", (await pharm.text("/pharmacy/medicines")).body.includes(NAMES) && (await doc.text("/pharmacy/medicines")).body.includes(NAMES));
+for (const [name, s] of [["nurse", nurse], ["front desk", desk], ["lab technician", tech], ["administrator", admin], ["patient", pt]]) check(`${name} cannot open the clinic's medicine list`, !(await s.text("/pharmacy/medicines")).body.includes(NAMES));
+check("nurse and physician see laboratory reports in words", (await nurse.text("/results?list=reports")).body.includes(REPORTS) && (await doc.text("/results?list=reports")).body.includes(REPORTS));
+check("lab technician, front desk and administrator cannot", !(await tech.text("/results?list=reports")).body.includes(REPORTS) && !(await desk.text("/results?list=reports")).body.includes(REPORTS) && !(await admin.text("/results?list=reports")).body.includes(REPORTS));
+check("a page past the end of a results list is empty, not an error", (await doc.text("/results?list=unfiled&page=9999")).status === 200);
+check("an unknown visit, stay or bill is not found", (await doc.text(`/patients/${asha}/visit/none`)).status === 404 && (await doc.text("/wards/stay/none/summary")).status === 404 && (await desk.text("/billing/none/print")).status === 404);
+check("a patient's own papers: unknown ones are not found", (await pt.text("/portal/visit/none")).status === 404 && (await pt.text("/portal/stay/none")).status === 404 && (await pt.text("/portal/bills/none")).status === 404);
+check("a patient cannot open the staff print pages", (await pt.text(`/patients/${asha}/visit/none`)).status === 307 && (await pt.text("/wards/stay/none/summary")).status === 307 && (await pt.text("/billing/none/print")).status === 307);
+check("staff are kept out of the portal's papers", (await doc.text("/portal/visit/none")).status === 307 && (await desk.text("/portal/bills/none")).status === 307);
+check("the printed prescription offers a Telugu line and says it is unreviewed", ((b) => b.includes("lang=te") && b.includes("native speaker"))((await doc.text(`/patients/${asha}/prescription?lang=te`)).body));
 
 // Sign-in rate limit, including with the header that used to skip the request gate
 let limited = false;

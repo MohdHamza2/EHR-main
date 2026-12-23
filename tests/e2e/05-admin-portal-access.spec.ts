@@ -6,11 +6,32 @@ test("administrator adds a person, sets up a ward and a price, and checks the au
   const admin = await as(browser, "admin");
   await admin.goto("/admin");
   await admin.getByLabel("Full name").fill("Test Nurse");
-  await admin.getByLabel("Email").fill(`test.nurse.${Date.now()}@sanativa.health`);
+  const email = `test.nurse.${Date.now()}@sanativa.health`;
+  await admin.getByLabel("Email").fill(email);
   await admin.getByLabel("Role").selectOption("NURSE");
   await admin.getByRole("button", { name: "Create account" }).click();
-  await expect(admin.getByRole("status").filter({ hasText: /password/i })).toBeVisible(); // the one-time password is shown once
-  await expect(admin.getByRole("row", { name: /Test Nurse/ })).toBeVisible();
+  await expect(admin.getByRole("status").filter({ hasText: /First half of the one-time password/ })).toBeVisible(); // only half: nobody can open the account alone
+  const row = admin.getByRole("row").filter({ hasText: email });
+  await expect(row).toContainText("not confirmed: cannot sign in");
+  await admin.goto("/approvals"); // the person who asked can only withdraw
+  const mine = admin.getByRole("listitem").filter({ hasText: email });
+  await expect(mine).toContainText("You asked for this");
+  await expect(mine.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+
+  const doctor = await as(browser, "doctor"); // a physician is the second person
+  await doctor.goto("/approvals");
+  const request = doctor.getByRole("listitem").filter({ hasText: email });
+  await expect(request).toContainText("New account");
+  await doctor.screenshot({ path: "test-results/evidence/account-requests.png", fullPage: true });
+  await request.getByRole("button", { name: "Confirm" }).click();
+  await done(doctor, /Confirmed\. Second half of the one-time password/);
+  await expect(doctor.getByRole("listitem").filter({ hasText: email })).toHaveCount(0);
+  await admin.goto("/admin");
+  await expect(admin.getByRole("row").filter({ hasText: email })).not.toContainText("not confirmed");
+  const nurse = await as(browser, "nurse"); // nobody else decides who gets an account
+  await nurse.goto("/approvals");
+  await expect(nurse.getByRole("heading", { name: "Account requests" })).toHaveCount(0);
+  for (const p of [doctor, nurse]) await p.context().close();
 
   await admin.goto("/admin?tab=audit");
   await expect(admin.getByRole("heading", { name: /Audit log/ })).toBeVisible();
@@ -74,6 +95,7 @@ test("patient sees their own record, results, bills and access log, and nothing 
 });
 
 test("each role reaches its own work and is refused everyone else's", async ({ browser, request }) => {
+  test.setTimeout(150_000); // eight sign-ins and every menu entry for each
   // not signed in: pages go to sign-in, APIs answer 401
   const anon = await (await browser.newContext()).newPage();
   await anon.goto("/patients");
