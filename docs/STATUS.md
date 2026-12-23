@@ -12,7 +12,7 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | Two-step sign-in | set-up, sign-in with a code or a single-use recovery code, reuse refused, administrator and command-line reset, optional enforcement | RFC 6238 test vectors, unit tests; set-up seen in a browser in 1.1 |
 | Audit | every access to patient data; chained fingerprints; verification from the audit tab; a receipt to keep outside the system and check later; a receipt saved with each backup | unit tests; database test (matching, missing and changed receipts); browser test takes a receipt and checks it |
 | Account resets | one administrator cannot reset both the password and two-step sign-in of an account until its owner has taken it back | database test, including that waiting does not lift it |
-| Roles | eight roles; administrators, laboratory, pharmacy and billing have no chart access | 81 access checks over HTTP; browser test of each role's menu and refusals |
+| Roles | eight roles; administrators, laboratory, pharmacy and billing have no chart access | 83 access checks over HTTP; browser test of each role's menu and refusals |
 | Chart, scores, care gaps | NEWS2 and direction, qSOFA, BMI, eGFR and slope, kidney failure risk, FIB-4, CHA₂DS₂-VASc, 12 care gaps | unit tests with hand-calculated cases; browser test opens every tab |
 | Vitals and notes | record vitals, write, save, sign and discard notes; a signed note is final | browser test, with reload to prove it was saved |
 | Prescribing safety | interactions, allergies, pregnancy, kidney, age; override with a reason | unit tests; browser test prescribes |
@@ -65,9 +65,11 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | --- | --- |
 | `npm run check` (lint, types, unit tests) | clean, 297 tests passing |
 | `bash scripts/test-db.sh` | 48 of 48 on a freshly created, migrated and seeded database |
-| `npm run test:e2e` | E2E_RESULT in Chrome against the production build (the AI draft test ran with the local model) |
+| `npm run test:e2e` | 35 of 35 in Chrome against the production build (the AI draft test ran with the local model) |
 | `npm run build` | succeeds |
-| `scripts/smoke.mjs` | SMOKE_RESULT |
+| `scripts/smoke.mjs` | 83 of 83 |
+| Docker (app and database only) | image built; all 12 migrations applied on an empty database; healthy; first administrator created once; sign-in guard and laboratory key enforced; an unmatched laboratory message refused with nothing kept; containers and volume removed afterwards |
+| `scripts/backup.sh` | encrypted backup restored cleanly with an audit receipt beside it; a malformed address refused without being echoed |
 | AI handover draft | run once with qwen3:8b on a fictional stay: 35 seconds, situation-background-assessment-recommendation form, times on the clinic's clock, one unsupported statement removed by the evidence check. One run is not a measurement of quality. |
 | `npm audit` | 0 known vulnerabilities |
 | Page timings in the browser test | main screens answered in 17 to 41 ms and loaded in under 100 ms, one user, local machine |
