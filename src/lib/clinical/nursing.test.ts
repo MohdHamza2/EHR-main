@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { doseStatus, fluidBalance, frequencyOf, graceHours, tooEarly, urineOutput } from "./nursing";
+import { doseStatus, fluidBalance, frequencyOf, graceHours, tooEarly, urineOutput, describeFrequency, highAlert } from "./nursing";
 
 const at = (h: number) => new Date(Date.UTC(2026, 0, 10, 0, 0) + h * 3600_000);
 
@@ -98,4 +98,37 @@ describe("fluid balance and urine output", () => {
     expect(urineOutput(urine, 70, at(12))).toBeNull(); // charting began 2 hours ago
     expect(urineOutput([], 70, at(12))).toBeNull(); // nothing charted is not "no urine"
   });
+});
+
+// What the round reads from common wordings, in one table: a clinician can review it line by line, and any change to the
+// reader that alters a reading fails here. "null" means no timing is read, so the medicine is never called due or overdue.
+describe("the prescription wordings the round reads, and how", () => {
+  const READS: [string, number | "prn" | "once" | null][] = [
+    ["1 tablet once daily", 24], ["OD", 24], ["1 tab daily", 24], ["every day", 24], ["qd", 24], ["at night", 24], ["nocte", 24], ["mane", 24], ["every morning on an empty stomach", 24], ["at bedtime", 24], ["hs", 24],
+    ["1 tablet twice daily with food", 12], ["BD", 12], ["bid", 12], ["two times a day", 12], ["12 hourly", 12], ["every 12 hours", 12], ["q12h", 12], ["every morning and evening", 12], ["morning and night", 12],
+    ["three times daily", 8], ["TDS", 8], ["tid", 8], ["thrice daily", 8], ["8 hourly", 8], ["every 8 hours", 8], ["q8h", 8], ["morning, afternoon and night", 8],
+    ["four times a day", 6], ["QDS", 6], ["qid", 6], ["6 hourly", 6], ["every 6 hours", 6], ["q6h", 6], ["every 4 hours", 4], ["every 4-6 hours", 4],
+    ["alternate days", 48], ["every other day", 48], ["once weekly", 168], ["once a week", 168], ["weekly", 168], ["every 72 hours", 72],
+    ["as needed", "prn"], ["PRN", "prn"], ["sos", "prn"], ["2 tablets every 6 hours as needed for pain", "prn"], ["when required", "prn"],
+    ["stat", "once"], ["single dose", "once"], ["once only", "once"],
+    ["twice weekly", null], ["three times a week", null], ["every 2 weeks", null], ["once a month", null], ["monthly", null], ["fortnightly", null],
+    ["stat then 250 mg daily", null], ["500 mg daily followed by 250 mg daily", null], ["once daily, morning or night", null],
+    ["1-0-1", null], ["1-1-1", null], ["as directed", null], ["with meals", null], ["after breakfast and dinner", null], ["", null], ["10 units", null],
+  ];
+  it.each(READS)("%j", (text, expected) => {
+    const f = frequencyOf(text);
+    expect(f === null ? null : f.kind === "scheduled" ? f.everyHours : f.kind === "as-needed" ? "prn" : "once").toBe(expected);
+  });
+  it("says each reading in plain words", () => {
+    expect(describeFrequency(frequencyOf("BD"))).toBe("twice a day (every 12 hours)");
+    expect(describeFrequency(frequencyOf("every 4 hours"))).toBe("every 4 hours");
+    expect(describeFrequency(frequencyOf("every 6 hours as needed"))).toBe("only when needed, at least 6 hours apart");
+    expect(describeFrequency(frequencyOf("stat"))).toBe("a single dose");
+    expect(describeFrequency(frequencyOf("1-0-1"))).toBe("no timing could be read");
+  });
+});
+
+describe("high-alert medicines (ISMP classes)", () => {
+  it.each([["Insulin glargine 100 units/mL", "insulin"], ["Human Insulin (regular) injection", "insulin"], ["Warfarin 5 mg tablet", "anticoagulant"], ["Enoxaparin 40 mg injection", "anticoagulant"], ["Morphine 10 mg injection", "opioid"], ["Tramadol 50 mg capsule", "opioid"], ["Methotrexate 2.5 mg tablet", "methotrexate"], ["Potassium chloride 15% injection", "injected potassium"], ["Magnesium sulphate 50% injection", "injected magnesium"]])("%s needs a second check", (drug, klass) => expect(highAlert(drug)).toBe(klass));
+  it.each(["Paracetamol 500 mg tablet", "Metformin 500 mg tablet", "Potassium chloride 600 mg tablet", "Digoxin 0.25 mg tablet", "Amoxicillin 500 mg capsule"])("%s does not", (drug) => expect(highAlert(drug)).toBeNull());
 });

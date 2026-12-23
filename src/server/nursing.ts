@@ -8,7 +8,7 @@ import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { VITALS } from "@/lib/clinical/catalog";
 import { checkPrescription, blocking } from "@/lib/clinical/medSafety";
-import { doseStatus, FLUID_ROUTES, fluidBalance, frequencyOf, isIntake, tooEarly, urineOutput, type FluidRoute } from "@/lib/clinical/nursing";
+import { doseStatus, FLUID_ROUTES, fluidBalance, frequencyOf, isIntake, tooEarly, urineOutput, type FluidRoute, CHECK_VALID_MINUTES, describeFrequency, highAlert } from "@/lib/clinical/nursing";
 import { news2 } from "@/lib/clinical/scores";
 import { identityOf } from "@/lib/ai/deidentify";
 import { draftLetter } from "@/lib/ai/tasks";
@@ -32,6 +32,8 @@ async function stayOf(actor: Actor, stayId: string) {
 // The same line as prescribing draws: the "moderate" cephalosporin-with-penicillin caution does not stop a dose, a documented or same-class allergy does.
 const allergyTo = (drug: string, allergies: string[]) => blocking(checkPrescription(drug, { activeMedications: [], conditionCodes: [], allergies })).find((a) => a.kind === "allergy");
 
+const liveSince = (now: Date) => new Date(now.getTime() - CHECK_VALID_MINUTES * 60_000);
+
 /** Everything the stay page shows a nurse: each prescribed medicine with where its next dose stands, the last doses, and the fluid chart. */
 export async function nursingChart(actor: Actor, stayId: string) {
   authorize(actor, "inpatient:read");
@@ -45,12 +47,17 @@ export async function nursingChart(actor: Actor, stayId: string) {
     safetyContext(stay.patientId),
     db.handover.findMany({ where: { admissionId: stay.id }, orderBy: { writtenAt: "desc" }, take: 3 }),
   ]);
+  const checks = await db.doseCheck.findMany({ where: { admissionId: stay.id, usedAt: null, requestedAt: { gte: liveSince(now) } }, orderBy: { requestedAt: "desc" } });
   const lines = meds.map((m) => {
     const mine = doses.filter((d) => d.medicationRequestId === m.id);
     const given = mine.filter((d) => d.status === "GIVEN");
-    const status = doseStatus(frequencyOf(m.dosageInstruction), mine[0]?.recordedAt, given[0]?.recordedAt, now);
+    const frequency = frequencyOf(m.dosageInstruction);
+    const status = doseStatus(frequency, mine[0]?.recordedAt, given[0]?.recordedAt, now);
+    const check = checks.find((c) => c.medicationRequestId === m.id && (!c.checkedAt || c.checkedAt >= liveSince(now)));
     return {
       id: m.id, drug: m.medicationDisplay, instruction: m.dosageInstruction, state: status.state, dueAt: status.dueAt, early: tooEarly(status, now),
+      readAs: describeFrequency(frequency), highAlert: highAlert(m.medicationDisplay),
+      check: check && { id: check.id, askedBy: check.requestedByName, askedAt: check.requestedAt, askedByMe: check.requestedById === actor.id, checkedBy: check.checkedByName, checkedAt: check.checkedAt, checkedByMe: check.checkedById === actor.id },
       lastGiven: given[0] && { at: given[0].recordedAt, by: given[0].recordedByName }, givenIn24h: given.filter((d) => d.recordedAt.getTime() > now.getTime() - DAY).length,
       allergy: allergyTo(m.medicationDisplay, ctx.allergies)?.title,
     };
@@ -80,6 +87,7 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
   if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so doses can no longer be recorded on it.", 409);
   if (i.status !== "GIVEN" && !i.reason) throw new AppError("Say why the dose was not given.", 400);
   const { allergies } = await safetyContext(stay.patientId);
+  let secondCheck: string | undefined;
   const dose = await db.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "MedicationRequest" WHERE id = ${medicationRequestId} AND "patientId" = ${stay.patientId} AND status = 'ACTIVE' FOR UPDATE`;
     if (locked.length === 0) throw new AppError("That prescription is no longer active. Reload the page.", 409);
@@ -94,6 +102,14 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
         tx.medicationAdministration.findFirst({ where: { admissionId: stay.id, medicationRequestId }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true } }),
         tx.medicationAdministration.findFirst({ where: { admissionId: stay.id, medicationRequestId, status: "GIVEN" }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true, recordedByName: true } }),
       ]);
+      const klass = highAlert(med.medicationDisplay);
+      if (klass) {
+        // Independent means a different person: the check must not have been confirmed by whoever is recording the dose
+        const check = await tx.doseCheck.findFirst({ where: { admissionId: stay.id, medicationRequestId, usedAt: null, checkedAt: { gte: liveSince(new Date()) }, checkedById: { not: actor.id } }, orderBy: { checkedAt: "desc" } });
+        if (!check && (i.reason?.length ?? 0) < 10) throw new AppError(`${med.medicationDisplay} is a high-alert medicine (${klass}). Ask a second nurse or doctor to check it independently before it is given. If nobody else is available, say so in the reason.`, 409);
+        if (check) await tx.doseCheck.update({ where: { id: check.id }, data: { usedAt: new Date() } });
+        secondCheck = check ? `second check by ${check.checkedByName}` : "NO second check";
+      }
       const status = doseStatus(frequencyOf(med.dosageInstruction), last?.recordedAt, lastGiven?.recordedAt);
       if (status.state === "done") throw new AppError(`This single dose was already given by ${lastGiven!.recordedByName}.`, 409);
       if (tooEarly(status) && !i.reason) throw new AppError(`The last dose was given at ${lastGiven!.recordedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} by ${lastGiven!.recordedByName}, so this one is early. If the prescriber asked for it, give the reason.`, 409);
@@ -102,8 +118,36 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
       data: { admissionId: stay.id, patientId: stay.patientId, medicationRequestId, drug: med.medicationDisplay, instruction: med.dosageInstruction, status: i.status, reason: i.reason, recordedById: actor.id, recordedByName: actor.name },
     });
   });
-  await audit(actor, { type: "create", action: `mar.${i.status.toLowerCase()}`, resourceType: "MedicationAdministration", resourceId: dose.id, patientId: stay.patientId, detail: i.reason ? "with a reason" : undefined });
+  await audit(actor, { type: "create", action: `mar.${i.status.toLowerCase()}`, resourceType: "MedicationAdministration", resourceId: dose.id, patientId: stay.patientId, detail: [secondCheck, i.reason ? "with a reason" : ""].filter(Boolean).join("; ") || undefined });
   return dose;
+}
+
+/** Ask for a second person's independent check of a high-alert medicine. Asking twice returns the request already open. */
+export async function requestDoseCheck(actor: Actor, stayId: string, medicationRequestId: string) {
+  authorize(actor, "meds:administer");
+  const stay = await stayOf(actor, stayId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended.", 409);
+  const med = await db.medicationRequest.findFirst({ where: { id: medicationRequestId, patientId: stay.patientId, status: "ACTIVE" }, select: { medicationDisplay: true } });
+  if (!med) throw new AppError("That prescription is no longer active. Reload the page.", 409);
+  if (!highAlert(med.medicationDisplay)) throw new AppError("This medicine is not on the high-alert list, so it needs no second check.", 400);
+  const open = await db.doseCheck.findFirst({ where: { admissionId: stay.id, medicationRequestId, usedAt: null, checkedAt: null, requestedAt: { gte: liveSince(new Date()) } } });
+  if (open) return open;
+  const row = await db.doseCheck.create({ data: { admissionId: stay.id, patientId: stay.patientId, medicationRequestId, requestedById: actor.id, requestedByName: actor.name } });
+  await audit(actor, { type: "create", action: "mar.check.request", resourceType: "DoseCheck", resourceId: row.id, patientId: stay.patientId });
+  return row;
+}
+
+/** The second person confirms, from their own sign-in, that they checked the medicine, dose, route and patient themselves. Never the person who asked. */
+export async function confirmDoseCheck(actor: Actor, id: string) {
+  authorize(actor, "meds:administer");
+  const check = await db.doseCheck.findUnique({ where: { id } });
+  if (!check) throw notFound("Request not found.");
+  const stay = await stayOf(actor, check.admissionId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended.", 409);
+  if (check.requestedById === actor.id) throw new AppError("The second check must be made by a different person, signed in as themselves.", 403);
+  const { count } = await db.doseCheck.updateMany({ where: { id, checkedAt: null, usedAt: null, requestedAt: { gte: liveSince(new Date()) } }, data: { checkedById: actor.id, checkedByName: actor.name, checkedAt: new Date() } });
+  if (!count) throw new AppError("This request was already answered or is too old. Ask again.", 409);
+  await audit(actor, { type: "update", action: "mar.check.confirm", resourceType: "DoseCheck", resourceId: id, patientId: stay.patientId });
 }
 
 const fluidInput = z.object({
@@ -194,19 +238,20 @@ export async function draftHandover(actor: Actor, stayId: string) {
 export async function roundSummary(actor: Actor) {
   authorize(actor, "inpatient:read");
   const stays = await db.admission.findMany({ where: { status: "ADMITTED" }, select: { id: true, patientId: true } });
-  if (stays.length === 0) return {} as Record<string, { due: number; overdue: number }>;
+  if (stays.length === 0) return {} as Record<string, { due: number; overdue: number; untimed: number }>;
   const [meds, doses] = await Promise.all([
     db.medicationRequest.findMany({ where: { patientId: { in: stays.map((s) => s.patientId) }, status: "ACTIVE" }, select: { id: true, patientId: true, dosageInstruction: true } }),
     db.medicationAdministration.findMany({ where: { admissionId: { in: stays.map((s) => s.id) } }, orderBy: { recordedAt: "desc" }, distinct: ["medicationRequestId", "status"], select: { admissionId: true, medicationRequestId: true, status: true, recordedAt: true } }),
   ]);
   const now = new Date();
-  const out: Record<string, { due: number; overdue: number }> = {};
+  const out: Record<string, { due: number; overdue: number; untimed: number }> = {};
   for (const s of stays) {
-    const count = { due: 0, overdue: 0 };
+    const count = { due: 0, overdue: 0, untimed: 0 };
     for (const m of meds.filter((x) => x.patientId === s.patientId)) {
       const mine = doses.filter((d) => d.admissionId === s.id && d.medicationRequestId === m.id); // newest first
       const state = doseStatus(frequencyOf(m.dosageInstruction), mine[0]?.recordedAt, mine.find((d) => d.status === "GIVEN")?.recordedAt, now).state;
       if (state === "due" || state === "overdue") count[state]++;
+      if (state === "unscheduled") count.untimed++; // never called due or overdue, so the board says so instead of saying nothing
     }
     out[s.id] = count;
   }

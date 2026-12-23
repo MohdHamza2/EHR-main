@@ -3,7 +3,7 @@ import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Pill, type Tone } from "@/components/tone";
 import { LetterEditor } from "@/components/chart/letter-editor";
 import { BRAND } from "@/lib/brand";
-import { draftHandoverAction, rateAiAction, recordDoseAction, recordFluidAction, removeFluidAction, saveHandoverAction } from "@/app/actions";
+import { draftHandoverAction, rateAiAction, recordDoseAction, recordFluidAction, removeFluidAction, saveHandoverAction, confirmDoseCheckAction, requestDoseCheckAction } from "@/app/actions";
 import { FLUID_IN, FLUID_OUT, FLUID_ROUTES, isIntake, URINE_LOW_ML_KG_H, URINE_WINDOW_HOURS, type DoseState } from "@/lib/clinical/nursing";
 import { DOSE_STATUS, type nursingChart } from "@/server/nursing";
 
@@ -29,6 +29,16 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
                   <Pill tone={STATE[l.state][0]}>{STATE[l.state][1]}{l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}</Pill>
                 </div>
                 <p className="hint">{l.lastGiven ? `Last given ${formatDateTime(l.lastGiven.at)} by ${l.lastGiven.by}` : "Not given yet during this stay"}{l.givenIn24h > 0 ? ` · ${l.givenIn24h} dose${l.givenIn24h === 1 ? "" : "s"} in the last 24 hours` : ""}</p>
+                <p className="hint">The round reads this as: <strong className={l.state === "unscheduled" ? "text-amber-800" : undefined}>{l.readAs}</strong>{l.state === "unscheduled" ? ". It will not be called due or overdue: follow the prescription, and ask the prescriber to write the timing plainly." : ". If that is not what was prescribed, ask the prescriber to rewrite it."}</p>
+                {l.highAlert && (
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <Pill tone="red">high-alert · {l.highAlert}</Pill>
+                    {l.check?.checkedAt ? <span>Second check by {l.check.checkedBy} at {formatTime(l.check.checkedAt)}{l.check.checkedByMe ? ". Someone else must record the dose." : "."}</span>
+                      : l.check ? (l.check.askedByMe || !canGive ? <span>Waiting for a second person to check (asked by {l.check.askedBy} at {formatTime(l.check.askedAt)}).</span>
+                        : <ActionButton action={confirmDoseCheckAction.bind(null, l.check.id)} confirm={`Confirm that you yourself checked ${l.drug}: the right patient, medicine, dose, route and time.`}>I have checked it independently</ActionButton>)
+                      : chart.open && canGive ? <ActionButton action={requestDoseCheckAction.bind(null, stayId, l.id)}>Ask for a second check</ActionButton> : <span className="hint">Needs a second person&apos;s check before it is given.</span>}
+                  </div>
+                )}
                 {l.allergy && <Callout tone="red" title={l.allergy}>Do not give. Ask the prescriber to review this prescription and record the dose as held.</Callout>}
                 {chart.open && canGive && l.state !== "done" && (
                   <ActionForm action={recordDoseAction.bind(null, stayId, l.id)} submit="Record dose" variant="outline" className="space-y-2">

@@ -6,12 +6,22 @@
 # Needs DATABASE_URL (environment or .env) and the PostgreSQL command-line tools.
 # With BACKUP_PASSPHRASE set (environment or .env) the file is encrypted with GnuPG (AES-256, tamper-evident), the
 # unencrypted dump is deleted, and it is the ENCRYPTED file that is decrypted and restored for the check.
+# It also saves the newest audit-log fingerprint beside the backup (an "audit receipt"), for checking the log later.
 # BACKUP_KEEP_DAYS=30 deletes this script's backups older than that many days after a successful run.
 # Without a passphrase the file is not encrypted: keep the folder on an encrypted disk. Copy backups off the machine either way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 URL=${DATABASE_URL:-$(grep '^DATABASE_URL=' .env | cut -d= -f2- | tr -d '"')}
 URL=${URL%%\?*}
+# The password reaches the PostgreSQL tools through the environment, never on a command line that other accounts on
+# this machine could read. Node (already needed by the application) splits it out of the address.
+if command -v node >/dev/null 2>&1; then
+  export PGPASSWORD
+  PGPASSWORD=$(URL_IN="$URL" node -e 'process.stdout.write(decodeURIComponent(new URL(process.env.URL_IN).password))')
+  URL=$(URL_IN="$URL" node -e 'const u = new URL(process.env.URL_IN); u.password = ""; process.stdout.write(u.toString())')
+else
+  echo "Node was not found, so the database password stays in the address passed to pg_dump. Run this where only administrators can sign in."
+fi
 PASS=${BACKUP_PASSPHRASE:-$(grep '^BACKUP_PASSPHRASE=' .env 2>/dev/null | cut -d= -f2- | tr -d '"' || true)}
 if [ -n "$PASS" ] && [ ${#PASS} -lt 20 ]; then echo "BACKUP_PASSPHRASE must be at least 20 characters."; exit 1; fi
 OUT=${1:-backups}
@@ -25,6 +35,8 @@ TABLES="Patient User AuditEvent _prisma_migrations"
 counts() { for t in $TABLES; do "$BIN/psql" "$1" -Atc "SELECT count(*) FROM \"$t\"" | tr -d "\r"; done; } # Windows tools end lines with a carriage return
 
 BEFORE=($(counts "$URL"))
+# The newest audit fingerprint, kept beside the backup and so outside the database: Administration > Audit log checks the log against it
+RECEIPT=$("$BIN/psql" "$URL" -Atc "SELECT seq || ':' || left(hash, 32) FROM \"AuditEvent\" WHERE hash IS NOT NULL ORDER BY seq DESC LIMIT 1" | tr -d "\r")
 umask 077 # backups hold every patient record: readable by this account only
 # Set before the dump, and files first: an interrupted or failed run must not leave an unencrypted copy behind, even if the database is unreachable
 trap '[ -z "$PASS" ] || rm -f "$FILE" "$FILE.check"; "$BIN/psql" "$ADMIN" -q -c "DROP DATABASE IF EXISTS \"$NAME\" WITH (FORCE)" >/dev/null 2>&1 || true' EXIT
@@ -51,4 +63,5 @@ if [ -n "$PASS" ]; then
 else
   echo "Backup written to $FILE and restored cleanly. It is NOT encrypted: set BACKUP_PASSPHRASE to encrypt it."
 fi
+if [ -n "$RECEIPT" ]; then echo "$RECEIPT" > "$FILE.audit-receipt.txt"; echo "Audit receipt $RECEIPT saved beside the backup. Paste it into Administration > Audit log to prove no later entry was removed."; fi
 if [ -n "${BACKUP_KEEP_DAYS:-}" ]; then find "$OUT" -maxdepth 1 -name 'sanativa-*.dump*' -mtime +"$BACKUP_KEEP_DAYS" -delete; fi

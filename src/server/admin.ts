@@ -68,11 +68,25 @@ export async function setUserActive(actor: Actor, id: string, active: boolean) {
   await audit(actor, { type: "update", action: active ? "user.activate" : "user.deactivate", resourceType: "User", resourceId: id });
 }
 
+/**
+ * Taking over an account needs both its password and its two-step sign-in. One administrator may reset one of them,
+ * not both within a day; the other needs a second administrator (or the server's command line, which is logged).
+ */
+async function twoPeople(actor: Actor, id: string, byField: "passwordResetById" | "totpResetById", atField: "passwordResetAt" | "totpResetAt", message: string) {
+  const u = await db.user.findUnique({ where: { id }, select: { passwordResetById: true, passwordResetAt: true, totpResetById: true, totpResetAt: true } });
+  const at = u?.[atField];
+  if (u?.[byField] === actor.id && at && at.getTime() > Date.now() - 24 * 3600_000) {
+    await audit(actor, { type: "update", action: "user.takeover.refused", resourceType: "User", resourceId: id, outcome: "failure" });
+    throw new AppError(message, 403);
+  }
+}
+
 export async function resetPassword(actor: Actor, id: string): Promise<{ email: string; password: string }> {
   authorize(actor, "users:manage");
   if (id === actor.id) throw new AppError("Use Password in the menu to change your own password.", 400);
+  await twoPeople(actor, id, "totpResetById", "totpResetAt", "You removed this person's two-step sign-in in the last 24 hours. A different administrator must reset the password, so that no one person can take over an account.");
   const password = tempPassword();
-  const user = await db.user.update({ where: { id }, data: { password: await bcrypt.hash(password, ROUNDS), mustChangePassword: true, failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } } }).catch(() => null);
+  const user = await db.user.update({ where: { id }, data: { password: await bcrypt.hash(password, ROUNDS), mustChangePassword: true, passwordResetById: actor.id, passwordResetAt: new Date(), failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } } }).catch(() => null);
   if (!user) throw notFound("User not found.");
   await audit(actor, { type: "update", action: "user.password.reset", resourceType: "User", resourceId: id });
   return { email: user.email, password };
@@ -168,13 +182,14 @@ export async function disableTwoFactor(actor: Actor, raw: unknown) {
 export async function resetTwoFactor(actor: Actor, id: string) {
   authorize(actor, "users:manage");
   if (id === actor.id) throw new AppError("Another administrator must reset your two-step sign-in.", 400);
-  const user = await db.user.update({ where: { id }, data: { totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } }).catch(() => null);
+  await twoPeople(actor, id, "passwordResetById", "passwordResetAt", "You reset this person's password in the last 24 hours. A different administrator must remove two-step sign-in, so that no one person can take over an account.");
+  const user = await db.user.update({ where: { id }, data: { totpResetById: actor.id, totpResetAt: new Date(), totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } }).catch(() => null);
   if (!user) throw notFound("User not found.");
   await audit(actor, { type: "update", action: "user.2fa.reset", resourceType: "User", resourceId: id });
 }
 
 /** Recompute every fingerprint in order. A changed, removed or inserted entry breaks the chain at that point. */
-export async function verifyAuditChain(actor: Actor) {
+export async function verifyAuditChain(actor: Actor, receipt?: string) {
   authorize(actor, "audit:read");
   const state: ChainState = { prev: null, started: false, checked: 0, legacy: 0 };
   let after = 0;
@@ -190,7 +205,16 @@ export async function verifyAuditChain(actor: Actor) {
   }
   await audit(actor, { type: "read", action: "audit.verify", resourceType: "AuditEvent", detail: `${state.checked} entries intact` });
   const first = await db.auditEvent.findFirst({ where: { hash: { not: null } }, orderBy: { seq: "asc" }, select: { occurredAt: true } });
-  return { intact: true as const, since: first?.occurredAt, checked: state.checked, legacy: state.legacy, head: state.prev, headSeq: after };
+  // A receipt is "entry number:fingerprint", noted earlier and kept outside this database. If that entry is gone or reads
+  // differently, the newest entries were cut off or the log was rebuilt, which the chain alone cannot show.
+  let kept: "ok" | "missing" | "changed" | "unreadable" | undefined;
+  if (receipt?.trim()) {
+    const m = /^(\d{1,12}):([0-9a-f]{16,64})$/i.exec(receipt.trim());
+    const entry = m && await db.auditEvent.findFirst({ where: { seq: Number(m[1]) }, select: { hash: true } });
+    kept = !m ? "unreadable" : !entry ? "missing" : entry.hash?.startsWith(m[2].toLowerCase()) ? "ok" : "changed";
+    if (kept === "missing" || kept === "changed") await audit(actor, { type: "read", action: "audit.verify", resourceType: "AuditEvent", outcome: "failure", detail: `receipt for entry ${m![1]}: ${kept}` });
+  }
+  return { intact: true as const, since: first?.occurredAt, checked: state.checked, legacy: state.legacy, head: state.prev, headSeq: after, kept };
 }
 
 const AUDIT_PAGE = 50;

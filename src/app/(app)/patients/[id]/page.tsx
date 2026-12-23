@@ -23,6 +23,7 @@ import { DicomViewer } from "@/components/chart/dicom-viewer";
 import { speechReady } from "@/lib/ai/speech";
 import { RESTRICTED } from "@/server/access";
 import { freeBeds, staysOf } from "@/server/inpatient";
+import { unfiledResults } from "@/server/lab";
 import { referralsOf } from "@/server/referrals";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
@@ -309,7 +310,8 @@ function MedicationsTab({ chart, actor }: TabProps) {
   );
 }
 
-function ResultsTab({ chart, actor }: TabProps) {
+async function ResultsTab({ chart, actor }: TabProps) {
+  const unfiled = await unfiledResults(actor, chart.id);
   return (
     <div className="space-y-4">
       {(can(actor, "labs:order") || chart.labOrders.length > 0) && (
@@ -368,6 +370,7 @@ function ResultsTab({ chart, actor }: TabProps) {
       )}
       <section className="panel overflow-x-auto" aria-labelledby="all-results">
         <h2 id="all-results" className="mb-2">Results</h2>
+        {unfiled.length > 0 && <Callout tone="amber" title="Not everything the laboratory sent is here">{unfiled.length === 1 ? "A result" : `${unfiled.length} results`} from an outside laboratory could not be filed and {unfiled.length === 1 ? "is" : "are"} not shown below: {unfiled.map((u) => u.testName).join(", ")}. <Link href="/results" className="underline">See Results to review</Link>.</Callout>}
         {chart.labResults.length === 0 ? <Empty>No results on file.</Empty> : (
           <table className="w-full text-sm">
             <thead><tr className="border-b text-left"><th className="py-2 font-medium">Collected</th><th className="font-medium">Test</th><th className="font-medium">Result</th><th className="font-medium">Usual range</th><th className="font-medium">Reviewed</th></tr></thead>

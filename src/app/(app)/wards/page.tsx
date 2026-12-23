@@ -54,6 +54,7 @@ export default async function WardsPage() {
                       {b.stay.last ? <Pill tone={NEWS_TONE[b.stay.last.news2.risk]}>NEWS2 {b.stay.last.news2.score}{b.stay.last.news2.missing.length ? " (incomplete)" : ""}</Pill> : <Pill tone="amber">no observations in 24 h</Pill>}
                       {b.stay.overdue && b.stay.last && <Pill tone="red">observations overdue</Pill>}
                       {round[b.stay.id]?.overdue ? <Pill tone="red">{round[b.stay.id].overdue} dose{round[b.stay.id].overdue === 1 ? "" : "s"} overdue</Pill> : round[b.stay.id]?.due ? <Pill tone="amber">{round[b.stay.id].due} dose{round[b.stay.id].due === 1 ? "" : "s"} due</Pill> : null}
+                      {round[b.stay.id]?.untimed ? <Pill tone="amber">{round[b.stay.id].untimed} medicine{round[b.stay.id].untimed === 1 ? "" : "s"} with no timing read</Pill> : null}
                     </p>
                     <p className="flex gap-3 pt-1">
                       <Link href={`/wards/stay/${b.stay.id}`} className="font-medium text-primary hover:underline">Open stay</Link>

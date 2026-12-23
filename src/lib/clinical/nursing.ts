@@ -8,6 +8,10 @@
 //  - A prescription that gives no fixed interval (as needed with no interval, or wording this file cannot read) has no
 //    schedule, so no dosing rule is applied to it. The only check is a repeat-entry guard: a second "given" within
 //    REPEAT_GUARD_HOURS asks for a reason. That is a documentation check against charting one dose twice, not a clinical limit.
+//  - Which medicines need an independent second check before they are given: Institute for Safe Medication Practices,
+//    "List of High-Alert Medications in Acute Care Settings" (the classes named below are from that list; it is not the
+//    whole list, and each clinic must review it), and ISMP's guidance on independent double checks: a second person
+//    verifies separately, and the check is used selectively for high-alert medicines.
 //  - Low urine output: KDIGO Clinical Practice Guideline for Acute Kidney Injury (2012), section 2.1.2, stage 1:
 //    urine volume below 0.5 mL/kg/h for 6 to 12 hours.
 
@@ -53,6 +57,31 @@ export function frequencyOf(instruction: string | null | undefined): Frequency |
   }
   return null;
 }
+
+/** How the round reads a prescription, in words a prescriber or nurse can compare with what was meant. */
+export function describeFrequency(f: Frequency | null): string {
+  if (!f) return "no timing could be read";
+  if (f.kind === "once") return "a single dose";
+  if (f.kind === "as-needed") return f.minHours ? `only when needed, at least ${f.minHours} hours apart` : "only when needed";
+  const h = f.everyHours;
+  const plain = h === 24 ? "once a day" : h === 12 ? "twice a day" : h === 8 ? "three times a day" : h === 6 ? "four times a day" : h === 48 ? "every other day" : h === 168 ? "once a week" : null;
+  return plain ? `${plain} (every ${h} hours)` : `every ${h} hours`;
+}
+
+// A starter set of ISMP high-alert classes, matched on the generic name in the prescription. Injected potassium and magnesium only.
+const HIGH_ALERT: [RegExp, string][] = [
+  [/\binsulin\b/, "insulin"],
+  [/\b(warfarin|heparin|enoxaparin|dalteparin|fondaparinux|apixaban|rivaroxaban|dabigatran|edoxaban)\b/, "anticoagulant"],
+  [/\b(morphine|fentanyl|oxycodone|hydromorphone|pethidine|meperidine|methadone|buprenorphine|tramadol|codeine)\b/, "opioid"],
+  [/\bmethotrexate\b/, "methotrexate"],
+  [/\bpotassium (chloride|phosphate)\b.*\b(inj|injection|infusion|iv|intravenous|concentrate|ampoule|vial)\b/, "injected potassium"],
+  [/\bmagnesium sulph?ate\b.*\b(inj|injection|infusion|iv|intravenous|ampoule|vial)\b/, "injected magnesium"],
+  [/\bdigoxin\b.*\b(inj|injection|iv|intravenous|ampoule)\b/, "injected digoxin"],
+];
+/** The high-alert class of a medicine, or null. Such a dose needs a second person's independent check before it is recorded as given. */
+export const highAlert = (drug: string): string | null => HIGH_ALERT.find(([re]) => re.test(drug.toLowerCase()))?.[1] ?? null;
+/** How long a second check stays usable. A working window for the bedside, not a clinical limit. */
+export const CHECK_VALID_MINUTES = 30;
 
 const HOUR = 3600_000;
 /** ISMP window either side of the scheduled time. */

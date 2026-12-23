@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Feedback, useFormAction } from "@/components/action-form";
 import { Callout } from "@/components/tone";
+import { describeFrequency, frequencyOf } from "@/lib/clinical/nursing";
 import type { ActionState } from "@/lib/action";
 import type { PrescribeOutcome } from "@/app/actions";
 
@@ -13,6 +14,7 @@ const TONE = { contraindicated: "red", major: "red", moderate: "amber" } as cons
 export function PrescribeForm({ action }: { action: Action }) {
   const { state, pending, form, onSubmit } = useFormAction(action);
   const [options, setOptions] = useState<string[]>([]);
+  const [instructions, setInstructions] = useState("");
   const blocked = state.data?.saved === false;
 
   // Drug-name suggestions from RxTerms through our own server; only the typed text is sent.
@@ -23,14 +25,15 @@ export function PrescribeForm({ action }: { action: Action }) {
   }
 
   return (
-    <form ref={form} onSubmit={onSubmit} className="space-y-3">
+    <form ref={form} onSubmit={onSubmit} onReset={() => setInstructions("")} className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-3">
         <div>
           <label className="label" htmlFor="drug">Medicine and strength</label>
           <input id="drug" name="drug" list="drug-options" required className="field" placeholder="e.g. Amlodipine 5 mg tablet" autoComplete="off" onChange={(e) => suggest(e.target.value)} />
           <datalist id="drug-options">{options.map((o) => <option key={o} value={o} />)}</datalist>
         </div>
-        <div><label className="label" htmlFor="instructions">Instructions</label><input id="instructions" name="instructions" required className="field" placeholder="1 tablet once daily" /></div>
+        <div><label className="label" htmlFor="instructions">Instructions</label><input id="instructions" name="instructions" required className="field" placeholder="1 tablet once daily" onChange={(e) => setInstructions(e.target.value)} aria-describedby="read-as" />
+          <p id="read-as" className="hint" aria-live="polite">{instructions.trim() ? <>On a ward, the medicines round reads this as: <strong>{describeFrequency(frequencyOf(instructions))}</strong>.{frequencyOf(instructions) ? "" : " Nurses will not be told when it is due. Write the timing plainly, for example “twice daily” or “every 8 hours”."}</> : "Write how often, for example “twice daily”."}</p></div>
         <div><label className="label" htmlFor="duration">Duration (optional)</label><input id="duration" name="duration" className="field" placeholder="30 days" /></div>
       </div>
 

@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
-import { assertChartAccess } from "./access";
+import { assertChartAccess, closedRecords } from "./access";
 import { findLabTest } from "@/lib/clinical/catalog";
 import { BRAND } from "@/lib/brand";
 import { buildOml, parseOru, sameUnit } from "@/lib/hl7";
@@ -107,7 +107,6 @@ export async function importHl7(actor: Actor, raw: unknown) {
   }
   if (!m.controlId) throw new AppError("The message has no control number (MSH-10), so a repeat could not be recognised. Not imported.", 400);
   if (await db.labResult.count({ where: { sourceMessageId: m.controlId, performingLab: m.facility || null } })) throw new AppError(`Message ${m.controlId} was already imported. Nothing was added.`, 409);
-  if (m.observations.length === 0) throw new AppError(`The message has no numeric results to import. ${m.skipped.join("; ")}`.trim(), 400);
   if (!m.patient.dateOfBirth) throw new AppError("The message has no valid date of birth (PID-7), so the patient cannot be confirmed by two identifiers. Nothing was imported.", 400);
   const patient = await db.patient.findFirst({ where: { mrn: m.patient.mrn, deletedAt: null }, select: { id: true, dateOfBirth: true } });
   if (!patient || m.patient.dateOfBirth !== patient.dateOfBirth.toISOString().slice(0, 10)) {
@@ -123,12 +122,22 @@ export async function importHl7(actor: Actor, raw: unknown) {
     skipped.push(`${o.name}: reported in "${o.unit || "no unit"}", this record uses ${known.unit} and that unit is not converted; enter it by hand`);
     return [];
   });
-  if (usable.length === 0) throw new AppError(`Nothing could be imported. ${skipped.join("; ")}`, 400);
   const order = m.placerOrder ? await db.labOrder.findFirst({ where: { id: m.placerOrder, patientId: patient.id, status: { in: ["ORDERED", "COLLECTED"] } } }) : null;
+  // What could not be filed goes on the clinicians' list, so a result is never missing without anyone knowing. A repeat of the message adds nothing.
+  const unfiled = skipped.map((t) => {
+    const cut = t.indexOf(": ");
+    return { patientId: patient.id, orderId: order?.id, testName: (cut > 0 ? t.slice(0, cut) : "Result").slice(0, 120), reason: (cut > 0 ? t.slice(cut + 2) : t).slice(0, 300), messageId: m.controlId, facility: m.facility || "" };
+  });
+  if (usable.length === 0) {
+    await db.unfiledResult.createMany({ data: unfiled, skipDuplicates: true });
+    await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, outcome: "failure", detail: `message ${m.controlId.slice(0, 40)}: nothing filed, ${unfiled.length} put on the clinicians' list` });
+    throw new AppError(`${m.observations.length === 0 ? "The message has no numeric results to import." : "Nothing could be imported."} ${skipped.join("; ")}. The clinicians have been told on their results list.`.replace("  ", " "), 400);
+  }
   const now = new Date();
   let open = false;
   const rows = await db.$transaction(async (tx) => {
-    await tx.inboundMessage.create({ data: { controlId: m.controlId, facility: m.facility || "" } }); // unique: a second copy of this message fails here and nothing of it is saved
+    await tx.inboundMessage.create({ data: { controlId: m.controlId, facility: m.facility || "" } });
+    if (unfiled.length) await tx.unfiledResult.createMany({ data: unfiled, skipDuplicates: true }); // unique: a second copy of this message fails here and nothing of it is saved
     const saved = await Promise.all(usable.map((o) => tx.labResult.create({
       data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: order?.id, performingLab: m.facility || undefined, sourceMessageId: m.controlId, notes: o.notes }),
     })));
@@ -145,6 +154,34 @@ export async function importHl7(actor: Actor, raw: unknown) {
   });
   await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, detail: `message ${m.controlId.slice(0, 40)}: ${rows.length} imported, ${skipped.length} skipped, ${rows.filter((r) => r.isCritical).length} critical` });
   return { imported: rows.length, abnormal: rows.filter((r) => r.isAbnormal).length, critical: rows.filter((r) => r.isCritical).length, skipped, linkedToOrder: !!order, orderStillOpen: open };
+}
+
+/** Results an outside laboratory sent that could not be filed, oldest first, until someone records what was done about each. */
+export async function unfiledResults(actor: Actor, patientId?: string) {
+  authorize(actor, "clinical:read");
+  if (patientId) await assertChartAccess(actor, patientId);
+  const rows = await db.unfiledResult.findMany({
+    where: { resolvedAt: null, patientId, patient: { deletedAt: null } }, orderBy: { receivedAt: "asc" }, take: 100,
+    include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } },
+  });
+  if (!patientId) await audit(actor, { type: "read", action: "results.unfiled.view", resourceType: "UnfiledResult" });
+  // A restricted record this person has not opened: whose result is waiting, not what it is
+  const closed = await closedRecords(actor, rows.map((r) => r.patientId));
+  return rows.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", reason: "" } : { ...r, hidden: false }));
+}
+
+const resolveInput = z.object({ resolution: z.string().trim().min(5, "Say what was done, for example: entered by hand, or repeat requested").max(300) });
+
+/** Take a result off that list by recording what was done about it. Only once: the first person's note stands. */
+export async function resolveUnfiled(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "labs:write");
+  const i = resolveInput.parse(raw);
+  const row = await db.unfiledResult.findUnique({ where: { id }, select: { patientId: true } });
+  if (!row) throw notFound("Entry not found.");
+  await assertChartAccess(actor, row.patientId);
+  const { count } = await db.unfiledResult.updateMany({ where: { id, resolvedAt: null }, data: { resolvedAt: new Date(), resolvedById: actor.id, resolvedByName: actor.name, resolution: i.resolution } });
+  if (!count) throw new AppError("Someone has already dealt with this one. Reload the page.", 409);
+  await audit(actor, { type: "update", action: "lab.unfiled.resolve", resourceType: "UnfiledResult", resourceId: id, patientId: row.patientId });
 }
 
 /** A laboratory order as an HL7 v2 OML^O21 message, for sending to an outside laboratory. Its placer number is the order id, which importHl7 matches the result on. */
