@@ -56,7 +56,7 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 
 | Check | Result |
 | --- | --- |
-| `npm run check` (lint, types, unit tests) | clean, 205 tests passing |
+| `npm run check` (lint, types, unit tests) | clean, 206 tests passing |
 | `bash scripts/test-db.sh` | 37 of 37 on a freshly created, migrated and seeded database |
 | `npm run test:e2e` | 30 of 30 in Chrome against the production build (the AI draft test ran with the local model) |
 | `npm run build` | succeeds |
@@ -66,7 +66,7 @@ What is finished, how it was checked, and what is still open. Updated 23 Decembe
 | Page timings in the browser test | main screens answered in 17 to 41 ms and loaded in under 100 ms, one user, local machine |
 | AI evaluation | unchanged from 1.1, see [AI.md](AI.md) |
 | Security review of the 1.2.0 code | 23 findings, none critical: 20 fixed, 1 partly, 2 open; 2 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
-| Security review of the 1.3.0 code | 11 findings, none critical: 9 fixed, 1 partly, 1 accepted; see [SECURITY.md](SECURITY.md) |
+| Security review of the 1.3.0 code | 11 findings, none critical: 9 fixed, 1 partly, 1 accepted; 1 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | GitHub checks | run on the pull request; read the result there |
 
 ## Not checked

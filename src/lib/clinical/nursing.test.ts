@@ -19,6 +19,13 @@ describe("reading the timing of a prescription", () => {
     for (const t of ["Methotrexate 10 mg once weekly", "2.5 mg once a week", "once per week", "every week", "weekly"]) expect(frequencyOf(t), t).toEqual({ kind: "scheduled", everyHours: 168 });
     for (const t of ["twice weekly", "three times a week", "2 times a week", "every 2 weeks", "once a month", "monthly injection", "stat then 250 mg daily", "500 mg daily followed by 250 mg daily"]) expect(frequencyOf(t), t).toBeNull();
   });
+  it("reads two or three times of day as that many doses, not one", () => {
+    for (const t of ["1 tablet every morning and evening", "every morning and night", "one in the morning and one at bedtime"]) expect(frequencyOf(t), t).toEqual({ kind: "scheduled", everyHours: 12 });
+    expect(frequencyOf("morning, afternoon and night")).toEqual({ kind: "scheduled", everyHours: 8 });
+    expect(frequencyOf("three times daily, morning and night")).toEqual({ kind: "scheduled", everyHours: 8 }); // a stated count wins
+    expect(frequencyOf("once daily, morning or night")).toBeNull(); // contradicts itself: not guessed
+    for (const t of ["every morning on an empty stomach", "at night", "every evening at bedtime"]) expect(frequencyOf(t), t).toEqual({ kind: "scheduled", everyHours: 24 });
+  });
   it("does not mistake the length of a course for how often", () => {
     expect(frequencyOf("1 capsule three times daily for 1 week")).toEqual({ kind: "scheduled", everyHours: 8 });
     expect(frequencyOf("once daily for 1 month")).toEqual({ kind: "scheduled", everyHours: 24 });

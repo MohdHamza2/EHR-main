@@ -131,6 +131,7 @@ A fourth independent reviewer read the 1.3.0 code (medicines round, fluid chart,
 | 9 | Low | A laboratory message with a result that could not be filed was acknowledged with only a count | Partly fixed: the acknowledgement now names each result that was not filed and why. Nothing yet shows the clinician that a result is missing; on the roadmap. |
 | 10 | Low | Removing a fluid entry left no trace of what it said | Fixed: the audit entry records the route, volume and time. |
 | 11 | Low | The bed board shows how many doses are due for a restricted patient | **Accepted.** An overdue dose is a safety signal the ward must see; the board already shows such a patient's name and early-warning score. |
+| 12 | Medium | Found by the automated reviewer on the pull request: "every morning and evening" was read as once a day, so the evening dose showed as not due | Fixed: two or three times of day are read as that many doses; text that contradicts itself is not scheduled. Unit test. |
 
 The reviewer judged these correct as written: constant-time key comparison on both interfaces, a machine cannot add images to a reported study or file a study under a second patient, machine matching needs record number and date of birth, only the person who charted a fluid entry can remove it, and the row lock on a prescription while a dose is recorded.
 

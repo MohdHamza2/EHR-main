@@ -77,7 +77,7 @@ To run it for real use (production build, Docker, first administrator, backups),
 | --- | --- |
 | `npm audit` | 0 known vulnerabilities |
 | Lint and type-check | clean |
-| Unit tests (`npm test`) | 205 passing: scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking, HL7 building and parsing, DICOM reading and windowing, money, two-step and recovery codes, audit chain, de-identification, permissions, lockout |
+| Unit tests (`npm test`) | 206 passing: scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking, HL7 building and parsing, DICOM reading and windowing, money, two-step and recovery codes, audit chain, de-identification, permissions, lockout |
 | Database tests (`bash scripts/test-db.sh`) | 37 passing on a freshly created, migrated and seeded database: stays, beds, billing, stock, referrals, restricted records, DICOM upload rules |
 | Browser tests (`npm run test:e2e`) | 30 passing in Chrome against the production build: the seven everyday workflows, every role, phone, tablet and desktop, accessibility (axe, WCAG 2.1 A and AA), keyboard use, page timings |
 | Production build | succeeds |

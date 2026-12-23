@@ -22,6 +22,8 @@ const WORDS: [RegExp, number][] = [
 ];
 
 /** What the prescription text says about timing, or null when it says nothing a schedule can be built from. */
+// Times of day a dose can be tied to. Evening and night count as one: "every evening at bedtime" is a single dose.
+const DAY_PARTS = [/\b(morning|mane)\b/, /\b(noon|midday|afternoon)\b/, /\b(evening|night|nocte|bedtime|hs)\b/];
 const TIMES = /\b(?:twice|thrice|(?:two|three|four|five|six|\d+)\s*(?:times|x))\b/;
 /** "every 6 hours", "q8h", "every 4-6 hours" (the shorter end of a range). */
 function statedHours(s: string) {
@@ -41,7 +43,14 @@ export function frequencyOf(instruction: string | null | undefined): Frequency |
   if (/\bweek(ly|s)?\b/.test(s)) return (/\b(?:once|every|each|per|a)\s+week\b|\bweekly\b/.test(s) && !TIMES.test(s)) ? { kind: "scheduled", everyHours: 168 } : null;
   const every = statedHours(s);
   if (every) return { kind: "scheduled", everyHours: every };
-  for (const [re, hours] of WORDS) if (re.test(s)) return { kind: "scheduled", everyHours: hours };
+  for (const [re, hours] of WORDS) {
+    if (hours === 24) {
+      // "every morning and evening" is twice a day, not once. With "once" as well the text contradicts itself: no schedule is guessed.
+      const parts = DAY_PARTS.filter((p) => p.test(s)).length;
+      if (parts > 1) return /\bonce\b/.test(s) ? null : { kind: "scheduled", everyHours: 24 / parts };
+    }
+    if (re.test(s)) return { kind: "scheduled", everyHours: hours };
+  }
   return null;
 }
 
