@@ -33,9 +33,18 @@ Since 1.5 no one person can open or take over an account.
 - **A lost phone.** First, the person uses one of their own recovery codes (shown once when two-step sign-in is set up). If they have none, an administrator asks for two-step sign-in to be removed and a second person confirms; the person then sets it up again at next sign-in.
 - A request lapses after 72 hours. The person who asked can withdraw it; the second person can refuse it. Every request, confirmation and refusal is in the audit log.
 - **Only one administrator and no physician yet** (a new installation): that administrator acts alone, and the audit log records that no second person existed. The older rule still applies there: the same administrator cannot reset both the password and two-step sign-in of one account.
+- **An approver account you opened alone does not count as your second person** (since 1.6). If you created an administrator or physician account while no second person existed, that account cannot confirm your requests until someone else has vouched for it: another approver confirms any request for it, or, on the server, `npx tsx --env-file=.env scripts/confirm-account-request.ts <email> --vouch`. Otherwise one person could open a second account and approve themselves.
 - **Nobody can be reached to confirm** (the only other administrator has left): on the server, `npx tsx --env-file=.env scripts/confirm-account-request.ts <email>` confirms the open request for that account and prints the second half. `scripts/reset-two-factor.ts <email>` removes two-step sign-in directly. Both need access to the server and both are written to the audit log.
 
 There is no reset by email or SMS: the system sends no messages, so a reset always passes through two members of staff who know the person.
+
+## Optional services on the clinic's own machine
+
+- **Dictation.** Run a speech server that offers `/v1/audio/transcriptions` and set `AI_STT_URL`. With `whisper.cpp`: `whisper-server -m ggml-large-v3-turbo-q5_0.bin -l auto -t <cores> --host 127.0.0.1 --port 8177 --inference-path /v1/audio/transcriptions`, then `AI_STT_URL="http://127.0.0.1:8177/v1"`. No converter is needed: the browser sends plain WAV. `AI_STT_TIMEOUT_MS` (default five minutes) is how long the app waits. Measure it on your own recordings first: `npx tsx --env-file=.env scripts/eval-speech.ts <folder>`.
+- **ABHA check.** `ABDM_MODE` is `off`, `mock` (practice) or `sandbox` (needs `ABDM_CLIENT_ID` and `ABDM_CLIENT_SECRET`). See [INTEROPERABILITY.md](INTEROPERABILITY.md).
+- **Machine interfaces.** The laboratory (HL7) and imaging (DICOMweb) addresses accept `INTERFACE_MAX_PER_MINUTE` messages a minute (default 120) and answer 429 beyond that.
+- **A licensed medicine list.** `npx tsx --env-file=.env scripts/import-cdci.ts <folder>` reads the Common Drug Codes for India files and shows what it would load; add `--write "<source>"` to load them. Names the clinic entered itself are never overwritten.
+- **Checking a scanner's files before importing.** `npx tsx scripts/check-dicom-samples.ts <folder>` says, file by file, whether the viewer can read it and why not.
 
 ## Without Docker
 

@@ -156,6 +156,17 @@ describe("cultures and reports in words", () => {
   ].join("\r");
 
   const panelFor = (parent: string) => `OBR|9|||50545-3^Susceptibility panel^LN${"|".repeat(22)}11475-1&Organism identified&LN^${parent}`;
+  it("files a sensitivity panel under the culture its parent field names, not under the test that happens to come before it", () => {
+    const child = (status: string, own = "") => `OBR|3|${own}||50545-3^Susceptibility panel^LN${"|".repeat(21)}${status}|11475-1&Organism identified&LN^1^Escherichia coli|||ORD-A`;
+    const two = ["OBR|1|ORD-A||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F", "OBR|2|ORD-B||6462-6^Wound culture^LN", "OBX|1|ST|6462-6^Culture^LN||No growth||||||F"];
+    const r = parseOru([...head, ...two, child("P"), "OBX|1|NM|18864-9^Ampicillin^LN||4|ug/mL||S|||F", "OBX|2|SN|18928-2^Gentamicin^LN||<=^1|ug/mL||S|||F"].join("\r"));
+    expect(r.partialOrders, "the unfinished panel keeps culture A open, not culture B").toEqual(["ORD-A"]);
+    expect(r.reports.find((x) => x.order === "ORD-A")?.isolates[0].susceptibilities.length).toBeGreaterThan(0);
+    expect(r.reports.find((x) => x.order === "ORD-B")?.isolates).toEqual([]);
+    expect(r.notFiled.every((n) => n.order !== "ORD-B")).toBe(true);
+    // the laboratory's own number on the panel does not hide which order is unfinished
+    expect(parseOru([...head, ...two, child("P", "LAB-77"), "OBX|1|NM|18864-9^Ampicillin^LN||4|ug/mL||S|||F"].join("\r")).partialOrders).toEqual(["ORD-A"]);
+  });
   it("says which order each result, report and unfiled result was sent under", () => {
     const r = parseOru([...head,
       "OBR|1|ORD-A||718-7^Haemoglobin^LN", "OBX|1|NM|718-7^Haemoglobin^LN||13.4|g/dL|13-17||||F",

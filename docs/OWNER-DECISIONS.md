@@ -1,53 +1,70 @@
 # Decisions that need the owner
 
-Everything else in the project proceeds without you. These need a person: a download you approve, terms you accept, or a registration in your name. Nothing here has been downloaded, accepted or registered on your behalf.
+Everything else in the project proceeds without you. These need a person: a download you approve, terms you accept, or a registration in your name. No terms have been accepted and nothing has been registered on your behalf.
+
+**Where each one stands (24 December 2026, after your decisions of that day):** 1 speech model: downloaded and measured in English; Hindi and Telugu still need test recordings. 2 sample scans: downloaded and read. 3 medical image model: not downloaded, waiting for you. 4 ABDM: built in practice mode, waiting for your registration. 5 Indian medicine names: importer ready, waiting for you.
 
 Researched on 23 December 2026 from the publishers' own pages. Sizes and versions change: read the linked page before acting. Items marked *unverified* came from third-party sources or could not be confirmed on an official page.
 
 ---
 
-## 1. Speech-to-text model (for dictation)
+## 1. Speech-to-text model (for dictation): done for English, Hindi and Telugu not yet measured
 
-**What it is for.** The dictation button on the notes screen already works with any speech service that speaks the common `/v1/audio/transcriptions` format. No speech model is installed, so today it is tested only against a stand-in.
+**Your decision (24 December 2026).** Whisper `large-v3-turbo`, quantised q5_0, run locally with `whisper.cpp`.
 
-**Recommendation.** Whisper `large-v3-turbo`, quantised (`ggml-large-v3-turbo-q5_0.bin`, about 547 MB), run with `whisper.cpp`. Both are free, MIT licensed, run on an ordinary PC without a graphics card, and need no account. Fallback for a slow PC: Whisper `small` (about 466 MB).
+**What was downloaded**, to `Downloads\sanativa-speech` (outside the project, nothing committed):
 
-| Option | Licence | Download | Indian languages | Note |
-| --- | --- | --- | --- | --- |
-| Whisper large-v3-turbo (q5_0) | MIT | ~547 MB | Hindi usable; Telugu weak (*unverified* figures) | Best on a PC with no graphics card |
-| Whisper large-v3 | MIT | ~2.9 GB | Same | Slow without a graphics card |
-| Whisper small | MIT | ~466 MB | Lower accuracy | For weak PCs |
-| AI4Bharat IndicConformer | MIT, but needs a Hugging Face login and agreeing to share contact details | 600M-parameter model | 22 Indian languages incl. Hindi and Telugu; no English | Consider later if Telugu matters; speed without a graphics card not stated |
+| File | From | Size |
+| --- | --- | --- |
+| `whisper-bin-x64.zip` (release b5907, the build for a PC without a graphics card) | https://github.com/ggml-org/whisper.cpp/releases | 9.2 MB |
+| `ggml-large-v3-turbo-q5_0.bin` | https://huggingface.co/ggerganov/whisper.cpp | 574 MB |
 
-**Cost.** Free. **Privacy.** Audio stays on the machine.
+Both are MIT licensed and needed no account. Audio stays on the machine.
 
-**Your steps** (about 15 minutes):
-1. Download the Windows build of whisper.cpp from https://github.com/ggml-org/whisper.cpp/releases
-2. Download `ggml-large-v3-turbo-q5_0.bin` from https://huggingface.co/ggerganov/whisper.cpp (no account needed).
-3. Start it: `whisper-server -m ggml-large-v3-turbo-q5_0.bin -l auto --inference-path /v1/audio/transcriptions` (add `--convert`, which needs ffmpeg, to accept the browser's audio format).
-4. Tell me it is running. I then set `AI_STT_URL`, measure it on recorded test sentences in English and Hindi, and report the error rate before anyone relies on it.
+**What changed in Sanativa.** The browser now turns a recording into plain 16 kHz WAV before sending it, so the speech server needs no converter (no ffmpeg). The notes screen has a "Language spoken" choice. Speech has its own time limit of five minutes.
 
-**Not confirmed:** whether whisper.cpp's server matches the format exactly; if it does not, the alternative is `speaches` (MIT, needs Docker), which does.
+**To run it** (from the `runtime\Release` folder; one line):
+
+`whisper-server.exe -m ..\..\model\ggml-large-v3-turbo-q5_0.bin -l auto -t 16 --host 127.0.0.1 --port 8177 --inference-path /v1/audio/transcriptions`
+
+and in `.env`: `AI_STT_URL="http://127.0.0.1:8177/v1"`. Use `-t` equal to about three quarters of the processor's cores.
+
+**What was measured** (`scripts/eval-speech.ts`, this PC, no graphics card used):
+
+| Language | Recordings | Result |
+| --- | --- | --- |
+| English | 6 clinical sentences spoken by Windows' built-in voices (synthetic, clear, no accent or background noise) | every word recognised, medicine names included. Raw word error rate 23%, all of it numbers written as digits and "mg" for "milligrams" ("five hundred milligrams" came back as "500 mg"). About 14 seconds a clip with the language guessed, about 7 seconds of work for each 30 seconds of speech. |
+| Hindi | none | **not measured** |
+| Telugu | none | **not measured** |
+
+This is a first check, not an accuracy figure for a clinic: six synthetic sentences say nothing about real voices, accents, two people talking, or a noisy room.
+
+**Why Hindi and Telugu are not measured.** This PC has no Hindi or Telugu voice, and no recordings with known words were approved for download. Published figures for this model put Telugu well behind Hindi and English (*unverified*, from third-party tables).
+
+**Your step, if you want them measured.** Approve a small download of read sentences with their written words, for example 10 Hindi and 10 Telugu clips from Google's FLEURS set (CC BY 4.0, a few MB, from https://huggingface.co/datasets/google/fleurs). I then run the same measure with and without the language given and report it here. If Telugu turns out too weak, the alternative is AI4Bharat IndicConformer (MIT, but it needs a Hugging Face login and sharing contact details, which would be yours to do).
+
+**Still needed before anyone relies on it:** a measure on the clinic's own recordings (see the roadmap). A faster build that uses a graphics card exists (735 MB, same releases page); it was not downloaded.
 
 ---
 
-## 2. Licensed sample scans (to try the viewer on real anatomy)
+## 2. Licensed sample scans: done
 
-**What it is for.** The DICOM viewer has only ever shown synthetic test images. Real, openly licensed scans would show whether it displays an X-ray, a CT series and an MRI series correctly.
+**Your decision (24 December 2026).** The de-identified TCIA sample set and pydicom's test files.
 
-**Recommendation.** Two sources, both free and with no agreement to sign:
+**What was downloaded**, to `Downloads\sanativa-sample-data` (outside the project, each folder with its licence and an `ATTRIBUTION.txt`):
 
-| Source | Licence | Size | What |
+| Set | Licence | Files | Size |
 | --- | --- | --- | --- |
-| TCIA "Pseudo-PHI-DICOM-Data", **de-identified** set | CC BY 4.0 (credit the source) | 635 MB whole; one X-ray, one CT and one MR series is well under 500 MB | Real scans with identities removed |
-| pydicom test files | MIT | A few MB | Small CT, MR and compressed samples |
+| TCIA "Pseudo-PHI-DICOM-Data", de-identified set: one X-ray (CR), one CT and one MR series, patients Pseudo-PHI-006, -011 and -021 | CC BY 4.0 | 22 | 5.4 MB as downloaded |
+| pydicom test files: `CT_small`, `MR_small`, `MR_small_implicit`, `MR_small_bigendian`, `ExplVR_BigEnd`, `MR_small_RLE`, `JPEG2000`, `liver_1frame`, `rtdose_1frame` | MIT (see the licence file kept beside them) | 9 | 0.13 MB |
 
-- https://www.cancerimagingarchive.net/collection/pseudo-phi-dicom-data/ (use the de-identified set, not the "evaluation" set, which contains made-up patient details on purpose)
-- https://github.com/pydicom/pydicom-data
+**What they showed** (`npx tsx scripts/check-dicom-samples.ts <folder>`):
 
-**Cost.** Free. **Implication.** CC BY means the source must be credited wherever the images are shown or shared; they stay on this machine as test data and are never committed to the repository.
+- All 22 real scans are read: the 1760 x 1760 X-ray, both CT images and all 19 MR slices, with sensible value ranges and windows.
+- The same MR slice stored three ways (explicit, implicit and RLE-packed) gives exactly the same values, which checks the RLE reader added in 1.6 against a file this project did not write.
+- Five files are refused with a plain reason, as intended: two in the retired big-endian form, one JPEG 2000, one with 1 bit per value and one with 32.
 
-**Your step.** Reply "approve sample scans" and I will state each file's name, source and size, download only those, and test. Avoid `dicomlibrary.com` samples: no licence is stated.
+**Not done:** nobody compared the pictures with a diagnostic workstation, and they were not looked at in the viewer by a radiologist. The attribution TCIA asks for is in `ATTRIBUTION.txt` and in [RADIOLOGY.md](RADIOLOGY.md).
 
 ---
 
@@ -89,10 +106,14 @@ Researched on 23 December 2026 from the publishers' own pages. Sizes and version
 
 **Implication.** Production needs a GST-registered organisation. The sandbox itself can be used for building and testing first.
 
+**What is built (1.6), without credentials.** A staff member at the front desk can check a patient's ABHA number by a code sent to the patient's phone; the answer is compared with the registration (name, date of birth, sex) and the check is recorded on the patient and in the audit log. It runs in three modes, `ABDM_MODE=off` (default), `mock` (practice: nothing is sent, the code is shown on screen, and the record says plainly that no real verification was made) and `sandbox`.
+
+**What is not verified.** The sandbox client has never spoken to ABDM. Its requests follow third-party descriptions of the version 3 interface, because the official pages for the sign-in steps could not be read by this project; it is tested only against a stand-in. Expect corrections on the first real run.
+
 **Your steps:**
 1. Register at https://sbxai.abdm.gov.in in the organisation's name.
-2. When the client id and secret arrive, put them in `.env` as `ABDM_CLIENT_ID` and `ABDM_CLIENT_SECRET` yourself (never paste them into chat).
-3. Tell me they are set. I then build M1 against the sandbox and report what passes.
+2. When the client id and secret arrive, put them in `.env` as `ABDM_CLIENT_ID` and `ABDM_CLIENT_SECRET` yourself (never paste them into chat), and set `ABDM_MODE="sandbox"`.
+3. Tell me they are set. I then run the check against the sandbox with a sandbox ABHA number, correct the client where ABDM answers differently, and report what passes. Sharing records with consent (M2, M3) also needs a public web address for ABDM to call back.
 
 ---
 

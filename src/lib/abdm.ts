@@ -99,7 +99,8 @@ export function sandboxAbdm(s: AbdmSettings, fetchImpl: typeof fetch = fetch): A
 }
 
 const GENDER: Record<string, string> = { M: "MALE", F: "FEMALE", O: "OTHER", MALE: "MALE", FEMALE: "FEMALE", OTHER: "OTHER" };
-const words = (s: string) => s.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter((w) => w.length > 1).sort().join(" ");
+// any script: a name in Devanagari or Telugu is compared letter for letter, not emptied
+const words = (s: string) => s.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, " ").split(/\s+/).filter(Boolean).sort().join(" "); // initials count: "K Ramesh" is not "S Ramesh"
 
 /** What ABDM holds that differs from the registration, in plain words. Only what ABDM actually sent is compared. */
 export function compareAbha(patient: { firstName: string; lastName: string; dateOfBirth: Date; gender: string }, p: AbhaProfile): string[] {

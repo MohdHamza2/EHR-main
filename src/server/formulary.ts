@@ -97,5 +97,9 @@ export async function loadMedicineNames(tx: Prisma.TransactionClient | typeof db
   const changed = rows.filter((x) => { const h = have.get(x.name); return h && h.source !== "clinic" && h.generic !== x.generic; });
   for (let i = 0; i < fresh.length; i += 1000) await tx.medicineName.createMany({ data: fresh.slice(i, i + 1000).map((x) => ({ ...x, source, addedByName: "server operator (script)" })), skipDuplicates: true });
   for (const x of changed) await tx.medicineName.update({ where: { name: x.name }, data: { generic: x.generic, source } });
-  return { added: fresh.length, updated: changed.length, kept: rows.filter((x) => have.get(x.name)?.source === "clinic").length };
+  // A name this same list gave before and no longer gives (withdrawn, or now sold as two different medicines) is taken out: the prescriber is then asked about it again
+  const now = new Set(rows.map((x) => x.name));
+  const gone = [...have.values()].filter((h) => h.source === source && source !== "clinic" && !now.has(h.name)).map((h) => h.name);
+  for (let i = 0; i < gone.length; i += 1000) await tx.medicineName.deleteMany({ where: { source, name: { in: gone.slice(i, i + 1000) } } });
+  return { added: fresh.length, updated: changed.length, kept: rows.filter((x) => have.get(x.name)?.source === "clinic").length, removed: gone.length };
 }

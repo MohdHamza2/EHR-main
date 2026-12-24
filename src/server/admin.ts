@@ -223,7 +223,7 @@ export async function decideAccountRequest(actor: Actor, id: string, confirm: bo
   await audit(actor, { type: "update", action: `user.request.${out.outcome.toLowerCase().replace("_", "-")}`, resourceType: "User", resourceId: out.userId, outcome: ok ? "success" : "failure", detail: out.kind });
   if (out.outcome === "SAME_PERSON") throw new AppError("You asked for this. A different administrator or a physician must confirm it, so that no one person can open or take over an account.", 403);
   if (out.outcome === "OWN_ACCOUNT") throw new AppError("This is about your own account. Someone else must confirm it.", 403);
-  if (out.outcome === "NOT_INDEPENDENT") throw new AppError("The person who made this request opened your account alone, so you do not yet count as a second person for their requests. Someone with access to the server must vouch for your account first (deployment guide, \"Accounts and recovery\").", 403);
+  if (out.outcome === "NOT_INDEPENDENT") throw new AppError("One of you opened the other's account alone and nobody else has confirmed it since, so the two of you do not yet count as two people. Another approver can confirm this request, or someone with access to the server can vouch for that account (deployment guide, \"Accounts and recovery\").", 403);
   if (out.outcome === "EXPIRED") throw new AppError(`This request waited more than ${REQUEST_HOURS} hours and has lapsed. Ask the administrator to make it again.`, 410);
   return { email: out.email, kind: out.kind, half: out.half, outcome: out.outcome };
 }

@@ -11,6 +11,7 @@ import { wordErrorRate } from "@/lib/ai/wer";
 const folder = process.argv[2];
 if (!folder) { console.error("Give the folder that holds reference.tsv and the recordings."); process.exit(1); }
 const totals: Record<string, { sum: number; n: number }> = {};
+let failed = 0;
 async function main() {
   for (const line of readFileSync(join(folder, "reference.tsv"), "utf8").split(/\r?\n/).filter((l) => l.trim())) {
     const [name, said, language] = line.split("\t");
@@ -19,7 +20,8 @@ async function main() {
     console.log(`${name}  said:  ${said}`);
     for (const hint of language ? [undefined, language] : [undefined]) {
       const started = Date.now();
-      const text = await transcribe(audio, kind, hint).then((r) => r.text, (e: Error) => `(failed: ${e.message})`);
+      const text = await transcribe(audio, kind, hint).then((r) => r.text, (e: Error) => { console.log(`  ${hint ? "hint " + hint : "no hint"}: FAILED, not scored: ${e.message}`); failed++; return null; });
+    if (text === null) continue;
       const wer = wordErrorRate(said, text), key = `${language ?? "en"}${hint ? ", language given" : ", language not given"}`;
       (totals[key] ??= { sum: 0, n: 0 }).sum += wer;
       totals[key].n++;
@@ -27,5 +29,6 @@ async function main() {
     }
   }
   for (const [key, t] of Object.entries(totals)) console.log(`MEAN ${key}: ${((t.sum / t.n) * 100).toFixed(0)}% over ${t.n} recordings`);
+  if (failed) console.log(`${failed} transcription(s) FAILED and are in no mean above.`);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

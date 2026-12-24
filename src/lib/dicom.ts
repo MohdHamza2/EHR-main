@@ -11,6 +11,7 @@ export const UNCOMPRESSED: Record<string, string> = { "1.2.840.10008.1.2": "Impl
 export const RLE = "1.2.840.10008.1.2.5";
 const BIG_ENDIAN = "1.2.840.10008.1.2.2";
 export const MAX_SIDE = 4096;
+export const MAX_UNPACKED = 8 * 1024 * 1024; // the same ceiling as one uploaded DICOM file
 
 export interface DicomMeta {
   patientId: string; studyInstanceUid: string; seriesUid: string; sopInstanceUid: string; sopClassUid: string;
@@ -87,6 +88,8 @@ export function readDicom(bytes: Uint8Array): { meta: DicomMeta; pixels: Pixels 
   const el = d.elements.x7fe00010;
   const length = rows * columns * (bitsAllocated / 8);
   const packed = syntax === RLE;
+  // A packed file of a few hundred kilobytes can claim a picture of 32 MB. It may unpack to no more than an uncompressed upload may hold.
+  if (packed && length > MAX_UNPACKED) throw new DicomError("This packed DICOM image is too large to unpack here (over 8 MB). Export the study uncompressed, or at a smaller size.");
   if (!el || (packed ? !el.fragments?.length : el.length < length || el.dataOffset + length > bytes.length)) throw new DicomError("The DICOM file has no complete image in it.");
   const uids = { studyInstanceUid: text("x0020000d"), seriesUid: text("x0020000e"), sopInstanceUid: text("x00080018") };
   if (Object.values(uids).some((u) => !/^[0-9.]{3,64}$/.test(u))) throw new DicomError("The DICOM file is missing its study or image identifiers.");

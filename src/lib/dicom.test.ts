@@ -44,6 +44,11 @@ describe("reading a DICOM file", () => {
     expect(() => decodeRle(frame(1, 9999, 0), 1, 1)).toThrow(DicomError); // a segment that starts outside the frame
     expect(() => decodeRle(frame(2, 64, 0, 1), 1, 1)).toThrow(DicomError); // two segments where one is expected
     expect(() => decodeRle(new Uint8Array(10), 1, 1)).toThrow(DicomError);
+    // 16-bit values, written by hand from the standard and not by this project's own packer: the high bytes come first, then the low bytes
+    const two = new Uint8Array(64 + 6), v = new DataView(two.buffer);
+    v.setUint32(0, 2, true); v.setUint32(4, 64, true); v.setUint32(8, 67, true);
+    two.set([1, 0x01, 0x03, /* low bytes */ 1, 0x02, 0x04], 64);
+    expect(Array.from(new Uint16Array(decodeRle(two, 2, 2).buffer))).toEqual([0x0102, 0x0304]);
   });
 
   it("refuses what it cannot show faithfully, and says why", () => {

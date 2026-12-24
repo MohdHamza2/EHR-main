@@ -4,7 +4,7 @@
 import { env } from "@/lib/env";
 import { AiUnavailable, isLocalUrl } from "./gateway";
 
-export const MAX_AUDIO_BYTES = 12 * 1024 * 1024; // about 6 minutes as the 16 kHz WAV the browser sends
+export { MAX_AUDIO_BYTES } from "@/lib/wav";
 
 /** The recording's real format, from its first bytes. Null for anything that is not audio we accept. */
 export function audioType(b: Uint8Array): { mime: string; ext: string } | null {

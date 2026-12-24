@@ -14,7 +14,7 @@ export interface SheetPatient { firstName: string; lastName: string; mrn: string
 type Medicines = Awaited<ReturnType<typeof prescriptionData>>;
 
 /** The language of the second line under each medicine, from the address (?lang=hi). Anything else is English only. */
-export const sheetLanguage = (v: string | undefined): SheetLanguage | undefined => (v && v in SHEET_LANGUAGES ? (v as SheetLanguage) : undefined);
+export const sheetLanguage = (v: string | undefined): SheetLanguage | undefined => (v && Object.hasOwn(SHEET_LANGUAGES, v) ? (v as SheetLanguage) : undefined);
 
 /** A fixed heading or standard line, followed by the same phrase in the sheet's second language when it has one. */
 const Bi = ({ lang, children }: { lang?: SheetLanguage; children: string }) => {
@@ -152,7 +152,7 @@ export function DischargeSheet({ data, lang, path }: { data: Awaited<ReturnType<
         <div><dt className="hint"><Bi lang={lang}>Doctor in charge</Bi></dt><dd>{stay.attendingName}</dd></div>
         <div className="col-span-2"><dt className="hint"><Bi lang={lang}>Reason for admission</Bi></dt><dd>{stay.reason}</dd></div>
         {stay.diagnosis && <div className="col-span-2"><dt className="hint"><Bi lang={lang}>Diagnosis</Bi></dt><dd>{stay.diagnosis}</dd></div>}
-        {stay.disposition && <div className="col-span-2"><dt className="hint">On leaving</dt><dd>{DISPOSITION[stay.disposition] ?? stay.disposition}</dd></div>}
+        {stay.disposition && <div className="col-span-2"><dt className="hint"><Bi lang={lang}>On leaving</Bi></dt><dd>{DISPOSITION[stay.disposition] ?? stay.disposition}</dd></div>}
       </dl>
       <SheetSection lang={lang} title="Summary of the stay"><p className="whitespace-pre-wrap">{stay.dischargeSummary}</p></SheetSection>
       <SheetSection lang={lang} title="Follow-up"><p className="whitespace-pre-wrap">{stay.followUp || "None arranged."}</p></SheetSection>

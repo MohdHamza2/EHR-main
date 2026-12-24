@@ -1,5 +1,5 @@
 /** Words as compared when scoring speech recognition: lower case, punctuation dropped, any script. */
-export const words = (s: string) => s.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+export const words = (s: string) => s.normalize("NFC").toLowerCase().replace(/[\u200c\u200d]/g, "").replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
 
 /** Word error rate: the fewest word substitutions, insertions and deletions that turn the transcript into the reference, over the reference length. 0 is perfect; it can exceed 1. */
 export function wordErrorRate(reference: string, transcript: string): number {

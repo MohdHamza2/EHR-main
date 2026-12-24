@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.6.0 (24 December 2026): results under the right order, missed doses stay visible, ABHA check, local speech, real scans read
+
+Branch `feat/safer-results-speech-abdm`, on top of 1.5.0. Nothing from 1.5.0 was removed.
+
+### Fixed
+
+- **A laboratory message that carries several orders files each result under its own order.** Before, every result in the message could be attached to the first order named. Orders the message names are marked collected; a result for an order the app does not know is kept as unfiled and shown to clinicians, not dropped.
+- **A missed fixed-time dose stays on the medicines round as overdue.** A dose due at 08:00 that nobody recorded used to disappear once the 14:00 dose came due. Each fixed time is now its own slot: it stays, marked overdue, until it is given, held or refused, and one slot cannot be recorded twice (the database refuses it).
+
+### Added
+
+- **An approver account that one administrator opened alone is not that administrator's second person** until someone else vouches for it (another approver, or `scripts/confirm-account-request.ts <email> --vouch` on the server). Closes the last way one person could approve their own account changes.
+- **A per-minute limit on the machine interfaces** (laboratory HL7 and imaging DICOMweb): `INTERFACE_MAX_PER_MINUTE`, default 120, then 429.
+- **Checking an ABHA number by a code** sent to the patient's phone, from the registration details. The answer is compared with the registration and differences are listed; the check is recorded and audited, and cleared when the number changes. `ABDM_MODE` is `off` (default), `mock` (practice: the record says no real verification was made) or `sandbox`. The sandbox client is tested against a stand-in only (see "Not verified").
+- **Dictation with a local Whisper model.** The browser sends plain 16 kHz WAV, so `whisper.cpp` needs no converter; a "Language spoken" choice; a five-minute time limit of its own; and `scripts/eval-speech.ts`, which scores a folder of recordings by word error rate through the same code dictation uses.
+- **RLE-packed DICOM files are read** (exact, nothing lost), and a file in the retired big-endian form is refused with its own message. `scripts/check-dicom-samples.ts` says, file by file, whether the viewer can read a folder of scans.
+- **Hindi and Telugu beside the fixed headings** of the visit summary, discharge summary, prescription and bill, chosen on the sheet. What a clinician typed is printed as typed. The sheet says the phrases have not been checked by a native speaker.
+- **An importer for the Common Drug Codes for India files** (`scripts/import-cdci.ts`): dry run by default, never overwrites names the clinic entered, leaves the high-alert decision to the rules. Tested on made-up files only.
+- **Tests for the image-draft adapter** against a stand-in model, and that it stays off when no model is named. No medical image model was downloaded or used.
+
+### Downloaded for testing (kept outside the repository)
+
+- `whisper.cpp` release b5907 for Windows (9.2 MB) and `ggml-large-v3-turbo-q5_0.bin` (574 MB), both MIT.
+- 22 de-identified scans from TCIA's Pseudo-PHI-DICOM-Data (CC BY 4.0) and 9 pydicom test files (MIT). Citations in [docs/RADIOLOGY.md](docs/RADIOLOGY.md).
+
+### Measured
+
+- Whisper large-v3-turbo q5_0 on six English clinical sentences spoken by Windows' built-in voices: every word recognised; raw word error rate 23%, all from numbers written as digits and "mg". About 14 seconds a clip on a 20-core laptop without its graphics card.
+- All 22 real scans are read. The same MR slice stored explicit, implicit and RLE-packed gives identical values.
+
+### Not verified
+
+- **Hindi and Telugu speech were not measured**: no recordings with known words were available. English was measured on synthetic voices only.
+- **The ABDM sandbox client has never been run against ABDM.** Its requests follow third-party descriptions of the version 3 interface.
+- **The Hindi and Telugu headings** were not checked by a native speaker.
+- **The medicine-list importer** has not read the real package; its column headings are not published.
+- The real scans were not looked at by a radiologist or compared with a diagnostic workstation.
+
 ## 1.5.0 (24 December 2026): two people for every account change, prescriptions written as fields, laboratory reports in words, printed papers
 
 Branch `feat/safe-accounts-structured-care`, on top of 1.4.0. Nothing from 1.4.0 was removed; every earlier test still passes, some with new wording.

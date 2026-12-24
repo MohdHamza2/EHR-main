@@ -157,7 +157,11 @@ export function parseOru(text: string): Hl7Result {
       parent = isChild ? { subId: comp(f[26], 2), name: comp(f[26], 3), order: [comp(f[29], 1), comp(f[29], 2)].filter(Boolean) } : undefined;
       panel = undefined; // each panel finds its organism once
       obrStatus = (f[25] ?? "").trim();
-      orderNow = comp(f[2], 1).slice(0, 60) || (isChild ? orderNow : undefined); // a sensitivity panel with no number of its own is its culture's
+      // A sensitivity panel belongs to its culture's order: the one its parent field (OBR-29) names, wherever in the message that culture was.
+      // Only when the parent cannot be found does it keep its own number, or failing that the order of the test before it.
+      const own = comp(f[2], 1).slice(0, 60) || undefined;
+      const ofParent = isChild ? parent!.order.find((o) => named.has(o)) ?? drafts.find((d) => d.order && d.orderIds.some((id) => parent!.order.includes(id)))?.order : undefined;
+      orderNow = isChild ? ofParent ?? own ?? orderNow : own;
       if (orderNow) named.add(orderNow);
       if (["P", "A", "I", "S", "R", "O"].includes(obrStatus)) unfinished();
       current = isChild ? current : undefined; // a child panel adds to the reports already open; a new test starts its own on first use

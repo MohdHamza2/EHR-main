@@ -175,7 +175,13 @@ describe("a result the laboratory sent that could not be filed", () => {
     await importHl7(who.lab, { message: msg("TWO3", `OBR|1|${e}||24323-8^Panel^LN`, `OBR|2|${f}||24323-8^Panel^LN`, "OBR|3|||2951-2^Sodium^LN", na) });
     expect((await db.labResult.findFirstOrThrow({ where: { sourceMessageId: "TWO3" } })).orderId).toBeNull();
     expect([await status(e), await status(f)]).toEqual(["COLLECTED", "COLLECTED"]); // the laboratory has them in hand; neither is closed
-    await db.labOrder.updateMany({ where: { id: { in: [d, e, f] } }, data: { status: "CANCELLED" } }); // leave the bench queue as it was found
+
+    // a report in words and a result that cannot be filed as a number go to the order they were sent under, not to the first order in the message
+    const [g, h] = [await order("Sodium"), await order("Potassium")];
+    await importHl7(who.lab, { message: msg("TWO4", `OBR|1|${g}||2951-2^Sodium^LN`, na, `OBR|2|${h}||630-4^Urine culture^LN`, "OBX|1|ST|630-4^Urine culture^LN||No growth after 48 hours||||||F", "OBX|2|SN|564-5^Colony count^LN||>^100000") });
+    expect((await db.labReport.findMany({ where: { orderId: { in: [g, h] } }, select: { orderId: true, testName: true } }))).toEqual([{ orderId: h, testName: "Urine culture" }]);
+    expect((await db.unfiledResult.findMany({ where: { orderId: { in: [g, h] } }, select: { orderId: true } }))).toEqual([{ orderId: h }]);
+    await db.labOrder.updateMany({ where: { id: { in: [d, e, f, g, h] } }, data: { status: "CANCELLED" } }); // leave the bench queue as it was found
   });
   it("says whose result is waiting on a restricted record, not what it is", async () => {
     await setRestricted(who["dr.rao"], farhan.id, true);
@@ -376,10 +382,24 @@ describe("a high-alert medicine", () => {
     expect(held.dueAt).toEqual(earlier);
     expect(await line()).toMatchObject({ state: "due", dueAt: now, missed: [] });
     await expect(nursing.recordDose(nurse(), stayId, med.id, { status: "HELD", slot: earlier.toISOString(), reason: "again" })).rejects.toThrow(/already has a record/);
-    await nursing.recordDose(nurse(), stayId, med.id, { status: "GIVEN" });
+    // the screen names the time it is showing, and a plain record answers that time
+    expect((await line()).slot).toEqual(now);
+    const given = await nursing.recordDose(nurse(), stayId, med.id, { status: "GIVEN", slot: now.toISOString() });
     expect((await line()).state).toBe("not-due");
+    // a page left open by a second nurse cannot record the same time again, and the database itself allows one record for one time
+    await expect(nursing.recordDose(nurse(), stayId, med.id, { status: "HELD", slot: now.toISOString(), reason: "stale page" })).rejects.toThrow(/already has a record/);
+    await expect(db.medicationAdministration.create({ data: { admissionId: stayId, patientId: farhan.id, medicationRequestId: med.id, drug: given.drug, status: "HELD", dueAt: now, recordedById: who["nurse.priya"].id, recordedByName: "x" } })).rejects.toMatchObject({ code: "P2002" });
     expect((await nursing.roundSummary(nurse()))[stayId].overdue).toBe(overdueBefore - 1);
     await db.medicationRequest.update({ where: { id: med.id }, data: { status: "STOPPED" } });
+
+    // a course that has ended still shows a time inside it that nobody recorded, and that time can still be answered
+    const last = minute(3 * 3600_000);
+    const over = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "azithromycin", medicationDisplay: "Azithromycin 500 mg tablet", dosageInstruction: `500 mg by mouth once a day at ${hhmm(last)} for 2 days`, doseAmount: 500, doseUnit: "mg", route: "ORAL", frequency: "OD", scheduledTimes: [hhmm(last)], durationDays: 2, authoredOn: new Date(Date.now() - 50 * 3600_000) } });
+    const ended = async () => (await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === over.id)!;
+    expect(await ended()).toMatchObject({ state: "overdue", dueAt: last, slot: last, ended: expect.any(Date) });
+    expect((await nursing.recordDose(nurse(), stayId, over.id, { status: "GIVEN", slot: last.toISOString() })).dueAt).toEqual(last);
+    expect(await ended()).toMatchObject({ state: "done" });
+    await db.medicationRequest.update({ where: { id: over.id }, data: { status: "STOPPED" } });
     await db.admission.update({ where: { id: stayId }, data: { admittedAt: admitted } });
   });
 });
@@ -399,6 +419,8 @@ describe("checking an ABHA number in practice mode", () => {
     expect(await abdm.finishAbhaCheck(who.frontdesk, p.id, { txnId, otp: "123456" })).toEqual({ differences: [], practice: true });
     expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ abhaVerifiedVia: "practice", abhaVerifiedAt: expect.any(Date) });
     expect(await db.auditEvent.count({ where: { action: "abha.checked", patientId: p.id } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { action: "abha.check_failed", patientId: p.id } }), "a wrong code and an answer for another number are each on the audit log").toBe(2);
+    expect((await db.patient.findUniqueOrThrow({ where: { id: p.id } })).abhaCheckNote, "the practice answer sends no name, so nothing differed").toBeNull();
     // a new number has not been checked
     await db.patient.update({ where: { id: p.id }, data: { abhaVerifiedAt: new Date(), abhaVerifiedVia: "ABDM sandbox" } });
     const { updatePatient } = await import("@/server/patients");
@@ -415,8 +437,12 @@ describe("names loaded from a licensed medicine list", () => {
   it("are added and updated, never over a name the clinic entered, and then recognised when prescribing", async () => {
     await formulary.saveMedicineName(who.pharmacy, { name: "Handmade", generic: "metformin" });
     const rows = [{ name: "glartest", generic: "insulin glargine" }, { name: "handmade", generic: "something else" }];
-    expect(await formulary.loadMedicineNames(db, rows, "synthetic list")).toEqual({ added: 1, updated: 0, kept: 1 });
-    expect(await formulary.loadMedicineNames(db, [{ name: "glartest", generic: "insulin glargine + lixisenatide" }], "synthetic list 2")).toEqual({ added: 0, updated: 1, kept: 0 });
+    expect(await formulary.loadMedicineNames(db, rows, "synthetic list")).toEqual({ added: 1, updated: 0, kept: 1, removed: 0 });
+    expect(await formulary.loadMedicineNames(db, [{ name: "glartest", generic: "insulin glargine + lixisenatide" }], "synthetic list 2")).toEqual({ added: 0, updated: 1, kept: 0, removed: 0 });
+    // a later release of the same list that no longer gives a name takes it out; the clinic's own entry stays
+    expect(await formulary.loadMedicineNames(db, [{ name: "oldtest", generic: "paracetamol" }], "synthetic list 3")).toMatchObject({ added: 1 });
+    expect(await formulary.loadMedicineNames(db, [], "synthetic list 3")).toMatchObject({ removed: 1 });
+    expect(await db.medicineName.count({ where: { name: { in: ["oldtest", "handmade", "glartest"] } } })).toBe(2);
     const list = await db.medicineName.findMany({ where: { name: { in: ["glartest", "handmade"] } }, orderBy: { name: "asc" }, select: { name: true, generic: true, source: true, highAlert: true } });
     expect(list).toEqual([{ name: "glartest", generic: "insulin glargine + lixisenatide", source: "synthetic list 2", highAlert: false }, { name: "handmade", generic: "metformin", source: "clinic", highAlert: false }]);
     // the loaded brand is now known for what it contains: insulin, so high-alert by the rules, not by a flag in the file
@@ -446,7 +472,11 @@ describe("account resets and the audit log", () => {
     const made = await admin.createUser(who.admin, { name: "Puppet Target", email: "puppet.target@sanativa.health", role: "NURSE" });
     const target = await db.user.findUniqueOrThrow({ where: { email: made.email } });
     const request = (await db.accountRequest.findFirstOrThrow({ where: { userId: target.id, decidedAt: null } })).id;
-    await expect(admin.decideAccountRequest(actor, request, true)).rejects.toThrow(/opened your account alone/);
+    await expect(admin.decideAccountRequest(actor, request, true)).rejects.toThrow(/opened the other's account alone/);
+    // and the other way round: the puppet asks, the administrator who opened it confirms
+    const reverse = await db.accountRequest.create({ data: { userId: who["nurse.priya"].id, kind: "TWO_FACTOR", requestedById: puppet.id, requestedByName: puppet.name! } });
+    await expect(admin.decideAccountRequest(who.admin, reverse.id, true)).rejects.toThrow(/opened the other's account alone/);
+    await db.accountRequest.update({ where: { id: reverse.id }, data: { outcome: "WITHDRAWN", decidedAt: new Date() } });
     expect(await admin.unconfirmed(target.id), "nothing was confirmed").toBe(true);
     expect((await admin.listUsers(who.admin)).find((u) => u.id === puppet.id)).toMatchObject({ openedByOne: true });
     // Another administrator's requests are not affected: the rule is about the pair, not the account

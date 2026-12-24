@@ -19,7 +19,7 @@ async function main() {
   if (vouch) {
     const done = await db.$transaction((tx) => vouchFor(tx, user.id, "server operator (script)"));
     if (done) await appendAudit({ type: "update", action: "user.vouched", userName: "server operator (script)", resourceType: "User", resourceId: user.id, outcome: "success", outcomeDescription: "an account opened by one person was vouched for from the command line" });
-    console.log(done ? "Vouched: this account now counts as a second person." : "Nothing to do: a second person already confirmed this account.");
+    console.log(done ? "Vouched: this account now counts as a second person." : "Nothing done: this account has an account request of its own (confirmed, waiting or refused). Decide it on the Account requests page.");
     return;
   }
   const open = (await db.accountRequest.findMany({ where: { userId: user.id, decidedAt: null }, orderBy: { requestedAt: "asc" } })).filter((r) => !requestExpired(r.requestedAt));

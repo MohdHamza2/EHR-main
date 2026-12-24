@@ -3,11 +3,11 @@
 import { useRef, useState, useTransition } from "react";
 import type { ActionState } from "@/lib/action";
 import { LANGUAGES } from "@/lib/ai/languages";
-import { wav16 } from "@/lib/wav";
+import { MAX_AUDIO_BYTES, wav16 } from "@/lib/wav";
 
 const button = "rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-50";
 
-/** The recording as 16 kHz mono WAV, which a local Whisper server reads without a converter. A file the browser cannot decode is sent as it is. */
+/** The recording as 16 kHz mono WAV, which a local Whisper server reads without a converter. A file the browser cannot decode, or one too long to fit as WAV, is sent as it is. */
 async function asWav(audio: Blob): Promise<Blob> {
   try {
     const ctx = new AudioContext();
@@ -16,7 +16,9 @@ async function asWav(audio: Blob): Promise<Blob> {
     source.buffer = decoded;
     source.connect(render.destination);
     source.start();
-    return new Blob([wav16((await render.startRendering()).getChannelData(0), 16000) as BlobPart], { type: "audio/wav" });
+    const wav = new Blob([wav16((await render.startRendering()).getChannelData(0), 16000) as BlobPart], { type: "audio/wav" });
+    // A long recording is larger as WAV than the app accepts: then the smaller original goes, for a speech server that reads it
+    return wav.size > MAX_AUDIO_BYTES && audio.size < wav.size ? audio : wav;
   } catch {
     return audio;
   }

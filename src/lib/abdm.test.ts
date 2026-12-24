@@ -67,6 +67,10 @@ describe("comparing ABDM's answer with the registration", () => {
     expect(compareAbha(patient, { abhaNumber: "x", name: "VERMA  asha", gender: "F", dateOfBirth: "1980-03-05" })).toEqual([]);
     expect(compareAbha(patient, { abhaNumber: "x", dateOfBirth: "1980-00-00" })).toEqual([]);
     expect(compareAbha(patient, { abhaNumber: "x" })).toEqual([]);
+    // an initial counts, and names in Indian scripts are compared letter for letter, never emptied into agreement
+    expect(compareAbha({ ...patient, firstName: "K", lastName: "Ramesh" }, { abhaNumber: "x", name: "S Ramesh" })).toHaveLength(1);
+    expect(compareAbha({ ...patient, firstName: "आशा", lastName: "वर्मा" }, { abhaNumber: "x", name: "वर्मा आशा" })).toEqual([]);
+    expect(compareAbha({ ...patient, firstName: "ఆశా", lastName: "వర్మ" }, { abhaNumber: "x", name: "రమేష్ కుమార్" })).toHaveLength(1);
   });
   it("says each thing that differs", () => {
     expect(compareAbha(patient, { abhaNumber: "x", name: "Asha Sharma", gender: "M", dateOfBirth: "1981-03-05" })).toEqual(['ABDM has the name as "Asha Sharma".', "ABDM has the date of birth as 1981-03-05.", "ABDM has the sex as male."]);

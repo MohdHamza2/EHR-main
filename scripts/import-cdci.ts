@@ -20,12 +20,12 @@ async function main() {
   const r = readCdci(files);
   for (const [file, cols] of Object.entries(r.columns)) console.log(`${file}: ${Object.entries(cols).map(([what, head]) => `${what} = "${head}"`).join(", ")}`);
   if (r.problems.length) throw new Error(`Not imported.\n${r.problems.join("\n")}`);
-  console.log(`${r.counts.brands} branded medicines read: ${r.counts.names} names with their ingredients; left out: ${r.counts.noGeneric} with no ingredient found, ${r.counts.noName} with no usable name, ${r.counts.ambiguous} names used for different medicines.`);
+  console.log(`${r.counts.brands} branded medicines read: ${r.counts.names} names with their ingredients; left out: ${r.counts.noGeneric} with no ingredient found, ${r.counts.noName} with no usable name, ${r.counts.tooLong} with more ingredients than fit, ${r.counts.ambiguous} names used for different medicines.`);
   console.log(`Examples: ${r.rows.slice(0, 5).map((x) => `${x.name} = ${x.generic}`).join("; ")}`);
   if (!write) { console.log("Nothing was written. If the columns and examples above are right, run it again with --write."); return; }
 
-  const { added, updated, kept } = await loadMedicineNames(db, r.rows, source);
+  const { added, updated, kept, removed } = await loadMedicineNames(db, r.rows, source);
   await appendAudit({ type: "update", action: "formulary.import", userName: "server operator (script)", resourceType: "MedicineName", outcome: "success", outcomeDescription: `${source}: ${added} names added, ${updated} updated, ${kept} entered by the clinic left as they were` });
-  console.log(`${added} names added, ${updated} updated, ${kept} entered by the clinic left as they were.`);
+  console.log(`${added} names added, ${updated} updated, ${removed} no longer in the list taken out, ${kept} entered by the clinic left as they were.`);
 }
 main().catch((e) => { console.error((e as Error).message); process.exitCode = 1; }).finally(() => db.$disconnect());

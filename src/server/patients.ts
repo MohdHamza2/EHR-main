@@ -112,7 +112,7 @@ export async function updatePatient(actor: Actor, id: string, raw: unknown) {
       data: {
         firstName: i.firstName, lastName: i.lastName, dateOfBirth: i.dateOfBirth, gender: i.gender,
         bloodGroup: i.bloodGroup ?? null, abhaId, preferredLanguage: i.preferredLanguage,
-        ...(abhaId !== existing.abhaId ? { abhaVerifiedAt: null, abhaVerifiedVia: null } : {}), // a check belongs to the number it was made for
+        ...(abhaId !== existing.abhaId ? { abhaVerifiedAt: null, abhaVerifiedVia: null, abhaCheckNote: null } : {}), // a check belongs to the number it was made for
         updatedById: actor.id,
         telecoms: { create: telecoms(i) },
         addresses: { create: address(i) },

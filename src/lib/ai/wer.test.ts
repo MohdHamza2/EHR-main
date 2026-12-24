@@ -12,5 +12,6 @@ describe("word error rate", () => {
   it("compares Indian scripts word by word, keeping vowel signs", () => {
     expect(wordErrorRate("रोगी को बुखार है।", "रोगी को बुखार है")).toBe(0);
     expect(wordErrorRate("రోగికి జ్వరం ఉంది", "రోగికి జ్వరం లేదు")).toBeCloseTo(1 / 3);
+    expect(wordErrorRate("क्\u200dष नर्\u200cस", "क्ष नर्स"), "an invisible joiner does not split or change a word").toBe(0);
   });
 });

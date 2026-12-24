@@ -22,7 +22,15 @@ describe("reading the Common Drug Codes for India flat files", () => {
     ]);
   });
   it("leaves out a name used for two different medicines, and a brand whose ingredients it cannot find, and counts them", () => {
-    expect(readCdci(files).counts).toEqual({ brands: 8, names: 4, noGeneric: 1, noName: 0, ambiguous: 1 });
+    expect(readCdci(files).counts).toEqual({ brands: 8, names: 4, noGeneric: 1, noName: 0, ambiguous: 1, tooLong: 0 });
+  });
+  it("does not load a name when one brand under it has ingredients it cannot find, or more than it can hold whole", () => {
+    const brand = (rows: string[]) => ({ ...files, brand: ["Brand Code\tBrand Name\tGeneric Code\tProduct Name Code\tSupplier Code", ...rows].join("\n"), productName: undefined as unknown as string });
+    const mixed = readCdci(brand(["1\tHalfknown 5 mg tablet\t800001\t\t1", "2\tHalfknown 10 mg tablet\t999999\t\t1"]));
+    expect([mixed.rows, mixed.counts.noGeneric]).toEqual([[], 1]);
+    const many = Array.from({ length: 14 }, (_, i) => `ingredient number ${i}`);
+    const long = readCdci({ substance: ["Substance Code\tSubstance Name", ...many.map((n, i) => `${i}\t${n}`)].join("\n"), generic: ["Generic Code\tGeneric Name\tSubstance Code", `G1\tmany\t${many.map((_, i) => i).join("|")}`].join("\n"), brand: "Brand Code\tBrand Name\tGeneric Code\n1\tEverything tablet\tG1" });
+    expect([long.rows, long.counts.tooLong, long.problems]).toEqual([[], 1, []]);
   });
   it("says which heading it took for what, so the reading can be checked before anything is written", () => {
     expect(readCdci(files).columns["Brand Master"]).toEqual({ code: "Brand Code", generic: "Generic Code", product: "Product Name Code", name: "Brand Name" });

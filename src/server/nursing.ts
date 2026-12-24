@@ -9,7 +9,7 @@ import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { VITALS } from "@/lib/clinical/catalog";
 import { checkPrescription, blocking, nameForChecks } from "@/lib/clinical/medSafety";
-import { doseStatus, FLUID_ROUTES, fluidBalance, frequencyOf, isIntake, slotStatus, tooEarly, urineOutput, type FluidRoute, CHECK_VALID_MINUTES, describeFrequency, UNRECOGNISED } from "@/lib/clinical/nursing";
+import { graceHours, doseStatus, FLUID_ROUTES, fluidBalance, frequencyOf, isIntake, slotStatus, tooEarly, urineOutput, type FluidRoute, CHECK_VALID_MINUTES, describeFrequency, UNRECOGNISED } from "@/lib/clinical/nursing";
 import { FREQUENCIES, sigFrequency, sigOf, sigText } from "@/lib/clinical/sig";
 import { alertClasses } from "@/server/formulary";
 import { news2 } from "@/lib/clinical/scores";
@@ -42,8 +42,16 @@ function reading(m: Med, start: Date, handled: { recordedAt: Date; dueAt: Date |
     : doseStatus(frequency, handled[0]?.recordedAt, lastGiven, now);
   // A course written for a number of days stops being due when those days are over
   const ended = sig?.durationDays ? new Date(m.authoredOn.getTime() + sig.durationDays * DAY) : undefined;
-  if (ended && ended <= now) return { status: { state: "done" } as ReturnType<typeof doseStatus>, readAs: sigText(sig!), structured: true, ended, timed };
-  return { status, readAs: sig ? sigText(sig) : describeFrequency(frequency), structured: !!sig, ended: undefined, timed };
+  if (ended && ended <= now) {
+    // The course is over, but a time inside it that nobody recorded still needs its record
+    const left = timed ? [...(status.missed ?? []), ...((status.state === "due" || status.state === "overdue") && status.dueAt ? [status.dueAt] : [])].filter((s) => s < ended) : [];
+    const closing = left.length ? { state: "overdue", dueAt: left.at(-1), missed: left.length > 1 ? left.slice(0, -1) : undefined, earliest: status.earliest } : { state: "done" };
+    return { status: closing as ReturnType<typeof doseStatus>, readAs: sigText(sig!), structured: true, ended, timed, plain: left.at(-1) };
+  }
+  // The time a plain record answers: the dose showing as due, or, with nothing waiting, the next time once it is close (a dose given, held or refused a little ahead of its window)
+  const soon = timed && status.state === "not-due" && !!status.dueAt && status.dueAt.getTime() - now.getTime() <= 2 * graceHours(every!) * 3_600_000;
+  const plain = timed && (status.state === "due" || status.state === "overdue" || soon) ? status.dueAt : undefined;
+  return { status, readAs: sig ? sigText(sig) : describeFrequency(frequency), structured: !!sig, ended: undefined, timed, plain };
 }
 const alertWords = (klass: string) => (klass === UNRECOGNISED ? "its name is not one this system recognises, so it is handled as high-alert until a prescriber or pharmacist says what it is" : klass);
 
@@ -82,10 +90,10 @@ export async function nursingChart(actor: Actor, stayId: string) {
     const mine = doses.filter((d) => d.medicationRequestId === m.id);
     const given = mine.filter((d) => d.status === "GIVEN");
     // A dose given during an earlier stay still counts as given: a single dose is not due again because the patient came back
-    const { status, readAs, structured, ended } = reading(m, stay.admittedAt, mine, given[0]?.recordedAt ?? earlier.find((d) => d.medicationRequestId === m.id)?.recordedAt, now);
+    const { status, readAs, structured, ended, plain } = reading(m, stay.admittedAt, mine, given[0]?.recordedAt ?? earlier.find((d) => d.medicationRequestId === m.id)?.recordedAt, now);
     const check = checks.find((c) => c.medicationRequestId === m.id);
     return {
-      id: m.id, drug: m.medicationDisplay, instruction: m.dosageInstruction, state: status.state, dueAt: status.dueAt, missed: status.missed ?? [], early: tooEarly(status, now),
+      id: m.id, drug: m.medicationDisplay, instruction: m.dosageInstruction, state: status.state, dueAt: status.dueAt, slot: plain, missed: status.missed ?? [], early: tooEarly(status, now),
       readAs, structured, ended, highAlert: classes[k] && alertWords(classes[k]!), unrecognised: classes[k] === UNRECOGNISED, basis: m.highAlertBasis,
       check: check && { id: check.id, askedBy: check.requestedByName, askedAt: check.requestedAt, askedByMe: check.requestedById === actor.id, checkedBy: check.checkedByName, checkedAt: check.checkedAt, checkedByMe: check.checkedById === actor.id },
       lastGiven: given[0] && { at: given[0].recordedAt, by: given[0].recordedByName }, givenIn24h: given.filter((d) => d.recordedAt.getTime() > now.getTime() - DAY).length,
@@ -132,12 +140,15 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
       tx.medicationAdministration.findMany({ where: { admissionId: stay.id, medicationRequestId }, orderBy: { recordedAt: "desc" }, take: 60, select: { recordedAt: true, dueAt: true } }),
       tx.medicationAdministration.findFirst({ where: { medicationRequestId, status: "GIVEN" }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true, recordedByName: true } }), // in any stay
     ]);
-    const { status, ended, timed } = reading(med, stay.admittedAt, records, lastGiven?.recordedAt);
-    // With fixed times of day a record answers one of the times still waiting: the dose showing as due, or an earlier one nobody recorded
-    const waiting = timed ? [...(status.state === "due" || status.state === "overdue" ? [status.dueAt!] : []), ...(status.missed ?? [])] : [];
+    const { status, ended, timed, plain } = reading(med, stay.admittedAt, records, lastGiven?.recordedAt);
+    // With fixed times of day a record answers one time: the one the round shows for a plain record, or an earlier one nobody recorded.
+    // The screen always names the time it showed, so a page left open cannot file against a time that opened since.
+    const waiting = timed ? [...(plain ? [plain] : []), ...(status.missed ?? [])] : [];
     const slot = i.slot ? waiting.find((w) => w.getTime() === new Date(i.slot!).getTime()) : waiting[0];
     if (i.slot && !slot) throw new AppError("That dose time already has a record, or is no longer waiting. Reload the page.", 409);
-    const earlierTime = !!slot && !!status.missed?.includes(slot);
+    // An earlier time is one before a time that already has a record, as well as one the round lists as missed
+    const lastAnswered = Math.max(0, ...records.map((r) => r.dueAt?.getTime() ?? 0));
+    const earlierTime = !!slot && (!!status.missed?.includes(slot) || slot.getTime() < lastAnswered);
     if (earlierTime && !i.reason) throw new AppError(`Say what happened to the ${clock(slot!)} dose: it has no record.`, 400);
     if (i.status === "GIVEN") {
       const found = allergiesTo(nameForChecks(med.medicationDisplay, med.genericName), allergies);
@@ -147,7 +158,7 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
       const overridden = !!allergy && !!med.note?.startsWith("Safety override by") && med.note.includes(allergy.title);
       if (allergy && !overridden) throw new AppError(`Not recorded. ${allergy.title}. Do not give it; ask the prescriber to review the prescription, and record the dose as held.`, 409);
       if (allergy && !i.reason) throw new AppError(`${allergy.title}. The prescriber overrode this alert when prescribing. To record the dose as given, write the reason, for example that you confirmed it with the prescriber.`, 409);
-      if (ended) throw new AppError(`This course of ${med.durationDays} day(s) ended on ${ended.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}. If it should continue, ask the prescriber to prescribe it again.`, 409);
+      if (ended && !(slot && slot < ended)) throw new AppError(`This course of ${med.durationDays} day(s) ended on ${ended.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}. If it should continue, ask the prescriber to prescribe it again.`, 409);
       if (status.state === "done") throw new AppError(`This single dose was already given by ${lastGiven!.recordedByName}.`, 409);
       if (tooEarly(status) && !i.reason) throw new AppError(`The last dose was given at ${lastGiven!.recordedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} by ${lastGiven!.recordedByName}, so this one is early. If the prescriber asked for it, give the reason.`, 409);
       const [klass] = await alertClasses(tx, [med]);
@@ -163,6 +174,10 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
     if (i.status !== "GIVEN") await tx.doseCheck.updateMany({ where: { admissionId: stay.id, medicationRequestId, usedAt: null }, data: { usedAt: new Date() } });
     return tx.medicationAdministration.create({
       data: { admissionId: stay.id, patientId: stay.patientId, medicationRequestId, drug: med.medicationDisplay, instruction: med.dosageInstruction, status: i.status, reason: i.reason, secondCheck, dueAt: slot ?? null, recordedById: actor.id, recordedByName: actor.name },
+    }).catch((e: { code?: string }) => {
+      // the database allows one record for one time of one prescription in a stay
+      if (e?.code === "P2002") throw new AppError("That dose time already has a record. Reload the page.", 409);
+      throw e;
     });
   });
   await audit(actor, { type: "create", action: `mar.${i.status.toLowerCase()}`, resourceType: "MedicationAdministration", resourceId: dose.id, patientId: stay.patientId, detail: [dose.dueAt ? `for the ${clock(dose.dueAt)} dose` : "", secondCheck?.slice(0, 60), i.reason ? "with a reason" : ""].filter(Boolean).join("; ") || undefined });

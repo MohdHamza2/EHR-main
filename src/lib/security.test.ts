@@ -147,6 +147,9 @@ describe("the limit on a machine interface", () => {
     expect([1, 2, 3].map((k) => overLimit("test-a", 3, t + k))).toEqual([false, false, false]);
     expect(overLimit("test-a", 3, t + 4)).toBe(true);
     expect(overLimit("test-b", 3, t + 4), "each interface is counted apart").toBe(false);
+    // a sender that keeps retrying is not locked out by its own refused messages: it is let through as soon as the oldest one is a minute old
+    expect([5, 6, 7].map((k) => overLimit("test-a", 3, t + k))).toEqual([true, true, true]);
+    expect(overLimit("test-a", 3, t + 60_002)).toBe(false);
     expect(overLimit("test-a", 3, t + 61_000)).toBe(false);
   });
 });

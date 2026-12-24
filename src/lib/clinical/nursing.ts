@@ -194,7 +194,7 @@ export function slotStatus(times: string[], everyHours: number, start: Date, han
   const closed = new Set(records.map((r) => (r.slot ?? opened.filter((s) => s.getTime() - grace <= r.at.getTime()).at(-1))?.getTime()));
   const waiting = opened.filter((s) => !closed.has(s.getTime()));
   const current = opened.at(-1);
-  const next = slots.find((s) => s.getTime() - grace > now.getTime());
+  const next = slots.find((s) => s.getTime() - grace > now.getTime() && !closed.has(s.getTime())); // a time already answered ahead of its window is not "next"
   const older = waiting.filter((s) => s !== current && s.getTime() >= now.getTime() - MISSED_LOOKBACK_HOURS * HOUR);
   if (current && waiting.includes(current)) return { state: now.getTime() > current.getTime() + grace ? "overdue" : "due", dueAt: current, earliest, missed: older.length ? older : undefined };
   if (older.length) return { state: "overdue", dueAt: older.at(-1), earliest, missed: older.length > 1 ? older.slice(0, -1) : undefined };

@@ -15,7 +15,7 @@ export interface CdciReading {
   rows: { name: string; generic: string }[];
   /** Why the package could not be read at all. Empty when it could. */
   problems: string[];
-  counts: { brands: number; names: number; noGeneric: number; noName: number; ambiguous: number };
+  counts: { brands: number; names: number; noGeneric: number; noName: number; ambiguous: number; tooLong: number };
 }
 
 type Table = { head: string[]; rows: string[][] };
@@ -35,7 +35,7 @@ const CODE = /(code|id|identifier)$/, NAME = /(name|term|description|title)/;
 export const cdciFile = (fileName: string) => (["substance", "generic", "brand", "productname"] as const).find((k) => new RegExp(`^${k}master`).test(plain(fileName.replace(/\.[^.]*$/, ""))));
 
 export function readCdci(files: Partial<Record<"substance" | "generic" | "brand" | "productname", string>>): CdciReading {
-  const out: CdciReading = { columns: {}, rows: [], problems: [], counts: { brands: 0, names: 0, noGeneric: 0, noName: 0, ambiguous: 0 } };
+  const out: CdciReading = { columns: {}, rows: [], problems: [], counts: { brands: 0, names: 0, noGeneric: 0, noName: 0, ambiguous: 0, tooLong: 0 } };
   const need = (k: keyof typeof files, label: string) => { if (!files[k]) out.problems.push(`The package's "${label}" file was not found.`); return files[k] ? table(files[k]!) : undefined; };
   const substance = need("substance", "Substance Master"), generic = need("generic", "Generic Master"), brand = need("brand", "Brand Master");
   const product = files.productname ? table(files.productname) : undefined; // without it the brand's own description is used
@@ -57,28 +57,36 @@ export function readCdci(files: Partial<Record<"substance" | "generic" | "brand"
 
   const substanceName = new Map(substance.rows.map((r) => [r[s.code], (r[s.name] ?? "").toLowerCase()]));
   // A generic medicine may name its substances on one line or on a line for each
+  const refs = (r: string[]) => (r[g.substance] ?? "").split(/[|;,+]/).map((x) => x.trim()).filter(Boolean);
+  // When the file refers to substances by their codes, a reference the substance file does not hold is an unknown ingredient, never a name
+  const byCode = generic.rows.some((r) => refs(r).some((ref) => substanceName.has(ref)));
   const contains = new Map<string, Set<string>>();
   for (const r of generic.rows) {
     const set = contains.get(r[g.code]) ?? new Set<string>();
-    for (const ref of (r[g.substance] ?? "").split(/[|;,+]/).map((x) => x.trim()).filter(Boolean)) set.add(substanceName.get(ref) ?? (/^\d+$/.test(ref) ? "" : ref.toLowerCase()));
+    for (const ref of refs(r)) set.add(substanceName.get(ref) ?? (byCode || /^\d+$/.test(ref) ? "" : ref.toLowerCase()));
     contains.set(r[g.code], set);
   }
   const productName = p && p.code >= 0 && p.name >= 0 ? new Map(product!.rows.map((r) => [r[p.code], r[p.name] ?? ""])) : undefined;
 
   const found = new Map<string, string | null>(); // name -> ingredients, or null once two brands of one name disagree
+  const unsafe = new Set<string>(); // names with a brand whose ingredients could not be read
   for (const r of brand.rows) {
     out.counts.brands++;
     const inside = [...(contains.get(r[b.generic]) ?? [])];
-    if (inside.length === 0 || inside.includes("")) { out.counts.noGeneric++; continue; }
     // The marketed name where the package gives one; otherwise the brand's own description. Strength and form are dropped the same way a prescription's are.
     const keys = ingredients((b.product >= 0 && productName?.get(r[b.product])) || r[b.name] || "");
-    if (keys.length !== 1 || keys[0].length < 2 || keys[0].length > 80) { out.counts.noName++; continue; }
-    const made = inside.sort().join(" + ").slice(0, 120);
+    const named = keys.length === 1 && keys[0].length >= 2 && keys[0].length <= 80;
+    const made = inside.sort().join(" + ");
+    // A brand whose ingredients are unknown, or too many to hold, also makes its name unsafe to load from any other brand that shares it.
+    // A list is never shortened: cut short, it would be checked for allergies and high-alert medicines as if it were whole.
+    const unknown = inside.length === 0 || inside.includes(""), long = !unknown && made.length > 120;
+    if (unknown || long) { if (unknown) out.counts.noGeneric++; else out.counts.tooLong++; if (named) unsafe.add(keys[0]); continue; }
+    if (!named) { out.counts.noName++; continue; }
     const had = found.get(keys[0]);
     if (had === undefined) found.set(keys[0], made);
     else if (had !== null && had !== made) found.set(keys[0], null);
   }
-  for (const [name, made] of found) { if (made === null) out.counts.ambiguous++; else out.rows.push({ name, generic: made }); }
+  for (const [name, made] of found) { if (made === null) out.counts.ambiguous++; else if (!unsafe.has(name)) out.rows.push({ name, generic: made }); }
   out.counts.names = out.rows.length;
   return out;
 }

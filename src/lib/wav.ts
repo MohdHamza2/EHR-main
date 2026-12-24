@@ -1,3 +1,6 @@
+/** The most audio the app accepts in one recording. As 16 kHz WAV that is about 6 minutes. */
+export const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
+
 /** Sound samples (-1 to 1) as a mono 16-bit WAV file: the plain form every speech model reads without a converter. */
 export function wav16(samples: Float32Array, rate: number): Uint8Array {
   const out = new Uint8Array(44 + samples.length * 2), v = new DataView(out.buffer);

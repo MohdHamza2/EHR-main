@@ -33,7 +33,7 @@ export function AbhaCheck({ start, finish, status, practice }: { start: FormActi
           <p className="font-medium">{result.practice ? "Practice check finished. This is not a real verification." : "The code was right: this ABHA number belongs to the person holding that phone."}</p>
           {result.differences.length > 0
             ? <><p className="mt-1">ABDM&apos;s record differs from the registration. Check with the patient which is right:</p><ul className="list-disc pl-5">{result.differences.map((d) => <li key={d}>{d}</li>)}</ul></>
-            : !result.practice && <p className="mt-1">The name, date of birth and sex ABDM sent agree with the registration.</p>}
+            : !result.practice && <p className="mt-1">Nothing ABDM sent with its answer differs from the registration. It does not always send a name, date of birth and sex.</p>}
         </div>
       )}
     </section>

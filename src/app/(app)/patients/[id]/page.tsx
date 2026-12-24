@@ -54,14 +54,14 @@ async function load<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** The ABHA check under the registration form: shown when checks are switched on, or to say what an earlier check found. */
-function Abha({ p }: { p: { id: string; abhaId: string | null; abhaVerifiedAt: Date | null; abhaVerifiedVia: string | null } }) {
+function Abha({ p }: { p: { id: string; abhaId: string | null; abhaVerifiedAt: Date | null; abhaVerifiedVia: string | null; abhaCheckNote: string | null } }) {
   const mode = env().ABDM_MODE;
   if (!p.abhaId || (mode === "off" && !p.abhaVerifiedAt)) return null;
   const status = !p.abhaVerifiedAt ? "This number has not been checked with ABDM."
     : p.abhaVerifiedVia === "practice" ? `Practice check on ${formatDate(p.abhaVerifiedAt)}. No real verification has been made.`
-    : `Checked with ${p.abhaVerifiedVia} on ${formatDate(p.abhaVerifiedAt)}.`;
+    : `Checked with ${p.abhaVerifiedVia} on ${formatDate(p.abhaVerifiedAt)}: the number belongs to the person who held the phone.${p.abhaCheckNote ? ` ABDM's record differed from the registration then: ${p.abhaCheckNote}` : ""}`;
   if (mode === "off") return <p className="mt-4 border-t pt-3 text-sm">{status}</p>;
-  return <AbhaCheck start={act.startAbhaCheckAction.bind(null, p.id)} finish={act.finishAbhaCheckAction.bind(null, p.id)} status={status} practice={mode === "mock"} />;
+  return <AbhaCheck key={p.abhaId} start={act.startAbhaCheckAction.bind(null, p.id)} finish={act.finishAbhaCheckAction.bind(null, p.id)} status={status} practice={mode === "mock"} />;
 }
 
 export default async function ChartPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {

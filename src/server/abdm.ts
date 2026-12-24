@@ -39,11 +39,18 @@ const finishInput = z.object({ txnId: z.string().min(1).max(300), otp: z.string(
 export async function finishAbhaCheck(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "patients:write");
   const i = finishInput.parse(raw), c = client(), p = await subject(patientId);
-  const profile = await asked(() => c.verifyOtp(i.txnId, i.otp));
+  if (overLimit(`abha-code:${actor.id}`, 10)) throw new AppError("Too many codes tried in a minute. Wait a moment.", 429);
+  const failed = (detail: string) => audit(actor, { type: "update", action: "abha.check_failed", resourceType: "Patient", resourceId: p.id, patientId: p.id, outcome: "failure", detail });
+  const profile = await asked(() => c.verifyOtp(i.txnId, i.otp)).catch(async (e) => { await failed("the code was not accepted"); throw e; });
   // the code request is held by the browser: only ABDM's own answer says which number it was for
-  if (profile.abhaNumber !== p.abhaId) throw new AppError("ABDM answered for a different ABHA number than the one on this record. Nothing was changed.", 409);
+  if (profile.abhaNumber !== p.abhaId) {
+    await failed("the answer was for a different ABHA number");
+    throw new AppError("ABDM answered for a different ABHA number than the one on this record. Nothing was changed.", 409);
+  }
   const differences = compareAbha(p, profile), practice = c.mode === "mock";
-  await db.patient.update({ where: { id: p.id }, data: { abhaVerifiedAt: new Date(), abhaVerifiedVia: practice ? "practice" : "ABDM sandbox" } });
+  // Only if the number is still the one that was checked: it may have been edited while ABDM was answering
+  const { count } = await db.patient.updateMany({ where: { id: p.id, abhaId: p.abhaId, deletedAt: null }, data: { abhaVerifiedAt: new Date(), abhaVerifiedVia: practice ? "practice" : "ABDM sandbox", abhaCheckNote: differences.join(" ").slice(0, 500) || null } });
+  if (!count) throw new AppError("The ABHA number on this record was changed while it was being checked. Check the new number.", 409);
   await audit(actor, { type: "update", action: "abha.checked", resourceType: "Patient", resourceId: p.id, patientId: p.id, detail: `${practice ? "practice mode, not a real check" : "ABDM sandbox"}; ${differences.length} difference(s) from the registration` });
   return { differences, practice };
 }

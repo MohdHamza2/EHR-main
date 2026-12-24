@@ -1,4 +1,4 @@
-import { formatDateTime, formatTime } from "@/lib/utils";
+import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Pill, type Tone } from "@/components/tone";
 import { LetterEditor } from "@/components/chart/letter-editor";
@@ -6,6 +6,9 @@ import { BRAND } from "@/lib/brand";
 import { draftHandoverAction, rateAiAction, recordDoseAction, recordFluidAction, removeFluidAction, saveHandoverAction, confirmDoseCheckAction, requestDoseCheckAction } from "@/app/actions";
 import { FLUID_IN, FLUID_OUT, FLUID_ROUTES, isIntake, URINE_LOW_ML_KG_H, URINE_WINDOW_HOURS, type DoseState } from "@/lib/clinical/nursing";
 import { DOSE_STATUS, type nursingChart } from "@/server/nursing";
+
+/** A dose time that may be yesterday's: always with its day, so two "8:00 AM" doses cannot be confused. */
+const slotTime = (d: Date | string) => formatDate(d, "EEE d MMM, h:mm a");
 
 const STATE: Record<DoseState, [Tone, string]> = {
   due: ["amber", "due now"], overdue: ["red", "overdue"], "not-due": ["slate", "not due yet"],
@@ -26,8 +29,8 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
               <li key={l.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-medium">{l.drug}{l.instruction && <span className="font-normal"> · {l.instruction}</span>}</p>
-                  <Pill tone={l.ended ? "slate" : STATE[l.state][0]}>{l.ended ? "course ended" : STATE[l.state][1]}{l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}</Pill>
-                  {l.missed.length > 0 && <Pill tone="red">no record for {l.missed.map((m) => formatTime(m)).join(", ")}</Pill>}
+                  <Pill tone={l.ended ? "slate" : STATE[l.state][0]}>{l.ended ? "course ended" : `${STATE[l.state][1]}${l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}`}</Pill>
+                  {(l.missed.length > 0 || (l.ended && l.dueAt)) && <Pill tone="red">no record for {[...l.missed, ...(l.ended && l.dueAt ? [l.dueAt] : [])].map((m) => slotTime(m)).join("; ")}</Pill>}
                 </div>
                 <p className="hint">{l.lastGiven ? `Last given ${formatDateTime(l.lastGiven.at)} by ${l.lastGiven.by}` : "Not given yet during this stay"}{l.givenIn24h > 0 ? ` · ${l.givenIn24h} dose${l.givenIn24h === 1 ? "" : "s"} in the last 24 hours` : ""}</p>
                 <p className="hint">{l.structured ? "Prescribed as: " : "The round reads this as: "}<strong className={l.state === "unscheduled" ? "text-amber-800" : undefined}>{l.readAs}</strong>{l.state === "unscheduled" ? ". It will not be called due or overdue: follow the prescription, and ask the prescriber to write the timing plainly." : ". If that is not what was prescribed, ask the prescriber to rewrite it."}</p>
@@ -44,12 +47,13 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
                 {l.allergy && <Callout tone="red" title={l.allergy}>Do not give. Ask the prescriber to review this prescription and record the dose as held.</Callout>}
                 {chart.open && canGive && l.state !== "done" && (
                   <ActionForm action={recordDoseAction.bind(null, stayId, l.id)} submit="Record dose" variant="outline" className="space-y-2">
+                    {l.missed.length === 0 && l.slot && <input type="hidden" name="slot" value={new Date(l.slot).toISOString()} />}
                     {l.missed.length > 0 && (
                       <div>
                         <label className="label" htmlFor={`slot-${l.id}`}>Which dose is this record for?</label>
-                        <select id={`slot-${l.id}`} name="slot" className="field" defaultValue={l.dueAt && (l.state === "due" || l.state === "overdue") ? new Date(l.dueAt).toISOString() : ""}>
-                          {l.dueAt && (l.state === "due" || l.state === "overdue") && <option value={new Date(l.dueAt).toISOString()}>The {formatTime(l.dueAt)} dose ({l.state === "due" ? "due now" : "overdue"})</option>}
-                          {l.missed.map((m) => <option key={String(m)} value={new Date(m).toISOString()}>The {formatTime(m)} dose (no record: say what happened)</option>)}
+                        <select id={`slot-${l.id}`} name="slot" className="field" defaultValue={l.slot ? new Date(l.slot).toISOString() : new Date(l.missed[0]).toISOString()}>
+                          {l.slot && <option value={new Date(l.slot).toISOString()}>The {slotTime(l.slot)} dose ({l.ended ? "no record: say what happened" : l.state === "due" ? "due now" : l.state === "overdue" ? "overdue" : "next"})</option>}
+                          {l.missed.map((m) => <option key={String(m)} value={new Date(m).toISOString()}>The {slotTime(m)} dose (no record: say what happened)</option>)}
                         </select>
                       </div>
                     )}
