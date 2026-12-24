@@ -31,6 +31,12 @@ const schema = z.object({
   CLINIC_PHONE: z.string().max(40).default(""),
   CLINIC_REGISTRATION: z.string().max(80).default(""),
   HL7_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "HL7_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
+  // ABDM (ABHA checks): off, mock (practice, no network) or sandbox (ABDM's test system, needs the organisation's own credentials)
+  ABDM_MODE: z.enum(["off", "mock", "sandbox"]).default("off"),
+  ABDM_CLIENT_ID: z.string().default(""),
+  ABDM_CLIENT_SECRET: z.string().default(""),
+  ABDM_GATEWAY_URL: z.string().url().default("https://dev.abdm.gov.in/api/hiecm/gateway/v3"),
+  ABDM_ABHA_URL: z.string().url().default("https://abhasbx.abdm.gov.in/abha/api"),
   // The most messages a machine interface takes in a minute before answering 429: a fault or a stolen key cannot bury the clinicians' lists.
   INTERFACE_MAX_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(120),
   DICOMWEB_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "DICOMWEB_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
@@ -54,6 +60,9 @@ export function env(): Env {
   }
   if (process.env.NODE_ENV === "production" && !parsed.data.DATA_KEY) {
     throw new Error("DATA_KEY is required in production (openssl rand -base64 32). It protects two-step secrets and the audit log, and must never change. Upgrading an existing installation: set DATA_KEY to the value NEXTAUTH_SECRET has now, so stored secrets stay readable.");
+  }
+  if (parsed.data.ABDM_MODE === "sandbox" && !(parsed.data.ABDM_CLIENT_ID && parsed.data.ABDM_CLIENT_SECRET)) {
+    throw new Error("ABDM_MODE=sandbox needs ABDM_CLIENT_ID and ABDM_CLIENT_SECRET, which ABDM issues to the organisation (docs/OWNER-DECISIONS.md, item 4).");
   }
   return (cached = parsed.data);
 }

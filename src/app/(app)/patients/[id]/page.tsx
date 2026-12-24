@@ -12,6 +12,8 @@ import { cn, formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, NEWS_TONE, Pill, RESULT_TONE } from "@/components/tone";
 import { PatientFields } from "@/components/patient-fields";
+import { AbhaCheck } from "@/components/abha-check";
+import { env } from "@/lib/env";
 import { AiBrief } from "@/components/chart/ai-brief";
 import { PrescribeForm } from "@/components/chart/prescribe-form";
 import { ProblemPicker } from "@/components/chart/problem-picker";
@@ -51,6 +53,17 @@ async function load<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The ABHA check under the registration form: shown when checks are switched on, or to say what an earlier check found. */
+function Abha({ p }: { p: { id: string; abhaId: string | null; abhaVerifiedAt: Date | null; abhaVerifiedVia: string | null } }) {
+  const mode = env().ABDM_MODE;
+  if (!p.abhaId || (mode === "off" && !p.abhaVerifiedAt)) return null;
+  const status = !p.abhaVerifiedAt ? "This number has not been checked with ABDM."
+    : p.abhaVerifiedVia === "practice" ? `Practice check on ${formatDate(p.abhaVerifiedAt)}. No real verification has been made.`
+    : `Checked with ${p.abhaVerifiedVia} on ${formatDate(p.abhaVerifiedAt)}.`;
+  if (mode === "off") return <p className="mt-4 border-t pt-3 text-sm">{status}</p>;
+  return <AbhaCheck start={act.startAbhaCheckAction.bind(null, p.id)} finish={act.finishAbhaCheckAction.bind(null, p.id)} status={status} practice={mode === "mock"} />;
+}
+
 export default async function ChartPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
   const [{ id }, { tab = "summary" }] = await Promise.all([params, searchParams]);
   const actor = await requireUser();
@@ -65,7 +78,7 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
         <p className="hint">MRN {p.mrn} · Your role can see and update registration details. Clinical information is limited to the care team.</p>
         <div className="panel">
           {can(actor, "patients:write")
-            ? <ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm>
+            ? <><ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm><Abha p={p} /></>
             : <Empty>You do not have permission to edit this record.</Empty>}
         </div>
         {can(actor, "users:manage") && <ActionButton action={act.archivePatientAction.bind(null, id)} variant="destructive" confirm="Archive this patient? The record is kept but hidden from lists and search.">Archive patient</ActionButton>}
@@ -611,6 +624,7 @@ function RecordTab({ chart, actor }: TabProps) {
         <section className="panel lg:col-span-2" aria-labelledby="details">
           <h2 id="details" className="mb-3">Registration details</h2>
           <ActionForm action={act.updatePatientAction.bind(null, chart.id)} submit="Save details" keepValues><PatientFields d={defaults(chart)} /></ActionForm>
+          <Abha p={chart} />
         </section>
       )}
 

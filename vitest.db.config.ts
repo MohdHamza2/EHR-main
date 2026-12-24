@@ -5,6 +5,7 @@ import path from "node:path";
 import { defineConfig } from "vitest/config";
 
 if (existsSync(".env")) process.loadEnvFile(".env"); // variables already set (such as DATABASE_URL) win
+process.env.ABDM_MODE = "mock"; // ABHA checks run in practice mode here: nothing leaves the machine
 
 export default defineConfig({
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },

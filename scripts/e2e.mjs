@@ -15,7 +15,7 @@ const withDb = (name) => Object.assign(new URL(base), { pathname: `/${name}` }).
 const env = {
   ...process.env, PORT: String(PORT), DATABASE_URL: withDb(NAME), NEXTAUTH_URL: `http://localhost:${PORT}`,
   DATA_KEY: process.env.DATA_KEY || randomBytes(32).toString("base64"), HL7_API_KEY: randomBytes(32).toString("hex"), DICOMWEB_API_KEY: randomBytes(32).toString("hex"),
-  AI_STT_URL: `http://127.0.0.1:${STT_PORT}/v1`, AI_STT_MODEL: "stand-in-speech-model", REQUIRE_STAFF_2FA: "false",
+  AI_STT_URL: `http://127.0.0.1:${STT_PORT}/v1`, AI_STT_MODEL: "stand-in-speech-model", REQUIRE_STAFF_2FA: "false", ABDM_MODE: "mock",
   E2E_BASE_URL: `http://localhost:${PORT}`,
 };
 // Commands are fixed strings, never built from input. The demo seed refuses to run in production mode, so only the server gets NODE_ENV=production.

@@ -166,6 +166,9 @@ model Patient {
 
   // National health ID (India ABHA). Government IDs such as SSN/Aadhaar are deliberately not stored.
   abhaId     String? @unique
+  // Set when the number was checked with ABDM by a code sent to the patient; cleared when the number changes.
+  abhaVerifiedAt  DateTime?
+  abhaVerifiedVia String? // "ABDM sandbox", or "practice" (no real check was made)
   bloodGroup String?
 
   // Name

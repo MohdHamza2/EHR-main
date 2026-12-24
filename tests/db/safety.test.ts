@@ -384,6 +384,33 @@ describe("a high-alert medicine", () => {
   });
 });
 
+describe("checking an ABHA number in practice mode", () => {
+  it("records the check as practice, refuses a code asked for another number, and forgets the check when the number changes", async () => {
+    const abdm = await import("@/server/abdm");
+    const p = await db.patient.findFirstOrThrow({ where: { abhaId: null, deletedAt: null }, include: { telecoms: true } });
+    await expect(abdm.startAbhaCheck(who.frontdesk, p.id)).rejects.toThrow(/Save the patient's ABHA number first/);
+    await db.patient.update({ where: { id: p.id }, data: { abhaId: "91000000000017" } });
+    await expect(abdm.startAbhaCheck(who.admin, p.id)).rejects.toThrow(/permission/);
+    const { txnId, hint } = await abdm.startAbhaCheck(who.frontdesk, p.id);
+    expect(hint).toContain("Practice mode");
+    await expect(abdm.finishAbhaCheck(who.frontdesk, p.id, { txnId, otp: "000000" })).rejects.toThrow(/not right/);
+    await expect(abdm.finishAbhaCheck(who.frontdesk, p.id, { txnId: "practice.91000000000025", otp: "123456" })).rejects.toThrow(/different ABHA number/);
+    expect((await db.patient.findUniqueOrThrow({ where: { id: p.id } })).abhaVerifiedAt).toBeNull();
+    expect(await abdm.finishAbhaCheck(who.frontdesk, p.id, { txnId, otp: "123456" })).toEqual({ differences: [], practice: true });
+    expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ abhaVerifiedVia: "practice", abhaVerifiedAt: expect.any(Date) });
+    expect(await db.auditEvent.count({ where: { action: "abha.checked", patientId: p.id } })).toBe(1);
+    // a new number has not been checked
+    await db.patient.update({ where: { id: p.id }, data: { abhaVerifiedAt: new Date(), abhaVerifiedVia: "ABDM sandbox" } });
+    const { updatePatient } = await import("@/server/patients");
+    const same = { firstName: p.firstName, lastName: p.lastName, dateOfBirth: p.dateOfBirth.toISOString().slice(0, 10), gender: p.gender, preferredLanguage: p.preferredLanguage };
+    await updatePatient(who.frontdesk, p.id, { ...same, abhaId: "91-0000-0000-0017" });
+    expect((await db.patient.findUniqueOrThrow({ where: { id: p.id } })).abhaVerifiedVia).toBe("ABDM sandbox"); // same number, written with hyphens
+    await updatePatient(who.frontdesk, p.id, { ...same, abhaId: "91000000000033" });
+    expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ abhaVerifiedAt: null, abhaVerifiedVia: null });
+    await db.patient.update({ where: { id: p.id }, data: { abhaId: null } });
+  });
+});
+
 describe("names loaded from a licensed medicine list", () => {
   it("are added and updated, never over a name the clinic entered, and then recognised when prescribing", async () => {
     await formulary.saveMedicineName(who.pharmacy, { name: "Handmade", generic: "metformin" });

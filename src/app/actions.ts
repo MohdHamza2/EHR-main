@@ -28,6 +28,7 @@ import * as access from "@/server/access";
 import * as ai from "@/server/ai";
 import * as billing from "@/server/billing";
 import * as formulary from "@/server/formulary";
+import * as abdm from "@/server/abdm";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -41,6 +42,9 @@ export async function createPatientAction(_: S, fd: FormData): Promise<S> {
 }
 export const updatePatientAction = async (id: string, _: S, fd: FormData): Promise<S> =>
   attempt((a) => patients.updatePatient(a, id, fields(fd)), { revalidate: chart(id), message: "Details saved." });
+export const startAbhaCheckAction = async (id: string): Promise<S<{ txnId: string; hint: string }>> => attempt((a) => abdm.startAbhaCheck(a, id));
+export const finishAbhaCheckAction = async (id: string, _: S, fd: FormData): Promise<S<{ differences: string[]; practice: boolean }>> =>
+  attempt((a) => abdm.finishAbhaCheck(a, id, fields(fd)), { revalidate: chart(id) });
 
 // ─── Chart ────────────────────────────────────────────────────────────────────
 export const recordVitalsAction = async (id: string, _: S, fd: FormData): Promise<S> =>
