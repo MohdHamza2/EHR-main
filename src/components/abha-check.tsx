@@ -5,26 +5,27 @@ import { Feedback, useFormAction, type FormAction } from "@/components/action-fo
 
 /** Check the saved ABHA number with ABDM: send a code to the patient's phone, then enter the code they read out. */
 export function AbhaCheck({ start, finish, status, practice }: { start: FormAction<{ txnId: string; hint: string }>; finish: FormAction<{ differences: string[]; practice: boolean }>; status: string; practice: boolean }) {
-  const sent = useFormAction(start, { keepValues: true }), done = useFormAction(finish);
-  const result = done.state.ok ? done.state.data : undefined;
+  const { state: sentState, pending: asking, onSubmit: ask } = useFormAction(start, { keepValues: true });
+  const { state: doneState, pending: checking, form, onSubmit: check } = useFormAction(finish);
+  const result = doneState.ok ? doneState.data : undefined;
   return (
     <section aria-labelledby="abha-check" className="mt-4 space-y-2 border-t pt-3 text-sm">
       <h3 id="abha-check" className="text-sm font-semibold">ABHA number check</h3>
       <p>{status}</p>
       {practice && <p className="hint">Practice mode: no message is sent and nothing is really checked with ABDM.</p>}
-      <form onSubmit={sent.onSubmit}>
-        <Button type="submit" size="sm" variant="outline" disabled={sent.pending}>{sent.pending ? "Asking…" : sent.state.ok ? "Send another code" : "Send a code to the patient's phone"}</Button>
+      <form onSubmit={ask}>
+        <Button type="submit" size="sm" variant="outline" disabled={asking}>{asking ? "Asking…" : sentState.ok ? "Send another code" : "Send a code to the patient's phone"}</Button>
       </form>
-      <Feedback state={sent.state} />
-      {sent.state.ok && sent.state.data && !result && (
-        <form ref={done.form} onSubmit={done.onSubmit} className="space-y-2">
-          <p role="status">{sent.state.data.hint}</p>
-          <input type="hidden" name="txnId" value={sent.state.data.txnId} />
+      <Feedback state={sentState} />
+      {sentState.ok && sentState.data && !result && (
+        <form ref={form} onSubmit={check} className="space-y-2">
+          <p role="status">{sentState.data.hint}</p>
+          <input type="hidden" name="txnId" value={sentState.data.txnId} />
           <label className="block max-w-xs">Code the patient received
             <input name="otp" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required className="field mt-1" />
           </label>
-          <Feedback state={done.state} />
-          <Button type="submit" size="sm" disabled={done.pending}>{done.pending ? "Checking…" : "Check the code"}</Button>
+          <Feedback state={doneState} />
+          <Button type="submit" size="sm" disabled={checking}>{checking ? "Checking…" : "Check the code"}</Button>
         </form>
       )}
       {result && (
