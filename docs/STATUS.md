@@ -84,8 +84,8 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | `bash scripts/test-upgrade.sh` | the 1.8 migration applied to a copy of the data on the 1.7 schema (1,436 rows, 8 accounts): no row lost or added, every prescription reads as before, nobody locked out |
 | `npm run build` | succeeds |
 | `scripts/smoke.mjs` | 105 of 105, run again on the 1.8.0 build |
-| Docker (run for 1.7.0, not repeated for 1.8.0 and its 21st migration) | image built; all 20 migrations applied on an empty database; app and database healthy; first administrator created; a staff page without sign-in redirects; removed afterwards. Nobody signed in to the containerised app this time |
-| `scripts/backup.sh` (last run for 1.6.0, not repeated for 1.7.0) | encrypted backup restored cleanly (16 migrations, audit receipt beside it) |
+| Docker (run again for 1.8.0) | image built; all 21 migrations applied on an empty database; app and database healthy; first administrator created; a staff page without sign-in redirects; removed afterwards. Nobody signed in to the containerised app this time |
+| `scripts/backup.sh` (run again for 1.8.0) | encrypted backup restored cleanly (21 migrations, audit receipt beside it) |
 | AI handover draft | run once with qwen3:8b on a fictional stay: 35 seconds, situation-background-assessment-recommendation form, times on the clinic's clock, one unsupported statement removed by the evidence check. One run is not a measurement of quality. |
 | `npm audit` | 0 known vulnerabilities |
 | Page timings in the browser test | main screens answered in 17 to 41 ms and loaded in under 100 ms, one user, local machine |
@@ -96,7 +96,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | Security review of the 1.5.0 code | 16 findings, none critical: 13 fixed, 1 partly, 2 open and documented; one more found by the browser tests and fixed; see [SECURITY.md](SECURITY.md) |
 | Review of the 1.6.0 code | two independent reviewers. Security: 10 findings (1 high, 4 medium, 5 low), all fixed. Correctness: findings fixed except one limit, closed in 1.7 (a dose charted late now carries the time it was given). A third reviewer read the fixes themselves (7 more findings) and a fourth read those fixes (3 more); all fixed; see [SECURITY.md](SECURITY.md) |
 | Review of the 1.7.0 code | one independent reviewer on the whole change: 8 findings (3 high, 5 medium), all fixed. A second on the fixes: 5 more (1 of them on the screen), all fixed. A third on those: 3 more (1 high: a name with "%" filed under another strength), all fixed; nobody independent has read those last three fixes; see [SECURITY.md](SECURITY.md) |
-| Review of the 1.8.0 code | one independent reviewer on reminder calls: 4 findings (the count included patients with no number; two desks could both record a call; a missing wording in the patient's access log; the note could not be typed in), all fixed; nobody independent has read those fixes |
+| Review of the 1.8.0 code | one independent reviewer on reminder calls: 4 findings (the count included patients with no number; two desks could both record a call; a missing wording in the patient's access log; the note could not be typed in), all fixed. A second reviewer confirmed the four fixes and found one fault in the new form (an outcome was preselected), fixed; nobody independent has read that last one-line fix |
 | Dictation with the real model | one recording sent from Chrome through the app to the local Whisper server: the right words in the note box in 11 seconds |
 | Real scans | `scripts/check-dicom-samples.ts`: 22 de-identified scans and 4 library files read; 5 files in forms the viewer does not read refused with the reason |
 | GitHub checks | run on the pull request; read the result there |
@@ -108,7 +108,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 - A screen reader used by a person; browsers other than Chrome; printing.
 - Phone usability by real staff (only that pages fit the screen).
 - An upgrade of a real installation. The four 1.7 migrations were applied to a copy of the development database on the 1.6 schema (1,387 rows, checked unchanged) and to empty databases; older versions were not.
-- The encrypted backup was not run again for 1.7.0 (20 migrations); the last run was 1.6.0 with 16. Docker was run for 1.7.0 after the pull request was opened.
+- Docker: nobody signed in to the containerised app (1.8.0 run: built, 21 migrations on an empty database, healthy, first administrator created, removed afterwards).
 - Refunds: nothing is sent to a bank or payment provider; a refund is a record that the money went back. No accountant has reviewed the credit-note and refund rules.
 
 ## Known limitations

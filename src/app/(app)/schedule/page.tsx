@@ -87,7 +87,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
                         : write && (
                           <ActionForm action={recordReminderAction.bind(null, a.id)} submit="Record call" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
                             <span className="pb-2">Reminder call: <a href={`tel:${phone.replace(/[^+\d]/g, "")}`} className="font-medium text-primary hover:underline">{phone}</a>{a.patient.preferredLanguage !== "en" ? ` · speaks ${LANGUAGES[a.patient.preferredLanguage] ?? a.patient.preferredLanguage}` : ""}</span>
-                            <select name="outcome" aria-label={`Outcome of the call to ${a.patient.firstName} ${a.patient.lastName}`} className="field w-auto">{Object.entries(REMINDER_OUTCOMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                            <select name="outcome" aria-label={`Outcome of the call to ${a.patient.firstName} ${a.patient.lastName}`} required defaultValue="" className="field w-auto"><option value="" disabled>What happened?</option>{Object.entries(REMINDER_OUTCOMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
                             <input name="note" maxLength={200} aria-label={`Note on the call to ${a.patient.firstName} ${a.patient.lastName}`} placeholder="Note (optional)" className="field w-56 max-w-full" />
                           </ActionForm>
                         )}

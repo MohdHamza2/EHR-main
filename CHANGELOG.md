@@ -4,11 +4,11 @@
 
 ### Added
 
-- **Reminder calls for appointments.** The schedule shows, for each booked visit that has not started, the patient's mobile number and language, and three buttons: spoke to the patient or family, left a message, no answer. Each attempt is kept with who made it and when; once the patient is reached the visit needs no more calls. Today's page links to the calls still to make for tomorrow. A patient who asked not to be telephoned is marked on their details and is never listed for a call. Nothing is sent by SMS or WhatsApp: that needs a messaging provider and the patient's consent to it.
+- **Reminder calls for appointments.** The schedule shows, for each booked visit that has not started, the patient's mobile number and language, and a small form: what happened (spoke to the patient or family, left a message, no answer; nothing is preselected) and an optional note. Each attempt is kept with who made it and when; once the patient is reached the visit needs no more calls. Today's page links to the calls still to make for tomorrow. A patient who asked not to be telephoned is marked on their details and is never listed for a call. Nothing is sent by SMS or WhatsApp: that needs a messaging provider and the patient's consent to it.
 
 ### Review
 
-One independent reviewer read the change and found four small faults, all fixed: tomorrow's count included patients with no mobile number, who cannot be called; two desks could both record the same call; the patient's own access log had no wording for a reminder call; the note on a call could not be typed in. Nobody independent has read those fixes. The reviewer found no new exposure of contact details: every role that sees the schedule already sees the patient list with numbers.
+One independent reviewer read the change and found four small faults, all fixed: tomorrow's count included patients with no mobile number, who cannot be called; two desks could both record the same call; the patient's own access log had no wording for a reminder call; the note on a call could not be typed in. A second reviewer then read those fixes, confirmed all four, and found one fault in the new form: "spoke to the patient" was preselected, so a hurried click could record an unanswered call as answered and take the patient off the list. The outcome is now a required choice with nothing preselected (browser test). Nobody independent has read that last one-line fix. The first reviewer found no new exposure of contact details: every role that sees the schedule already sees the patient list with numbers.
 
 ### Database
 
@@ -20,7 +20,7 @@ Lint and types clean; 367 unit tests; 70 of 70 database tests on a fresh databas
 
 ### Not verified
 
-Docker and the encrypted backup were not run again for this version. No front-desk staff have tried the call list.
+Docker and the encrypted backup were run after the pull request was opened (21 migrations on an empty database, healthy; backup restored cleanly), but nobody signed in to the containerised app. Codex could not review: its usage limit was reached. No front-desk staff have tried the call list.
 
 ## 1.7.0 (24 December 2026): the time a dose was really given, credit notes and refunds, pharmacy purchase orders
 

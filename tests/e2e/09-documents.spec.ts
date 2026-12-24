@@ -131,6 +131,8 @@ test("the front desk sees tomorrow's reminder calls, records each attempt, and d
   // from today's page the calls for tomorrow are one link away
   await desk.goto("/schedule");
   await desk.getByRole("link", { name: /reminder calls? to make for tomorrow/ }).click();
+  // nothing is preselected: a call cannot be recorded as answered by a hurried click
+  expect(await row.getByLabel(/Outcome of the call/).evaluate((e: HTMLSelectElement) => [e.value, e.checkValidity()])).toEqual(["", false]);
   await row.getByLabel(/Outcome of the call/).selectOption("NO_ANSWER");
   await row.getByRole("button", { name: "Record call" }).click();
   await expect(row.getByText(/Reminder calls: no answer \(Kavya Reddy/)).toBeVisible();
