@@ -49,7 +49,7 @@ model User {
   passwordResetAt   DateTime?
   totpResetById     String?
   totpResetAt       DateTime?
-  recoveryCodes String? // encrypted list of one-time codes for a lost phone
+  recoveryCodes     String? // encrypted list of one-time codes for a lost phone
 
   // Audit
   createdById String?
@@ -194,9 +194,9 @@ model Patient {
   communicationPreference CommunicationPreference @default(EMAIL)
 
   // Status
-  status    PatientStatus @default(ACTIVE)
-  deletedAt DateTime? // soft delete: clinical records are never hard-deleted
-  restricted Boolean  @default(false) // opening this chart needs a stated reason each time (see ChartAccessGrant)
+  status     PatientStatus @default(ACTIVE)
+  deletedAt  DateTime? // soft delete: clinical records are never hard-deleted
+  restricted Boolean       @default(false) // opening this chart needs a stated reason each time (see ChartAccessGrant)
 
   // Photo
   photoUrl String?
@@ -226,23 +226,24 @@ model Patient {
   portalUser User[]
 
   // Clinical
-  encounters    Encounter[]
-  observations  Observation[]
-  conditions    Condition[]
-  allergies     AllergyIntolerance[]
-  medications   MedicationRequest[]
-  documents     DocumentReference[]
-  appointments  Appointment[]
-  labResults    LabResult[]
-  labOrders     LabOrder[]
+  encounters     Encounter[]
+  observations   Observation[]
+  conditions     Condition[]
+  allergies      AllergyIntolerance[]
+  medications    MedicationRequest[]
+  documents      DocumentReference[]
+  appointments   Appointment[]
+  labResults     LabResult[]
+  labOrders      LabOrder[]
   unfiledResults UnfiledResult[]
+  labReports     LabReport[]
   imagingStudies ImagingStudy[]
-  notes         ClinicalNote[]
-  threads       MessageThread[]
-  immunizations Immunization[]
-  admissions    Admission[]
-  invoices      Invoice[]
-  referrals     Referral[]
+  notes          ClinicalNote[]
+  threads        MessageThread[]
+  immunizations  Immunization[]
+  admissions     Admission[]
+  invoices       Invoice[]
+  referrals      Referral[]
 
   @@index([mrn])
   @@index([lastName])
@@ -784,6 +785,19 @@ model MedicationRequest {
   administrations        MedicationAdministration[]
 
   // Notes
+  // Structured instruction (since 1.5). When these are filled in, the medicines round works from them and not from the words.
+  doseAmount       Float?
+  doseUnit         String?
+  route            String? // a code from lib/clinical/sig.ts
+  frequency        String? // a code from lib/clinical/sig.ts
+  scheduledTimes   String[] @default([]) // "08:00", in the clinic's time
+  asNeeded         Boolean  @default(false)
+  minIntervalHours Int?
+  durationDays     Int?
+  genericName      String? // the active ingredient, as recognised or as the prescriber stated it
+  highAlert        Boolean? // decided when it was prescribed; empty on older prescriptions
+  highAlertBasis   String? // how that was decided, shown to the ward
+
   note String?
 
   // Metadata
@@ -1348,11 +1362,11 @@ model Admission {
   summaryAiDrafted Boolean   @default(false)
   followUp         String?
 
-  transfers BedTransfer[]
-  doses     MedicationAdministration[]
+  transfers  BedTransfer[]
+  doses      MedicationAdministration[]
   doseChecks DoseCheck[]
-  fluids    FluidEntry[]
-  handovers Handover[]
+  fluids     FluidEntry[]
+  handovers  Handover[]
 
   @@index([status])
   @@index([patientId])
@@ -1555,14 +1569,14 @@ model Referral {
   patientId String
   patient   Patient @relation(fields: [patientId], references: [id])
 
-  specialty    String
-  toName       String? // the doctor or hospital, when known
-  urgency      String  @default("ROUTINE") // ROUTINE | URGENT
-  reason       String
-  letter       String
-  aiDrafted    Boolean @default(false)
-  status       String  @default("SENT") // SENT | COMPLETED | CANCELLED
-  outcome      String? // what came back
+  specialty String
+  toName    String? // the doctor or hospital, when known
+  urgency   String  @default("ROUTINE") // ROUTINE | URGENT
+  reason    String
+  letter    String
+  aiDrafted Boolean @default(false)
+  status    String  @default("SENT") // SENT | COMPLETED | CANCELLED
+  outcome   String? // what came back
 
   referredById   String?
   referredByName String
@@ -1584,4 +1598,74 @@ model ChartAccessGrant {
   expiresAt DateTime
 
   @@index([patientId, userId, expiresAt])
+}
+
+/// A change to an account that one person asked for and a second person must confirm: a new account,
+/// a password reset, or removing two-step sign-in. Nobody holds a whole one-time password alone.
+model AccountRequest {
+  id     String @id @default(cuid())
+  userId String
+  kind   String // CREATE | PASSWORD | TWO_STEP
+
+  requestedById   String
+  requestedByName String
+  requestedAt     DateTime @default(now())
+
+  passwordHash String? // PASSWORD: becomes the account's password when confirmed
+  sealedHalf   String? // second half of the one-time password: shown once to whoever confirms, then removed
+  openKey      String? @unique // "<user>:<kind>" while open, so an account has one open request of a kind
+
+  decidedById   String?
+  decidedByName String?
+  decidedAt     DateTime?
+  outcome       String? // CONFIRMED | REFUSED | WITHDRAWN | EXPIRED
+
+  @@index([decidedAt, requestedAt])
+  @@index([userId, kind])
+}
+
+/// The clinic's own list of medicine names: what a brand or local name contains and whether the clinic treats it as
+/// high-alert. A name the system does not recognise is handled as high-alert until someone adds it here.
+model MedicineName {
+  id          String   @id @default(cuid())
+  name        String   @unique // lower case, without strength or form
+  generic     String
+  highAlert   Boolean  @default(false)
+  source      String   @default("clinic") // "clinic", or the name of the file it was loaded from
+  addedByName String
+  addedAt     DateTime @default(now())
+}
+
+/// A laboratory report in words: a culture with its organisms and sensitivities, a microscopy report, or any
+/// result that is not one number. Kept whole, never interpreted, and waits for a physician to read it.
+model LabReport {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+  orderId   String?
+
+  kind     String // CULTURE | MICROSCOPY | NARRATIVE
+  testName String
+  specimen String?
+  status   String  @default("FINAL") // PRELIMINARY | FINAL | CORRECTED
+  text     String // the report as the laboratory wrote it
+  isolates Json    @default("[]") // [{ organism, quantity?, susceptibilities: [{ antibiotic, result, mic? }] }]
+  flagged  Boolean @default(false) // an organism was named, or the laboratory marked it abnormal
+
+  collectedAt   DateTime?
+  reportedAt    DateTime  @default(now())
+  performingLab String?
+  sourceKey     String?   @unique // "<message>|<laboratory>|<patient>|<place in the message>": a repeat adds nothing
+
+  recordedById   String?
+  recordedByName String
+
+  acknowledgedAt     DateTime?
+  acknowledgedById   String?
+  acknowledgedByName String?
+  acknowledgeNote    String?
+
+  @@index([acknowledgedAt, reportedAt])
+  @@index([patientId, reportedAt])
 }

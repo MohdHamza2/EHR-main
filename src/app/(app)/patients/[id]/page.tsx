@@ -23,7 +23,9 @@ import { DicomViewer } from "@/components/chart/dicom-viewer";
 import { speechReady } from "@/lib/ai/speech";
 import { RESTRICTED } from "@/server/access";
 import { freeBeds, staysOf } from "@/server/inpatient";
-import { unfiledHistory, unfiledResults } from "@/server/lab";
+import { reportsFor, unfiledHistory, unfiledResults } from "@/server/lab";
+import { REPORT_TESTS } from "@/lib/labReport";
+import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
@@ -311,7 +313,7 @@ function MedicationsTab({ chart, actor }: TabProps) {
 }
 
 async function ResultsTab({ chart, actor }: TabProps) {
-  const [unfiled, dealtWith] = await Promise.all([unfiledResults(actor, chart.id), unfiledHistory(actor, chart.id)]);
+  const [{ rows: unfiled }, dealtWith, reports] = await Promise.all([unfiledResults(actor, chart.id), unfiledHistory(actor, chart.id), reportsFor(actor, chart.id)]);
   return (
     <div className="space-y-4">
       {(can(actor, "labs:order") || chart.labOrders.length > 0) && (
@@ -339,7 +341,7 @@ async function ResultsTab({ chart, actor }: TabProps) {
               <fieldset>
                 <legend className="label">Order tests</legend>
                 <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
-                  {LAB_TESTS.map((t) => <label key={t.name} className="flex items-center gap-2"><input type="checkbox" name="tests" value={t.name} /> {t.name}</label>)}
+                  {[...LAB_TESTS.map((t) => t.name), ...REPORT_TESTS].map((t) => <label key={t} className="flex items-center gap-2"><input type="checkbox" name="tests" value={t} /> {t}</label>)}
                 </div>
               </fieldset>
               <div className="grid gap-3 sm:grid-cols-3">
@@ -366,6 +368,13 @@ async function ResultsTab({ chart, actor }: TabProps) {
               <div><label className="label" htmlFor="high">Range high</label><input id="high" name="high" type="number" step="any" className="field" /></div>
             </div>
           </ActionForm>
+        </section>
+      )}
+      {reports.length > 0 && (
+        <section className="panel space-y-3" aria-labelledby="reports">
+          <h2 id="reports">Cultures, microscopy and reports in words ({reports.length})</h2>
+          <p className="hint">Shown as the laboratory reported them. Sensitive, intermediate and resistant are the laboratory&apos;s own reading; nothing here is interpreted by the system.</p>
+          {reports.map((r) => <LabReportCard key={r.id} report={r} canRead={can(actor, "labs:acknowledge")} />)}
         </section>
       )}
       <section className="panel overflow-x-auto" aria-labelledby="all-results">
@@ -487,6 +496,7 @@ function NotesTab({ chart, actor }: TabProps) {
                   <dl className="mt-3 space-y-2 text-sm">
                     {(["subjective", "objective", "assessment", "plan"] as const).map((s) => n[s] && <div key={s}><dt className="font-medium capitalize">{s}</dt><dd className="whitespace-pre-wrap">{n[s]}</dd></div>)}
                     {n.patientSummary && <div><dt className="font-medium">Summary for the patient</dt><dd className="whitespace-pre-wrap">{n.patientSummary}</dd></div>}
+                    {n.status === "SIGNED" && <div><Link href={`/patients/${chart.id}/visit/${n.id}`} className="font-medium text-primary hover:underline">Print the visit summary for the patient</Link></div>}
                   </dl>
                   {n.status === "DRAFT" && (
                     <div className="mt-3 flex gap-2">

@@ -22,7 +22,7 @@ export default async function TodayPage() {
   const [appointments, sick, results, threads] = await Promise.all([
     can(actor, "schedule:read") ? listAppointments(actor, today()) : [],
     clinical ? deterioratingPatients(actor) : [],
-    clinical ? unacknowledgedResults(actor) : [],
+    clinical ? unacknowledgedResults(actor).then((r) => ({ rows: r.rows, total: r.total })) : { rows: [], total: 0 },
     can(actor, "messages:staff") ? inbox(actor) : [],
   ]);
   const urgent = threads.filter((t) => t.priority === "EMERGENCY" || t.priority === "URGENT");
@@ -59,9 +59,9 @@ export default async function TodayPage() {
           <section className="panel" aria-labelledby="results">
             <h2 id="results">Abnormal results nobody has acknowledged</h2>
             <p className="hint mb-3">Critical first, then oldest. A result stays here until a physician acknowledges it.</p>
-            {results.length === 0 ? <Empty>Every abnormal result has been acknowledged.</Empty> : (
+            {results.rows.length === 0 ? <Empty>Every abnormal result has been acknowledged.</Empty> : (
               <ul className="divide-y">
-                {results.slice(0, 6).map((r) => (
+                {results.rows.slice(0, 6).map((r) => (
                   <li key={r.id} className="flex items-center justify-between gap-3 py-2">
                     <div>
                       <Link href={`/patients/${r.patient.id}?tab=results`} className="font-medium text-primary hover:underline">{r.patient.firstName} {r.patient.lastName}</Link>
@@ -72,7 +72,7 @@ export default async function TodayPage() {
                 ))}
               </ul>
             )}
-            {results.length > 6 && <Link href="/results" className="mt-2 inline-block text-sm font-medium text-primary hover:underline">See all {results.length}</Link>}
+            {results.total > 6 && <Link href="/results" className="mt-2 inline-block text-sm font-medium text-primary hover:underline">See all {results.total}</Link>}
           </section>
         </div>
       )}

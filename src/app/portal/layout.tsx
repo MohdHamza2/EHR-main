@@ -24,7 +24,7 @@ export default async function PortalLayout({ children }: { children: React.React
         <Nav row items={[{ href: "/portal", label: "My record" }, { href: "/portal/messages", label: "Messages", count: unread, urgent: true }, { href: "/portal/appointments", label: "Appointments" }, { href: "/portal/bills", label: "Bills" }, { href: "/portal/access", label: "Who has seen my record" }]} />
       </header>
       <main>{children}</main>
-      <footer className="hint mt-8 border-t pt-3 text-xs">In an emergency call {BRAND.emergencyNumber}. This portal is not monitored around the clock.</footer>
+      <footer className="hint mt-8 border-t pt-3 text-xs print:hidden">In an emergency call {BRAND.emergencyNumber}. This portal is not monitored around the clock.</footer>
     </div>
   );
 }

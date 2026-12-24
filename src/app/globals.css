@@ -72,8 +72,13 @@
     font-size: 11pt;
   }
   .print-sheet li,
-  .print-sheet tr {
+  .print-sheet tr,
+  .print-sheet dl,
+  .print-sheet footer {
     break-inside: avoid;
+  }
+  .print-sheet h2 {
+    break-after: avoid;
   }
 }
 @page {

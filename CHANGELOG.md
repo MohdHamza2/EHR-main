@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.5.0 (24 December 2026): two people for every account change, prescriptions written as fields, laboratory reports in words, printed papers
+
+Branch `feat/safe-accounts-structured-care`, on top of 1.4.0. Nothing from 1.4.0 was removed; every earlier test still passes, some with new wording.
+
+### Added
+
+- **Two people for every account change.** A new account, a password reset and removing two-step sign-in are asked for by an administrator and confirmed, on the new *Account requests* page, by a different administrator or a physician. The one-time password is made in two halves: one for the person who asked, one for the person who confirmed. A new account cannot sign in until it is confirmed; a request lapses after 72 hours; refusing and withdrawing are recorded. A clinic with a single administrator and no physician can still start: that person acts alone and the audit log says so.
+- **A written recovery process** for a forgotten password and a lost phone ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), "Accounts and recovery"): own recovery codes first, then a two-person reset, then a script on the server when nobody can be reached.
+- **Prescriptions written as fields.** Dose, unit, route, how often, times of day, "only when needed" with a least interval, and number of days. The prescriber reads the sentence it becomes before saving; fields that disagree are refused. On a ward the round follows the times of day, and a course stops being due when its days are over. A prescription can still be written in words.
+- **An unknown medicine name is questioned, not waved through.** A name the safety rules and the clinic's list do not know makes the prescriber say what it contains and whether it is high-alert. On a ward, a name nobody has classified is handled as high-alert. The published high-alert classes always count and cannot be answered away. The allergy and interaction checks read a brand as its ingredients.
+- **The clinic's own medicine list** (Pharmacy, Medicine names): brand and local names, what each contains, and whether this clinic treats it as high-alert. Kept by pharmacists and physicians, every change audited. `scripts/import-medicine-names.ts` loads a licensed list from a CSV file. No brand list ships with the product.
+- **Laboratory reports in words.** A culture, a microscopy report or any result that is not a number is filed whole (up to 8,000 characters), one report for each test requested, with each organism and the sensitivities the laboratory reported for it, exactly as sent. A physician marks each report read, once, with what was done. The bench can type a report against an order. Ten report tests can be ordered.
+- **Results lists with no ceiling.** Abnormal results, reports and unfiled results are shown 50 at a time with their true totals and the age of the oldest; the limit of 100 is gone.
+- **Printed papers on one layout**: visit summary, discharge summary, bill or receipt, and the prescription, for staff from the record and for the patient from the portal. Clinic address, phone and registration number are optional settings. The visit summary carries only the text written for the patient.
+- **A Hindi or Telugu dosing line** on the printed prescription, for prescriptions written as fields, built from fixed phrases and printed beside the English. The sheet says the phrases have not been reviewed by a native-speaking clinician. Free text is never translated.
+- **An upgrade test** (`scripts/test-upgrade.sh`): the new migration applied to a copy of the previous version's data, with a check that no row was lost or changed.
+
+### Changed
+
+- **Two-step sign-in is required for staff unless switched off** (`REQUIRE_STAFF_2FA=false`). It was opt-in.
+- The high-alert list gained epidural and intrathecal routes, chemotherapy, anaesthetics, injected sedatives, aminoglycosides and calcium, hypertonic sodium chloride, more brand names and five more opioids. A medicine that is high-alert when injected is handled as injected when nobody wrote how it is given.
+- A preliminary number from a laboratory is marked preliminary and never closes the order. A number the laboratory did not give as one (">14") still waits on the unfiled list.
+- At the bedside every allergy alert is looked at, not the first; a dose given in an earlier stay counts.
+
+### Security
+
+- A sixth independent review read the 1.5.0 code: no critical findings, 4 high, 4 medium, 8 low; 13 fixed, 1 partly, 2 open and documented. It found no way for one administrator to open or take over an account alone once a second person exists. Details in [docs/SECURITY.md](docs/SECURITY.md).
+- The browser tests found that the second half of a one-time password vanished from the page with the request it belonged to. Fixed before release.
+- Review of the pull request: when one laboratory message reported two tests, the second was filed with the first one's specimen. Each specimen now stays with the test it was sent under, and one sent under a sensitivity panel goes to that panel's culture (found by an independent review of the first fix). Fixed before release.
+- The automated checks now start the app as installed and confirm that staff without two-step sign-in are held at their account page, before checking every role's access with the requirement off (the demo accounts have no authenticator).
+
+### Needs the owner
+
+- A licensed list of Indian medicine names (NRCeS Common Drug Codes for India) needs a registration and a licence in your name: [docs/OWNER-DECISIONS.md](docs/OWNER-DECISIONS.md), item 5. Nothing waits on it.
+
 ## 1.4.0 (23 December 2026): closing the loop on results, high-alert medicines and account resets
 
 Branch `feat/closed-loop-safety`, on top of 1.3.0. Nothing from 1.3.0 was removed; every earlier test still passes.

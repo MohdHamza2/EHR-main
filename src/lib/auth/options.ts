@@ -48,6 +48,12 @@ export const authOptions: NextAuthOptions = {
           await record("failure", email, null, "unknown or inactive account");
           return null;
         }
+        // An account an administrator made is closed until a second person has confirmed it.
+        const made = await db.accountRequest.findFirst({ where: { userId: user.id, kind: "CREATE" }, orderBy: { requestedAt: "desc" }, select: { outcome: true } });
+        if (made && made.outcome !== "CONFIRMED") {
+          await record("failure", email, user, "account not confirmed by a second person");
+          return null;
+        }
         if (isLocked(user)) {
           await record("failure", email, user, "account locked");
           return null;

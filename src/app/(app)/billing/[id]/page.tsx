@@ -7,7 +7,6 @@ import { invoiceNumber, rupees } from "@/lib/money";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, INVOICE_LABEL as STATUS_LABEL, INVOICE_TONE as STATUS_TONE, Pill } from "@/components/tone";
-import { PrintButton } from "@/components/rate-ai";
 import { addLineAction, addSuggestedLineAction, issueInvoiceAction, recordPaymentAction, removeLineAction, voidInvoiceAction } from "@/app/actions";
 import { getInvoice, METHODS, priceList } from "@/server/billing";
 
@@ -29,7 +28,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
       <article className="panel space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div><p className="text-sm font-semibold text-primary">{BRAND.name}</p><h1>Invoice {invoiceNumber(inv.seq)}</h1></div>
-          <span className="flex items-center gap-2"><Pill tone={STATUS_TONE[inv.status]}>{STATUS_LABEL[inv.status]}</Pill>{!draft && <PrintButton />}</span>
+          <span className="flex items-center gap-2"><Pill tone={STATUS_TONE[inv.status]}>{STATUS_LABEL[inv.status]}</Pill>{!draft && <Link href={`/billing/${inv.id}/print`} className="no-print rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-muted">{inv.status === "PAID" ? "Print receipt" : "Print bill"}</Link>}</span>
         </div>
         <p className="text-sm">{p.firstName} {p.lastName} · MRN {p.mrn} · born {formatDate(p.dateOfBirth)}</p>
         <p className="hint">{inv.issuedAt ? `Issued ${formatDate(inv.issuedAt)}` : `Started ${formatDate(inv.createdAt)}`} by {inv.createdByName}{inv.status === "VOID" ? ` · cancelled ${formatDate(inv.voidedAt)}: ${inv.voidReason}` : ""}</p>

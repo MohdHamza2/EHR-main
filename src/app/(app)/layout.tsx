@@ -26,6 +26,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     (can(actor, "billing:manage") || can(actor, "billing:prices")) && { href: "/billing", label: "Billing" },
     can(actor, "knowledge:read") && { href: "/knowledge", label: "Reference library" },
     can(actor, "ai:monitor") && { href: "/ai", label: "AI quality" },
+    can(actor, "users:approve") && (counts.accountRequests || can(actor, "users:manage")) && { href: "/approvals", label: "Account requests", count: counts.accountRequests },
     can(actor, "users:manage") && { href: "/admin", label: "Administration" },
   ].filter(Boolean) as NavItem[];
 

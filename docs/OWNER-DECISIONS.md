@@ -1,6 +1,6 @@
-# Four decisions that need the owner
+# Decisions that need the owner
 
-Everything else in the project proceeds without you. These four need a person: a download you approve, terms you accept, or a registration in your name. Nothing here has been downloaded, accepted or registered on your behalf.
+Everything else in the project proceeds without you. These need a person: a download you approve, terms you accept, or a registration in your name. Nothing here has been downloaded, accepted or registered on your behalf.
 
 Researched on 23 December 2026 from the publishers' own pages. Sizes and versions change: read the linked page before acting. Items marked *unverified* came from third-party sources or could not be confirmed on an official page.
 
@@ -93,3 +93,29 @@ Researched on 23 December 2026 from the publishers' own pages. Sizes and version
 1. Register at https://sbxai.abdm.gov.in in the organisation's name.
 2. When the client id and secret arrive, put them in `.env` as `ABDM_CLIENT_ID` and `ABDM_CLIENT_SECRET` yourself (never paste them into chat).
 3. Tell me they are set. I then build M1 against the sandbox and report what passes.
+
+---
+
+## 5. A licensed list of Indian medicine names (added in 1.5, optional)
+
+**Why it matters.** Since 1.5 a prescription whose medicine name the system does not recognise is questioned: the prescriber is asked for the active ingredient and whether it is high-alert, and on a ward an unclassified name is handled as high-alert. The system recognises generic names from its own safety rules and from the list the clinic keeps under Pharmacy → Medicine names. It ships with **no** list of Indian brand names, because no openly licensed one was found.
+
+**What was looked at** (23 December 2026):
+
+| Source | Finding |
+| --- | --- |
+| NRCeS "Common Drug Codes for India" (National Resource Centre for EHR Standards, C-DAC Pune) | The official mapping of Indian brands to ingredients, built on SNOMED CT. Free in India, but only after you register and accept the SNOMED CT Affiliate Licence. **Recommended.** |
+| Brand lists on Kaggle and GitHub | Scraped from pharmacy websites; no licence to reuse them. Not used. |
+| WHO ATC/DDD index, CDSCO lists, National Formulary of India | Copyright or no reuse licence; ATC needs a paid licence for use in software. Not used. |
+| RxNorm (US National Library of Medicine) | Free for its prescribable content, but covers medicines sold in the United States, not Indian brands. Not used. |
+
+**Cost.** None for use within India, a SNOMED member country. *Unverified*: the time the registration takes.
+
+**Implication.** The licence is in your organisation's name and has conditions on redistribution, so the data file must not be committed to this repository or passed on.
+
+**Your steps:**
+1. Register at https://www.nrces.in (the registration leads to the SNOMED CT licensing service) and accept the Affiliate Licence yourself.
+2. Download the Common Drug Codes for India release to this computer, outside the project folder.
+3. Tell me where the file is. I turn it into the three columns the importer takes (`name,generic,high_alert`) and you run `npx tsx --env-file=.env scripts/import-medicine-names.ts <file.csv>`; the import is written to the audit log.
+
+**Until then** nothing is blocked: the pharmacist adds names by hand as they come up, each addition is logged, and unknown names stay safe by default.

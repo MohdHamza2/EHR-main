@@ -16,13 +16,26 @@ How to run Sanativa on one server. Read [SECURITY.md](SECURITY.md) and the "Need
    | `FIRST_ADMIN_EMAIL` | the email of the first administrator (needed once, on a new installation) |
 
 3. `docker compose up -d --build`
-4. `docker compose logs app` shows the first administrator's one-time password once. Sign in, change it, turn on two-step sign-in, and create the other accounts from Administration. Create a second administrator for a second person: one administrator cannot reset both the password and the two-step sign-in of the same account (if there is only one, `scripts/reset-two-factor.ts` on the server is the way out).
+4. `docker compose logs app` shows the first administrator's one-time password once. Sign in, change it, turn on two-step sign-in, and create the other accounts from Administration. Two-step sign-in is required for staff unless `REQUIRE_STAFF_2FA=false` is set, which the System tab then shows as a warning. Create a second administrator, or a physician, early: from then on a new account, a password reset and removing two-step sign-in each need a second person to confirm (see "Accounts and recovery" below).
 5. `docker compose exec ollama ollama pull qwen3:8b` downloads the default AI model (about 5 GB, once). Without it everything works except the AI drafts.
 6. Put a TLS-terminating reverse proxy (Caddy or nginx) in front of port 3000. The app listens only on the server itself.
 
 The app applies database migrations each time it starts. `GET /api/health` answers `{"status":"ok"}` when the app and database are up; Docker uses it as the health check.
 
-Optional settings, all off when empty: `REQUIRE_STAFF_2FA=true` (every staff account must set up two-step sign-in), `HL7_API_KEY` (inbound laboratory interface) and `DICOMWEB_API_KEY` (inbound imaging interface), both described in [INTEROPERABILITY.md](INTEROPERABILITY.md), `AI_STT_URL` and `AI_STT_MODEL` (dictation through any OpenAI-compatible speech service such as a local Whisper server), `AI_VISION_MODEL` (imaging drafts, see [RADIOLOGY.md](RADIOLOGY.md)), `APP_PORT`.
+Optional settings, all off when empty: `CLINIC_ADDRESS`, `CLINIC_PHONE` and `CLINIC_REGISTRATION` (printed at the top of prescriptions, visit and discharge summaries and bills), `HL7_API_KEY` (inbound laboratory interface) and `DICOMWEB_API_KEY` (inbound imaging interface), both described in [INTEROPERABILITY.md](INTEROPERABILITY.md), `AI_STT_URL` and `AI_STT_MODEL` (dictation through any OpenAI-compatible speech service such as a local Whisper server), `AI_VISION_MODEL` (imaging drafts, see [RADIOLOGY.md](RADIOLOGY.md)), `APP_PORT`.
+
+## Accounts and recovery
+
+Since 1.5 no one person can open or take over an account.
+
+- **A new account** cannot sign in until a different administrator or a physician confirms it under *Account requests*. The one-time password is in two halves: the administrator who asked sees the first, the person who confirms sees the second, and the new colleague types both together and then chooses their own password.
+- **A forgotten password** is reset the same way: asked for by an administrator, confirmed by a second person, two halves. The old password keeps working until the request is confirmed.
+- **A lost phone.** First, the person uses one of their own recovery codes (shown once when two-step sign-in is set up). If they have none, an administrator asks for two-step sign-in to be removed and a second person confirms; the person then sets it up again at next sign-in.
+- A request lapses after 72 hours. The person who asked can withdraw it; the second person can refuse it. Every request, confirmation and refusal is in the audit log.
+- **Only one administrator and no physician yet** (a new installation): that administrator acts alone, and the audit log records that no second person existed. The older rule still applies there: the same administrator cannot reset both the password and two-step sign-in of one account.
+- **Nobody can be reached to confirm** (the only other administrator has left): on the server, `npx tsx --env-file=.env scripts/confirm-account-request.ts <email>` confirms the open request for that account and prints the second half. `scripts/reset-two-factor.ts <email>` removes two-step sign-in directly. Both need access to the server and both are written to the audit log.
+
+There is no reset by email or SMS: the system sends no messages, so a reset always passes through two members of staff who know the person.
 
 ## Without Docker
 
@@ -54,6 +67,8 @@ Run it every night from the server's scheduler, keep the files on an encrypted d
 Monitoring and alerting beyond the health address, log shipping, automatic failover, a second site, and the off-site copy of backups. These are on the roadmap and are the operator's responsibility until then.
 
 ## What was run
+
+For 1.5.0 (24 December 2026) the image was built again and started with PostgreSQL the same way, under its own project name: all 13 migrations applied on an empty database and the three new tables exist, the health check passed, the first administrator was created once (still one account after a restart), two-step sign-in was required by default, a signed-out visit to the account-requests page was sent to sign-in, and the laboratory interface refused a wrong key (401) and, with the right key, a culture for a patient it could not match (400). The containers and their volume were then removed. The AI container and a TLS proxy were again not run, and nobody signed in to the containerised app.
 
 For 1.4.0 the image was built again and started with PostgreSQL the same way: all 12 migrations applied on an empty database, the health check passed, the first administrator was created once, an unauthenticated page redirected to sign-in, and the laboratory interface refused a wrong key and an unmatched patient. The AI container and a TLS proxy were again not run.
 

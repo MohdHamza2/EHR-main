@@ -110,17 +110,57 @@ const ALIASES: Record<string, string[]> = {
 
 /** "Tab. Dolo 650 mg BD" -> ["paracetamol"]; "Amoxicillin 500mg" -> ["amoxicillin"]. */
 export function ingredients(raw: string): string[] {
+  // Each part of a combination is read on its own, so "Paracetamol 500 mg + Phenytoin 100 mg" is two medicines and
+  // not only the first. After a slash, "per dose" and "per 5 mL" are part of a strength, not another medicine.
+  return [...new Set(raw.split("+").flatMap((part) => part.split("/").flatMap((p, i) => (i > 0 && PER_UNIT.test(p.trim().toLowerCase()) ? [] : oneIngredient(p)))))];
+}
+const PER_UNIT = /^(\d|(m?l|k?g|mg|mcg|iu|units?|doses?|day|hours?|hrs?|h|puffs?|actuations?|sprays?|drops?|tab(let)?s?|cap(sule)?s?|vials?|amp(oule)?s?|sachets?|w|v)\b)/;
+function oneIngredient(raw: string): string[] {
   const name = raw
     .toLowerCase()
     .replace(/^\s*(tab|tablet|cap|capsule|inj|injection|syp|syrup)\.?\s+/, "")
     .replace(/[\s(,]*\d.*$/, "") // drop strength and everything after it
     .replace(/\s+(tablet|capsule|injection|syrup|sr|xr|er|cr)s?$/, "")
     .trim();
-  if (!name) return [];
-  if (ALIASES[name]) return ALIASES[name];
-  if (/[+/]/.test(name)) return name.split(/\s*[+/]\s*/).flatMap(ingredients);
-  return [name];
+  return name ? (ALIASES[name] ?? [name]) : [];
 }
+/** The generic names in one of the classes above, for tests that hold two lists against each other. */
+export const membersOf = (cls: string): string[] => CLASSES[cls] ?? [];
+
+/**
+ * The name the safety checks read when someone has said what a brand contains (the prescriber, or the clinic's
+ * medicine list): its active ingredients as well as the written name, so an interaction or allergy is not missed
+ * because the prescription carries a brand. Without a stated ingredient the written name is returned unchanged.
+ */
+export const nameForChecks = (written: string, generic?: string | null) =>
+  (generic && [...new Set([...generic.split(/[+/,]/).flatMap(ingredients), ...ingredients(written)])].join(" + ")) || written;
+
+/**
+ * Generic names in everyday primary-care use that no rule above mentions, so that prescribing one is not met with
+ * "this name is not recognised". International nonproprietary names are public property (WHO INN Programme).
+ * Being here says only "this is a known generic": the high-alert classes in nursing.ts are still checked first.
+ * Deliberately absent, so the prescriber or the clinic's list decides: medicines with a narrow margin of safety
+ * (digoxin, lithium, phenytoin, carbamazepine, valproate, theophylline, colchicine) and oxytocin.
+ */
+export const COMMON_GENERICS = [
+  "cetirizine", "levocetirizine", "loratadine", "fexofenadine", "montelukast", "salbutamol", "levosalbutamol", "ipratropium", "budesonide", "formoterol", "salmeterol", "fluticasone", "beclometasone",
+  "prednisolone", "methylprednisolone", "dexamethasone", "hydrocortisone", "betamethasone", "rabeprazole", "ranitidine", "famotidine", "metoclopramide", "loperamide", "lactulose", "bisacodyl", "simethicone", "sucralfate",
+  "clavulanic acid", "clavulanate", "metronidazole", "tinidazole", "nitrofurantoin", "fluconazole", "albendazole", "mebendazole", "ivermectin", "sitagliptin", "vildagliptin", "linagliptin", "dapagliflozin", "empagliflozin",
+  "levothyroxine", "carbimazole", "folic acid", "ferrous sulfate", "ferrous fumarate", "calcium carbonate", "cholecalciferol", "cyanocobalamin", "methylcobalamin", "pyridoxine", "thiamine", "ascorbic acid", "zinc", "zinc sulfate", "oral rehydration salts",
+  "gabapentin", "pregabalin", "levetiracetam", "tamsulosin", "finasteride", "allopurinol", "febuxostat", "chlorhexidine", "mupirocin", "clotrimazole", "miconazole", "permethrin", "calamine", "povidone iodine", "silver sulfadiazine",
+  "drotaverine", "dicyclomine", "hyoscine", "tranexamic acid", "acetylcysteine", "ambroxol", "bromhexine", "dextromethorphan", "guaifenesin", "xylometazoline",
+] as const;
+
+/**
+ * True when every ingredient of the written name is one these rules know: a generic name in a class above, or a
+ * brand name they map to one. Used to tell a medicine the system can classify from a name it has never seen.
+ */
+export function recognised(raw: string): boolean {
+  const known = (KNOWN ??= new Set([...Object.values(CLASSES).flat(), ...Object.values(ALIASES).flat(), ...Object.keys(PREGNANCY_AVOID), ...Object.keys(PREGNANCY_DRUGS), ...COMMON_GENERICS]));
+  const ings = ingredients(raw);
+  return ings.length > 0 && ings.every((i) => known.has(i));
+}
+let KNOWN: Set<string> | undefined;
 
 const inClass = (ings: string[], cls: string) => ings.filter((i) => CLASSES[cls]?.includes(i));
 const is = (ings: string[], ...names: string[]) => ings.filter((i) => names.includes(i));

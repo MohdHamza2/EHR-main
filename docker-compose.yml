@@ -30,9 +30,12 @@ services:
       NEXTAUTH_URL: ${NEXTAUTH_URL:?set NEXTAUTH_URL in .env}
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?set NEXTAUTH_SECRET in .env}
       DATA_KEY: ${DATA_KEY:?set DATA_KEY in .env}
-      REQUIRE_STAFF_2FA: ${REQUIRE_STAFF_2FA:-false}
+      REQUIRE_STAFF_2FA: ${REQUIRE_STAFF_2FA:-true}
       FIRST_ADMIN_EMAIL: ${FIRST_ADMIN_EMAIL:-} # a new, empty installation creates this administrator and prints a one-time password in "docker compose logs app"
       HL7_API_KEY: ${HL7_API_KEY:-} # empty = the inbound laboratory interface is off
+      CLINIC_ADDRESS: ${CLINIC_ADDRESS:-}
+      CLINIC_PHONE: ${CLINIC_PHONE:-}
+      CLINIC_REGISTRATION: ${CLINIC_REGISTRATION:-}
       DICOMWEB_API_KEY: ${DICOMWEB_API_KEY:-} # empty = the inbound imaging interface is off
       AI_STT_URL: ${AI_STT_URL:-} # empty = dictation is off; any OpenAI-compatible speech service, e.g. a local whisper server
       AI_STT_MODEL: ${AI_STT_MODEL:-whisper-1}

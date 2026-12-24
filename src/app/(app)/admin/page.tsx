@@ -35,7 +35,7 @@ async function Users() {
     <div className="space-y-4">
       <section className="panel" aria-labelledby="add-user">
         <h2 id="add-user">Add a person</h2>
-        <p className="hint mb-3">They get a one-time temporary password and must choose their own at first sign-in. For a patient portal account, enter the patient&apos;s MRN.</p>
+        <p className="hint mb-3">A new account, a password reset and removing two-step sign-in each need a second person: another administrator or a physician confirms it under <Link href="/approvals" className="font-medium text-primary hover:underline">Account requests</Link>. You are shown the first half of the one-time password and they are shown the second, so nobody can open or take over an account alone. For a patient portal account, enter the patient&apos;s MRN.</p>
         <ActionForm action={createUserAction} submit="Create account">
           <div className="grid gap-3 sm:grid-cols-4">
             <div><label className="label" htmlFor="name">Full name</label><input id="name" name="name" required className="field" autoComplete="off" /></div>
@@ -60,6 +60,9 @@ async function Users() {
                   {u.lockedUntil && u.lockedUntil > new Date() && <Pill tone="red">locked</Pill>}
                   {u.mustChangePassword && <Pill tone="amber">temporary password</Pill>}
                   {u.totpEnabledAt && <Pill tone="green">two-step</Pill>}
+                  {u.unconfirmed && <Pill tone="amber">not confirmed: cannot sign in</Pill>}
+                  {u.openedByOne && <span title="This account can confirm account requests, and no second person confirmed it when it was opened. Check that it belongs to the person named."><Pill tone="slate">opened by one person</Pill></span>}
+                  {u.waiting.length > 0 && <Pill tone="amber">waiting for a second person</Pill>}
                 </td>
                 <td className="space-x-2 text-right">
                   <ActionButton action={resetPasswordAction.bind(null, u.id)} confirm={`Reset the password for ${u.name}?`}>Reset password</ActionButton>
@@ -70,7 +73,7 @@ async function Users() {
             ))}
           </tbody>
         </table>
-        <p className="hint mt-3">A reset shows the new temporary password in green under the button. It is shown once.</p>
+        <p className="hint mt-3">A reset shows your half of the one-time password in green under the button. It is shown once, and the old password keeps working until a second person confirms.</p>
       </section>
     </div>
   );
@@ -133,6 +136,12 @@ async function System() {
           </table>
         )}
         <p className="hint">Prompts and answers are never stored, only these counts.</p>
+      </section>
+      <section className="panel space-y-2 lg:col-span-2" aria-labelledby="signin">
+        <h2 id="signin">Sign-in</h2>
+        {h.twoStepRequired
+          ? <Callout tone="green" title="Two-step sign-in is required for staff">An account without it can open nothing but its own set-up page. {h.staffWithoutTwoStep} active staff account(s) have not set it up yet.</Callout>
+          : <Callout tone="red" title="Two-step sign-in is switched off for staff">REQUIRE_STAFF_2FA is set to false on this server, so a password alone opens patient records. {h.staffWithoutTwoStep} active staff account(s) have no two-step sign-in. Use this setting only for a demonstration on made-up data.</Callout>}
       </section>
       <section className="panel lg:col-span-2" aria-labelledby="counts"><h2 id="counts" className="mb-1">Records</h2><p className="text-sm">{h.patients} patients · {h.users} active accounts</p></section>
     </div>

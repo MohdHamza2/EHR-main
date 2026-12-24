@@ -45,6 +45,12 @@ jobs:
       - name: Start the app and check every role's access
         run: |
           cp -r .next/static .next/standalone/.next/static
-          node .next/standalone/server.js &
+          # As installed (two-step sign-in required): staff without an authenticator are held at their account page
+          node .next/standalone/server.js & pid=$!
+          for i in $(seq 1 30); do curl -sf http://localhost:3000/api/health && break; sleep 1; done
+          node scripts/smoke.mjs --two-step-required
+          kill $pid; wait $pid 2>/dev/null || true
+          # The demo accounts have no authenticator, so every role's access is checked with the requirement switched off
+          REQUIRE_STAFF_2FA=false node .next/standalone/server.js &
           for i in $(seq 1 30); do curl -sf http://localhost:3000/api/health && break; sleep 1; done
           node scripts/smoke.mjs

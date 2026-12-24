@@ -20,7 +20,7 @@ export default async function StockPage() {
       <header>
         <Link href="/pharmacy" className="text-sm font-medium text-primary hover:underline">← Pharmacy</Link>
         <h1>Stock on the shelf</h1>
-        <p className="hint">Each batch with its expiry date. Handing a prescription over from a batch lowers its count; an expired batch cannot be handed over.</p>
+        <p className="hint"><Link href="/pharmacy/medicines" className="font-medium text-primary hover:underline">Medicine names</Link> is the clinic&apos;s list of brand names and what they contain. Each batch with its expiry date. Handing a prescription over from a batch lowers its count; an expired batch cannot be handed over.</p>
       </header>
       {expired.length > 0 && <Callout tone="red" title={`${expired.length} expired batch${expired.length === 1 ? "" : "es"} still on the shelf`}>Remove them and write them off below: {expired.map((i) => `${i.name} (${i.batchNumber})`).join(", ")}.</Callout>}
       {soon.length > 0 && <Callout tone="amber" title={`Expiring within ${EXPIRY_WARNING_DAYS} days`}>{soon.map((i) => `${i.name} (${i.batchNumber}, ${formatDate(i.expiresOn)})`).join(", ")}.</Callout>}

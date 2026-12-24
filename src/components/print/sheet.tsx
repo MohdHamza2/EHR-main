@@ -1,0 +1,184 @@
+import Link from "next/link";
+import { BRAND } from "@/lib/brand";
+import { env } from "@/lib/env";
+import { invoiceNumber, rupees } from "@/lib/money";
+import { calculateAge, cn, formatDate } from "@/lib/utils";
+import { SHEET_LANGUAGES, sigOf, sigTextIn, type SheetLanguage } from "@/lib/clinical/sig";
+import { PrintButton } from "@/components/rate-ai";
+import type { prescriptionData } from "@/server/clinical";
+import type { billSheet, dischargeSheet, visitSheet } from "@/server/documents";
+
+const DAY = "dd MMM yyyy";
+export interface SheetPatient { firstName: string; lastName: string; mrn: string; dateOfBirth: Date; gender: string }
+type Medicines = Awaited<ReturnType<typeof prescriptionData>>;
+
+/** The language of the second line under each medicine, from the address (?lang=hi). Anything else is English only. */
+export const sheetLanguage = (v: string | undefined): SheetLanguage | undefined => (v && v in SHEET_LANGUAGES ? (v as SheetLanguage) : undefined);
+
+/**
+ * One layout for every paper the clinic hands over: the clinic's name and details, what the paper is, who it is for,
+ * the body, and a foot. Printed black on white with the screen's menus removed (see `.print-sheet` in globals.css).
+ */
+export function PrintSheet({ title, number, patient, children, foot, tools, printedAt = new Date() }: { title: string; number?: string; patient: SheetPatient; children: React.ReactNode; foot?: React.ReactNode; tools?: React.ReactNode; printedAt?: Date }) {
+  const { CLINIC_ADDRESS: address, CLINIC_PHONE: phone, CLINIC_REGISTRATION: registration } = env();
+  return (
+    <article className="panel print-sheet mx-auto max-w-3xl space-y-4" aria-labelledby="sheet-title">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-foreground/60 pb-3">
+        <div className="text-sm">
+          <p className="text-xl font-semibold tracking-tight">{BRAND.name}</p>
+          {address && <p className="whitespace-pre-line">{address}</p>}
+          {phone && <p>Telephone {phone}</p>}
+          {registration && <p className="hint">Registration {registration}</p>}
+        </div>
+        <div className="text-right text-sm">
+          <h1 id="sheet-title" className="text-base font-semibold uppercase tracking-wide">{title}</h1>
+          {number && <p className="tabular-nums">{number}</p>}
+          <p className="hint">Printed {formatDate(printedAt, DAY)}</p>
+          <div className="no-print mt-2 flex flex-wrap items-center justify-end gap-2">{tools}<PrintButton /></div>
+        </div>
+      </header>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-4">
+        <div className="col-span-2"><dt className="hint">Patient</dt><dd className="font-medium">{patient.firstName} {patient.lastName}</dd></div>
+        <div><dt className="hint">Record number</dt><dd>{patient.mrn}</dd></div>
+        <div><dt className="hint">Age and sex</dt><dd>{calculateAge(patient.dateOfBirth)} years · {patient.gender.toLowerCase()}</dd></div>
+      </dl>
+      {children}
+      <footer className="space-y-2 border-t pt-3 text-sm">
+        {foot}
+        <p className="hint">In an emergency call {BRAND.emergencyNumber}.</p>
+      </footer>
+    </article>
+  );
+}
+
+export function SheetSection({ title, children, className }: { title: string; children: React.ReactNode; className?: string }) {
+  return <section className={cn("space-y-1 text-sm", className)}><h2 className="text-sm font-semibold uppercase tracking-wide">{title}</h2>{children}</section>;
+}
+
+/** Links that add a Hindi or Telugu line under each medicine. They are not printed. */
+export function LanguageLinks({ path, lang }: { path: string; lang?: SheetLanguage }) {
+  const item = (code: SheetLanguage | undefined, label: string) => <Link key={label} href={code ? `${path}?lang=${code}` : path} aria-current={lang === code ? "true" : undefined} className={cn("rounded-md border px-2 py-1 text-xs font-medium", lang === code ? "border-primary text-primary" : "hover:bg-muted")}>{label}</Link>;
+  return <span className="flex items-center gap-1">{item(undefined, "English")}{(Object.keys(SHEET_LANGUAGES) as SheetLanguage[]).map((c) => item(c, `+ ${SHEET_LANGUAGES[c]}`))}</span>;
+}
+
+/**
+ * Each medicine with how to take it. With a language, a prescription written as fields gets a second line in that
+ * language built from fixed phrases; one written in words stays in English, because free text is never translated.
+ */
+export function MedicineList({ sheet, lang }: { sheet: Medicines; lang?: SheetLanguage }) {
+  if (sheet.medicines.length === 0) return <p className="text-sm">No current medicines are prescribed.</p>;
+  const inWords = lang ? sheet.medicines.filter((m) => !sigOf(m)).length : 0;
+  return (
+    <>
+      <ol className="list-decimal space-y-3 pl-5 text-sm">
+        {sheet.medicines.map((m) => {
+          const sig = sigOf(m);
+          return (
+            <li key={m.id}>
+              <p className="font-semibold">{m.medicationDisplay}</p>
+              <p>{m.dosageInstruction || "As directed by the prescriber"}{m.duration && !sig?.durationDays ? ` · for ${m.duration}` : ""}</p>
+              {lang && sig && <p lang={lang}>{sigTextIn(sig, lang)}</p>}
+              <p className="hint">Prescribed {formatDate(m.authoredOn, DAY)}{m.prescriber ? ` by ${m.prescriber.name}` : ""}</p>
+            </li>
+          );
+        })}
+      </ol>
+      {lang && <p className="hint">The {SHEET_LANGUAGES[lang]} lines are built from fixed phrases for the dose, route and times; they have not yet been checked by a clinician who is a native speaker. The English line is the prescription.{inWords ? ` ${inWords} medicine${inWords === 1 ? " is" : "s are"} written in words and shown in English only.` : ""}</p>}
+    </>
+  );
+}
+
+const PrescriberLines = ({ sheet }: { sheet: Medicines }) => (
+  <>{[...new Map(sheet.medicines.flatMap((m) => (m.prescriber ? [[m.prescriber.name, m.prescriber] as const] : []))).values()].map((d) => <p key={d.name}>{d.name}{d.credentials ? `, ${d.credentials}` : ""}{d.registration ? ` · registration ${d.registration}` : ""}</p>)}</>
+);
+const Allergies = ({ sheet }: { sheet: Medicines }) => <p className="text-sm"><span className="font-medium">Allergies:</span> {sheet.allergies.length ? sheet.allergies.join(", ") : "none recorded"}</p>;
+
+/** The prescription as it goes on paper: who it is for, allergies, each medicine with how to take it, and who prescribed it. */
+export function PrescriptionSheet({ sheet, lang, path }: { sheet: Medicines; lang?: SheetLanguage; path: string }) {
+  return (
+    <PrintSheet title="Prescription" patient={sheet.patient} printedAt={sheet.printedAt} tools={<LanguageLinks path={path} lang={lang} />}
+      foot={<><PrescriberLines sheet={sheet} /><p className="pt-6">Signature: ______________________</p><p className="hint">Take medicines only as written here. This sheet lists the medicines current on the printed date; an earlier sheet may be out of date.</p></>}>
+      <Allergies sheet={sheet} />
+      <MedicineList sheet={sheet} lang={lang} />
+    </PrintSheet>
+  );
+}
+
+/** What the clinician wrote for the patient at one visit, the medicines current now, tests still awaited and what is booked next. */
+export function VisitSheet({ data, lang, path }: { data: Awaited<ReturnType<typeof visitSheet>>; lang?: SheetLanguage; path: string }) {
+  const { note, sheet, appointments, tests } = data;
+  return (
+    <PrintSheet title="Visit summary" number={note.encounter?.identifier} patient={sheet.patient} printedAt={sheet.printedAt} tools={<LanguageLinks path={path} lang={lang} />}
+      foot={<p>Written and signed by {note.authorName} on {formatDate(note.signedAt, DAY)}.</p>}>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
+        <div><dt className="hint">Date of visit</dt><dd>{formatDate(note.encounter?.periodStart ?? note.signedAt, DAY)}</dd></div>
+        <div><dt className="hint">Seen by</dt><dd>{note.authorName}</dd></div>
+        {note.encounter?.reasonDisplay && <div className="col-span-2"><dt className="hint">Reason for the visit</dt><dd>{note.encounter.reasonDisplay}</dd></div>}
+      </dl>
+      <SheetSection title="What we discussed">
+        {note.patientSummary ? <p className="whitespace-pre-wrap">{note.patientSummary}</p> : <p>No summary for the patient was written at this visit. Ask your clinician if you would like one.</p>}
+      </SheetSection>
+      <SheetSection title="Your medicines now"><Allergies sheet={sheet} /><MedicineList sheet={sheet} lang={lang} /></SheetSection>
+      <SheetSection title="Tests still awaited">
+        {tests.length === 0 ? <p>None.</p> : <ul className="list-disc pl-5">{tests.map((t) => <li key={t.id}>{t.tests.join(", ")} · ordered {formatDate(t.orderedAt, DAY)}{t.status === "ORDERED" ? " · sample not yet taken" : " · sample taken, result awaited"}</li>)}</ul>}
+      </SheetSection>
+      <SheetSection title="Your next appointments">
+        {appointments.length === 0 ? <p>None booked.</p> : <ul className="list-disc pl-5">{appointments.map((a) => <li key={a.id}>{formatDate(a.start, "EEE dd MMM yyyy, h:mm a")}{a.practitioner ? ` with ${[a.practitioner.prefix, a.practitioner.firstName, a.practitioner.lastName].filter(Boolean).join(" ")}` : ""} · {a.reason}{a.status === "REQUESTED" ? " (requested, not yet confirmed)" : ""}</li>)}</ul>}
+      </SheetSection>
+    </PrintSheet>
+  );
+}
+
+const DISPOSITION: Record<string, string> = { HOME: "Went home", TRANSFERRED: "Transferred to another hospital", LEFT_AGAINST_ADVICE: "Left against medical advice", DIED: "Died" };
+
+/** The signed discharge summary of a finished stay. */
+export function DischargeSheet({ data, lang, path }: { data: Awaited<ReturnType<typeof dischargeSheet>>; lang?: SheetLanguage; path: string }) {
+  const { stay, sheet } = data;
+  return (
+    <PrintSheet title="Discharge summary" patient={sheet.patient} printedAt={sheet.printedAt} tools={<LanguageLinks path={path} lang={lang} />}
+      foot={<><p>Signed by {stay.dischargedByName} on {formatDate(stay.dischargedAt, DAY)}.{stay.summaryAiDrafted ? " Started from a computer draft, then reviewed and signed by this doctor." : ""}</p><p className="pt-6">Signature: ______________________</p></>}>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-4">
+        <div><dt className="hint">Admitted</dt><dd>{formatDate(stay.admittedAt, DAY)}</dd></div>
+        <div><dt className="hint">Discharged</dt><dd>{formatDate(stay.dischargedAt, DAY)}</dd></div>
+        <div><dt className="hint">Ward</dt><dd>{stay.bed.ward.name}</dd></div>
+        <div><dt className="hint">Doctor in charge</dt><dd>{stay.attendingName}</dd></div>
+        <div className="col-span-2"><dt className="hint">Reason for admission</dt><dd>{stay.reason}</dd></div>
+        {stay.diagnosis && <div className="col-span-2"><dt className="hint">Diagnosis</dt><dd>{stay.diagnosis}</dd></div>}
+        {stay.disposition && <div className="col-span-2"><dt className="hint">On leaving</dt><dd>{DISPOSITION[stay.disposition] ?? stay.disposition}</dd></div>}
+      </dl>
+      <SheetSection title="Summary of the stay"><p className="whitespace-pre-wrap">{stay.dischargeSummary}</p></SheetSection>
+      <SheetSection title="Follow-up"><p className="whitespace-pre-wrap">{stay.followUp || "None arranged."}</p></SheetSection>
+      <SheetSection title="Medicines current on the printed date"><Allergies sheet={sheet} /><MedicineList sheet={sheet} lang={lang} /></SheetSection>
+    </PrintSheet>
+  );
+}
+
+const METHOD: Record<string, string> = { CASH: "cash", UPI: "UPI", CARD: "card", INSURANCE: "insurance", OTHER: "another method" };
+
+/** An issued bill and what has been paid against it. */
+export function BillSheet({ inv }: { inv: Awaited<ReturnType<typeof billSheet>> }) {
+  const owed = inv.totalPaise - inv.paidPaise, cancelled = inv.status === "VOID";
+  return (
+    <PrintSheet title={cancelled ? "Bill (cancelled)" : inv.status === "PAID" ? "Receipt" : "Bill"} number={invoiceNumber(inv.seq)} patient={inv.patient}
+      foot={<p>Prepared by {inv.createdByName}. Amounts are in Indian rupees.</p>}>
+      {cancelled && <p className="rounded-md border-2 border-foreground p-2 text-sm font-semibold">This bill was cancelled on {formatDate(inv.voidedAt, DAY)}: {inv.voidReason}. Nothing is owed on it.</p>}
+      <p className="text-sm">Issued {formatDate(inv.issuedAt, DAY)}</p>
+      <table className="w-full text-sm">
+        <thead><tr className="border-b text-left"><th className="py-1 pr-3 font-semibold">Service</th><th className="pr-3 text-right font-semibold">Quantity</th><th className="pr-3 text-right font-semibold">Each</th><th className="text-right font-semibold">Amount</th></tr></thead>
+        <tbody className="divide-y">
+          {inv.lines.map((l) => <tr key={l.id}><td className="py-1.5 pr-3">{l.description}</td><td className="pr-3 text-right tabular-nums">{l.quantity}</td><td className="pr-3 text-right tabular-nums">{rupees(l.unitPaise)}</td><td className="text-right tabular-nums">{rupees(l.amountPaise)}</td></tr>)}
+        </tbody>
+        <tfoot className="border-t-2 border-foreground/60">
+          <tr className="font-semibold"><td colSpan={3} className="py-1.5 pr-3 text-right">Total</td><td className="text-right tabular-nums">{rupees(inv.totalPaise)}</td></tr>
+          <tr><td colSpan={3} className="pr-3 text-right">Paid</td><td className="text-right tabular-nums">{rupees(inv.paidPaise)}</td></tr>
+          {!cancelled && <tr className="font-semibold"><td colSpan={3} className="py-1.5 pr-3 text-right">{owed > 0 ? "Still to pay" : "Balance"}</td><td className="text-right tabular-nums">{rupees(Math.max(owed, 0))}</td></tr>}
+        </tfoot>
+      </table>
+      {inv.payments.length > 0 && (
+        <SheetSection title="Payments received">
+          <ul className="list-disc pl-5">{inv.payments.map((x) => <li key={x.id}>{formatDate(x.receivedAt, DAY)} · {rupees(x.amountPaise)} by {METHOD[x.method] ?? x.method.toLowerCase()}{x.reference ? ` (reference ${x.reference})` : ""}</li>)}</ul>
+        </SheetSection>
+      )}
+    </PrintSheet>
+  );
+}

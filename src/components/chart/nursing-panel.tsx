@@ -26,13 +26,14 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
               <li key={l.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-medium">{l.drug}{l.instruction && <span className="font-normal"> · {l.instruction}</span>}</p>
-                  <Pill tone={STATE[l.state][0]}>{STATE[l.state][1]}{l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}</Pill>
+                  <Pill tone={l.ended ? "slate" : STATE[l.state][0]}>{l.ended ? "course ended" : STATE[l.state][1]}{l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}</Pill>
                 </div>
                 <p className="hint">{l.lastGiven ? `Last given ${formatDateTime(l.lastGiven.at)} by ${l.lastGiven.by}` : "Not given yet during this stay"}{l.givenIn24h > 0 ? ` · ${l.givenIn24h} dose${l.givenIn24h === 1 ? "" : "s"} in the last 24 hours` : ""}</p>
-                <p className="hint">The round reads this as: <strong className={l.state === "unscheduled" ? "text-amber-800" : undefined}>{l.readAs}</strong>{l.state === "unscheduled" ? ". It will not be called due or overdue: follow the prescription, and ask the prescriber to write the timing plainly." : ". If that is not what was prescribed, ask the prescriber to rewrite it."}</p>
+                <p className="hint">{l.structured ? "Prescribed as: " : "The round reads this as: "}<strong className={l.state === "unscheduled" ? "text-amber-800" : undefined}>{l.readAs}</strong>{l.state === "unscheduled" ? ". It will not be called due or overdue: follow the prescription, and ask the prescriber to write the timing plainly." : ". If that is not what was prescribed, ask the prescriber to rewrite it."}</p>
                 {l.highAlert && (
                   <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <Pill tone="red">high-alert · {l.highAlert}</Pill>
+                    <Pill tone="red">{l.unrecognised ? "second check · name not recognised" : `high-alert · ${l.highAlert}`}</Pill>
+                    {l.unrecognised && <span className="hint basis-full">Nothing in this system recognises this name, so it is handled as high-alert. A prescriber or pharmacist can add it to the clinic&apos;s medicine list.</span>}
                     {l.check?.checkedAt ? <span>Second check by {l.check.checkedBy} at {formatTime(l.check.checkedAt)}{l.check.checkedByMe ? ". Someone else must record the dose." : "."}</span>
                       : l.check ? (l.check.askedByMe || !canGive ? <span>Waiting for a second person to check (asked by {l.check.askedBy} at {formatTime(l.check.askedAt)}).</span>
                         : <ActionButton action={confirmDoseCheckAction.bind(null, l.check.id)} confirm={`Confirm that you yourself checked ${l.drug}: the right patient, medicine, dose, route and time.`}>I have checked it independently</ActionButton>)
