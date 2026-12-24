@@ -88,7 +88,7 @@ export interface DraftOutcome {
 /** Speech to text for the scribe. The text comes back to the screen; nothing is saved. */
 export async function transcribeAction(id: string, fd: FormData): Promise<S<{ text: string; model: string }>> {
   const audio = fd.get("audio");
-  const r = await attempt((a) => notes.transcribeDictation(a, id, audio instanceof File ? audio : null));
+  const r = await attempt((a) => notes.transcribeDictation(a, id, audio instanceof File ? audio : null, fd.get("language")));
   if (!r.ok) return { error: r.error };
   if (!r.data) return { error: "The speech model did not answer. Type or paste the conversation instead." };
   return { ok: true, data: { text: r.data.text, model: r.data.model } };

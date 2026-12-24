@@ -68,11 +68,11 @@ async function run<T>(c: Call<T>): Promise<AiAnswer<T> | null> {
 }
 
 /** Dictation: a recording to text. Logged like every other AI use (counts, never the words). Null when no speech model is available. */
-export async function dictation(who: Who, audio: Uint8Array, kind: { mime: string; ext: string }): Promise<{ id: string; text: string; model: string } | null> {
+export async function dictation(who: Who, audio: Uint8Array, kind: { mime: string; ext: string }, language?: string): Promise<{ id: string; text: string; model: string } | null> {
   const started = Date.now(), local = isLocalUrl(env().AI_STT_URL || "http://localhost");
   const record = (outcome: string, outputChars = 0) => db.aiInteraction.create({ data: { userId: who.userId, patientId: who.patientId, task: "dictation", model: env().AI_STT_MODEL, local, deidentified: false, promptChars: 0, outputChars, latencyMs: Date.now() - started, ungrounded: 0, outcome } });
   try {
-    const r = await transcribe(audio, kind);
+    const r = await transcribe(audio, kind, language);
     return { id: (await record("ok", r.text.length)).id, ...r };
   } catch (e) {
     if (!(e instanceof AiUnavailable)) throw e;

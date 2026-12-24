@@ -25,6 +25,8 @@ const schema = z.object({
   // Speech-to-text for dictation: an OpenAI-compatible /audio/transcriptions endpoint on this machine or network (whisper.cpp server, faster-whisper-server). Empty turns dictation off.
   AI_STT_URL: z.string().default(""),
   AI_STT_MODEL: z.string().default("whisper-1"),
+  // A recording takes far longer than a written question on a PC without a graphics card (measured: about 8 seconds for every 30 seconds of speech)
+  AI_STT_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
   // Shared secret for machines that post laboratory messages to /api/hl7 (an analyser or the lab's interface engine). Empty turns the endpoint off.
   // The clinic's own details, printed at the top of prescriptions, summaries and bills. All optional.
   CLINIC_ADDRESS: z.string().max(300).default(""),

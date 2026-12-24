@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
+import { LANGUAGES } from "@/lib/ai/languages";
 import { chartBrief, dictation, draftSoapNote } from "@/lib/ai/tasks";
 import { identityOf } from "@/lib/ai/deidentify";
 import { audioType, MAX_AUDIO_BYTES, speechReady } from "@/lib/ai/speech";
@@ -31,17 +32,18 @@ export async function draftNote(actor: Actor, patientId: string, rawTranscript: 
 }
 
 /** Turn a recording of the visit into text for the scribe. Nothing is stored: the text goes back to the clinician's screen to be read and corrected. */
-export async function transcribeDictation(actor: Actor, patientId: string, file: { size: number; arrayBuffer(): Promise<ArrayBuffer> } | null) {
+export async function transcribeDictation(actor: Actor, patientId: string, file: { size: number; arrayBuffer(): Promise<ArrayBuffer> } | null, spoken?: unknown) {
   authorize(actor, "notes:write");
   authorize(actor, "ai:use");
   if (!speechReady()) throw new AppError("Dictation is not set up for this clinic (AI_STT_URL).", 400);
   if (!file || file.size < 1) throw new AppError("No recording was received.", 400);
-  if (file.size > MAX_AUDIO_BYTES) throw new AppError("The recording is too long. Keep it under 12 MB (about 10 minutes), or record in parts.", 400);
+  if (file.size > MAX_AUDIO_BYTES) throw new AppError("The recording is too long. Keep it under 12 MB (about 6 minutes), or record in parts.", 400);
   await assertChartAccess(actor, patientId);
   const audio = new Uint8Array(await file.arrayBuffer()), kind = audioType(audio);
   if (!kind) throw new AppError("That file is not a recording this clinic can read (WebM, Ogg, WAV, M4A or MP3).", 400);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
-  const r = await dictation({ userId: actor.id, patientId }, audio, kind);
+  const language = typeof spoken === "string" && Object.hasOwn(LANGUAGES, spoken) ? spoken : undefined; // anything else means "let the model tell"
+  const r = await dictation({ userId: actor.id, patientId }, audio, kind, language);
   await audit(actor, { type: "ai", action: "note.dictation", resourceType: "Patient", resourceId: patientId, patientId, outcome: r ? "success" : "failure", detail: `${Math.round(file.size / 1024)} KB of audio` });
   return r;
 }

@@ -6,6 +6,7 @@ import { defineConfig } from "vitest/config";
 
 if (existsSync(".env")) process.loadEnvFile(".env"); // variables already set (such as DATABASE_URL) win
 process.env.ABDM_MODE = "mock"; // ABHA checks run in practice mode here: nothing leaves the machine
+process.env.AI_VISION_MODEL = ""; // no image model in these tests, whatever the local .env says
 
 export default defineConfig({
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },

@@ -40,6 +40,10 @@ services:
       INTERFACE_MAX_PER_MINUTE: ${INTERFACE_MAX_PER_MINUTE:-120} # messages a machine interface takes in a minute before answering 429
       AI_STT_URL: ${AI_STT_URL:-} # empty = dictation is off; any OpenAI-compatible speech service, e.g. a local whisper server
       AI_STT_MODEL: ${AI_STT_MODEL:-whisper-1}
+      AI_STT_TIMEOUT_MS: ${AI_STT_TIMEOUT_MS:-300000}
+      ABDM_MODE: ${ABDM_MODE:-off} # off | mock (practice, nothing is sent) | sandbox (needs the two values below)
+      ABDM_CLIENT_ID: ${ABDM_CLIENT_ID:-}
+      ABDM_CLIENT_SECRET: ${ABDM_CLIENT_SECRET:-}
       AI_VISION_MODEL: ${AI_VISION_MODEL:-}
       TZ: ${TZ:-Asia/Kolkata}
       AI_BASE_URL: http://ollama:11434/v1

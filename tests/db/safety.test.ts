@@ -561,4 +561,12 @@ describe("account resets and the audit log", () => {
     expect(await admin.verifyAuditChain(who.admin, "not a receipt")).toMatchObject({ kept: "unreadable" });
     await expect(admin.verifyAuditChain(who["dr.rao"], receipt)).rejects.toEqual(status(403));
   });
+
+  it("the image model stays off until the clinic names one: no draft is made and nothing is marked", async () => {
+    const imaging = await import("@/server/imaging");
+    expect(imaging.visionModel()).toBeNull();
+    await expect(imaging.draftImagingReport(who["dr.rao"], "no-such-study")).rejects.toThrow(/No image model is configured/);
+    await expect(imaging.draftImagingReport(who.frontdesk, "no-such-study")).rejects.toEqual(status(403));
+    expect(await db.imagingStudy.count({ where: { aiDrafted: true } })).toBe(0);
+  });
 });

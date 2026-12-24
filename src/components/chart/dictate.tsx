@@ -2,8 +2,25 @@
 
 import { useRef, useState, useTransition } from "react";
 import type { ActionState } from "@/lib/action";
+import { LANGUAGES } from "@/lib/ai/languages";
+import { wav16 } from "@/lib/wav";
 
 const button = "rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-50";
+
+/** The recording as 16 kHz mono WAV, which a local Whisper server reads without a converter. A file the browser cannot decode is sent as it is. */
+async function asWav(audio: Blob): Promise<Blob> {
+  try {
+    const ctx = new AudioContext();
+    const decoded = await ctx.decodeAudioData(await audio.arrayBuffer()).finally(() => ctx.close());
+    const render = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000), source = render.createBufferSource();
+    source.buffer = decoded;
+    source.connect(render.destination);
+    source.start();
+    return new Blob([wav16((await render.startRendering()).getChannelData(0), 16000) as BlobPart], { type: "audio/wav" });
+  } catch {
+    return audio;
+  }
+}
 
 /** Record the visit, or choose a recording, and get its text back for checking. Shown only when the clinic has a speech model. */
 export function Dictate({ transcribe, onText }: { transcribe: (fd: FormData) => Promise<ActionState<{ text: string; model: string }>>; onText: (text: string) => void }) {
@@ -11,9 +28,12 @@ export function Dictate({ transcribe, onText }: { transcribe: (fd: FormData) => 
   const [recording, setRecording] = useState(false);
   const [note, setNote] = useState<{ error?: string; ok?: string }>({});
   const [working, start] = useTransition();
+  const [language, setLanguage] = useState("");
   const send = (audio: Blob, name: string) => start(async () => {
     const fd = new FormData();
-    fd.set("audio", audio, name);
+    const wav = await asWav(audio);
+    fd.set("audio", wav, wav === audio ? name : "dictation.wav");
+    fd.set("language", language);
     const r = await transcribe(fd);
     if (r.data) onText(r.data.text);
     setNote(r.data ? { ok: `Text added from the recording by ${r.data.model}. Speech recognition gets names, medicines and doses wrong: read it and correct it before drafting.` } : { error: r.error ?? "The recording could not be turned into text." });
@@ -45,6 +65,12 @@ export function Dictate({ transcribe, onText }: { transcribe: (fd: FormData) => 
         {recording && <span role="status" className="text-sm font-medium text-red-700">Recording. Tell the patient they are being recorded.</span>}
         <label className="text-sm">or choose a recording <input type="file" accept="audio/*,.webm,.ogg,.wav,.m4a,.mp3" disabled={working || recording} className="text-sm" onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f, f.name); e.target.value = ""; }} /></label>
       </div>
+      <label className="text-sm">Language spoken{" "}
+        <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={working || recording} className="rounded-md border px-2 py-1 text-sm">
+          <option value="">Let the model tell</option>
+          {Object.entries(LANGUAGES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+        </select>
+      </label>
       {note.ok && <p role="status" className="hint">{note.ok}</p>}
       {note.error && <p role="alert" className="text-sm text-red-700">{note.error}</p>}
     </div>
