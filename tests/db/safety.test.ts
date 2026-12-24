@@ -12,6 +12,7 @@ import { prescribe, unacknowledgedResults } from "@/server/clinical";
 import { acknowledgeReport, enterReport, enterResults, importHl7, labQueue, orderLabs, reportsFor, reportsToReview, resolveUnfiled, unfiledHistory, unfiledResults } from "@/server/lab";
 import * as formulary from "@/server/formulary";
 import * as nursing from "@/server/nursing";
+import { independentOf, vouchFor } from "@/lib/auth/requests";
 import { ownStays } from "@/server/portal";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
@@ -397,6 +398,25 @@ describe("what a patient sees of a hospital stay", () => {
 });
 
 describe("account resets and the audit log", () => {
+  it("does not count an approver the requester opened alone as a second person until the server vouches for it", async () => {
+    // What a lone administrator could do before a second person existed: open a physician account and keep its password
+    const puppet = await db.user.create({ data: { name: "Dr. Second Hat", email: "second.hat@sanativa.health", role: "PHYSICIAN", password: "x", createdById: who.admin.id } });
+    const actor: Actor = { id: puppet.id, name: puppet.name!, role: "PHYSICIAN" };
+    const made = await admin.createUser(who.admin, { name: "Puppet Target", email: "puppet.target@sanativa.health", role: "NURSE" });
+    const target = await db.user.findUniqueOrThrow({ where: { email: made.email } });
+    const request = (await db.accountRequest.findFirstOrThrow({ where: { userId: target.id, decidedAt: null } })).id;
+    await expect(admin.decideAccountRequest(actor, request, true)).rejects.toThrow(/opened your account alone/);
+    expect(await admin.unconfirmed(target.id), "nothing was confirmed").toBe(true);
+    expect((await admin.listUsers(who.admin)).find((u) => u.id === puppet.id)).toMatchObject({ openedByOne: true });
+    // Another administrator's requests are not affected: the rule is about the pair, not the account
+    expect(await db.$transaction((tx) => independentOf(tx, puppet.id, who["dr.rao"].id))).toBe(true);
+    // Vouched for from the server, the same account is a second person, and is no longer marked
+    expect(await db.$transaction((tx) => vouchFor(tx, puppet.id, "test"))).toBe(true);
+    expect(await db.$transaction((tx) => vouchFor(tx, puppet.id, "test")), "once").toBe(false);
+    expect((await admin.decideAccountRequest(actor, request, true)).outcome).toBe("CONFIRMED");
+    expect((await admin.listUsers(who.admin)).find((u) => u.id === puppet.id)).toMatchObject({ openedByOne: false });
+    await db.user.updateMany({ where: { id: { in: [puppet.id, target.id] } }, data: { isActive: false } });
+  });
   it("needs a second person for a new account, a password reset and removing two-step sign-in", async () => {
     const dr = who["dr.rao"];
     // A new account cannot sign in, and nobody knows its password, until someone else confirms it

@@ -29,3 +29,21 @@ export async function applyAccountRequest(tx: Prisma.TransactionClient, r: Reque
   await tx.accountRequest.update({ where: { id: r.id }, data: { outcome: "CONFIRMED", openKey: null, decidedAt: now, decidedById: by.id, decidedByName: by.name, sealedHalf: null, passwordHash: null } });
   return half;
 }
+
+/**
+ * Is this account an independent second person for requests made by `requesterId`? Not when that requester opened the
+ * account alone and nobody has confirmed or vouched for it since: the requester may hold its password.
+ */
+export async function independentOf(tx: Prisma.TransactionClient, approverId: string, requesterId: string) {
+  const me = await tx.user.findUnique({ where: { id: approverId }, select: { createdById: true } });
+  if (me?.createdById !== requesterId) return true;
+  return (await tx.accountRequest.count({ where: { userId: approverId, kind: "CREATE", outcome: "CONFIRMED" } })) > 0;
+}
+
+/** From the server console only: record that an account opened by one person belongs to a real, separate person. */
+export async function vouchFor(tx: Prisma.TransactionClient, userId: string, by: string) {
+  const u = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { createdById: true } });
+  if (await tx.accountRequest.count({ where: { userId, kind: "CREATE", outcome: "CONFIRMED" } })) return false;
+  await tx.accountRequest.create({ data: { userId, kind: "CREATE", requestedById: u.createdById ?? "unknown", requestedByName: "opened by one person", decidedByName: by, decidedAt: new Date(), outcome: "CONFIRMED" } });
+  return true;
+}

@@ -139,3 +139,14 @@ describe("two-step sign-in for staff", () => {
     expect(readSettings({ ...base, REQUIRE_STAFF_2FA: "no" }).success).toBe(false);
   });
 });
+
+import { overLimit } from "./limit";
+describe("the limit on a machine interface", () => {
+  it("lets the stated number through in a minute, refuses the next, and recovers when the minute has passed", () => {
+    const t = 1_000_000;
+    expect([1, 2, 3].map((k) => overLimit("test-a", 3, t + k))).toEqual([false, false, false]);
+    expect(overLimit("test-a", 3, t + 4)).toBe(true);
+    expect(overLimit("test-b", 3, t + 4), "each interface is counted apart").toBe(false);
+    expect(overLimit("test-a", 3, t + 61_000)).toBe(false);
+  });
+});

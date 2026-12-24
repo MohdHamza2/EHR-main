@@ -31,6 +31,8 @@ const schema = z.object({
   CLINIC_PHONE: z.string().max(40).default(""),
   CLINIC_REGISTRATION: z.string().max(80).default(""),
   HL7_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "HL7_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
+  // The most messages a machine interface takes in a minute before answering 429: a fault or a stolen key cannot bury the clinicians' lists.
+  INTERFACE_MAX_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(120),
   DICOMWEB_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "DICOMWEB_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
   FIRST_ADMIN_EMAIL: z.string().default("").refine((v) => v === "" || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), "FIRST_ADMIN_EMAIL must be an email address"),
 });

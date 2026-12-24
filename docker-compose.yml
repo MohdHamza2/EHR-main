@@ -37,6 +37,7 @@ services:
       CLINIC_PHONE: ${CLINIC_PHONE:-}
       CLINIC_REGISTRATION: ${CLINIC_REGISTRATION:-}
       DICOMWEB_API_KEY: ${DICOMWEB_API_KEY:-} # empty = the inbound imaging interface is off
+      INTERFACE_MAX_PER_MINUTE: ${INTERFACE_MAX_PER_MINUTE:-120} # messages a machine interface takes in a minute before answering 429
       AI_STT_URL: ${AI_STT_URL:-} # empty = dictation is off; any OpenAI-compatible speech service, e.g. a local whisper server
       AI_STT_MODEL: ${AI_STT_MODEL:-whisper-1}
       AI_VISION_MODEL: ${AI_VISION_MODEL:-}
