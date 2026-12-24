@@ -156,6 +156,20 @@ describe("cultures and reports in words", () => {
   ].join("\r");
 
   const panelFor = (parent: string) => `OBR|9|||50545-3^Susceptibility panel^LN${"|".repeat(22)}11475-1&Organism identified&LN^${parent}`;
+  it("keeps each test's specimen with that test when one message reports two", () => {
+    const urine = ["OBR|1|U1||630-4^Urine culture^LN", "OBX|1|ST|630-4^Culture^LN||No growth||||||F"];
+    const wound = ["OBR|2|W1||6462-6^Wound culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|SAU^Staphylococcus aureus^L|||A|||F"];
+    const specimens = (...parts: string[][]) => parseOru([...head, ...parts.flat()].join("\r")).reports.map((r) => r.specimen);
+    // as the standard sends it: each specimen after its own test's results
+    expect(specimens(urine, ["SPM|1|||UR^Urine"], wound, ["SPM|2|||WND^Wound swab"])).toEqual(["Urine", "Wound swab"]);
+    // sent straight after the test line instead
+    expect(specimens([urine[0], "SPM|1|||UR^Urine", urine[1]], [wound[0], "SPM|2|||WND^Wound swab", wound[1]])).toEqual(["Urine", "Wound swab"]);
+    // a test with no specimen of its own does not borrow its neighbour's
+    expect(specimens(urine, ["SPM|1|||UR^Urine"], wound)).toEqual(["Urine", undefined]);
+    // one specimen sent ahead of every test covers the message; a sensitivity panel's specimen stays with its culture
+    expect(specimens(["SPM|1|||BLD^Blood"], urine, wound)).toEqual(["Blood", "Blood"]);
+    expect(specimens(urine, ["SPM|1|||UR^Urine"], wound, [panelFor("1^Staphylococcus aureus"), "OBX|1|NM|18961-3^Oxacillin^LN||4|ug/mL||R|||F", "SPM|2|||WND^Wound swab"])).toEqual(["Urine", "Wound swab"]);
+  });
   it("does not put one culture's sensitivities under another culture's organism when both number theirs 1", () => {
     const two = [...head,
       "OBR|1|U1||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F",

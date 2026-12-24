@@ -71,7 +71,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 
 | Check | Result |
 | --- | --- |
-| `npm run check` (lint, types, unit tests) | clean, 333 tests passing |
+| `npm run check` (lint, types, unit tests) | clean, 334 tests passing |
 | `bash scripts/test-db.sh` | 59 of 59 on a freshly created, migrated and seeded database |
 | `npm run test:e2e` | 38 of 38 in Chrome against the production build (the AI draft test ran with the local model). The first run had 3 failures: one real fault (the second half of a one-time password left the page with its request), one wrong expectation in a new test, and one time limit; all fixed and the whole suite run again |
 | `bash scripts/test-upgrade.sh` | the 1.5 migration applied to a copy of the 1.4 data (1,027 rows, 8 accounts): no row lost or added, every prescription reads as before, nobody locked out |

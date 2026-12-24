@@ -85,7 +85,7 @@ To run it for real use (production build, Docker, first administrator, backups),
 | --- | --- |
 | `npm audit` | 0 known vulnerabilities |
 | Lint and type-check | clean |
-| Unit tests (`npm test`) | 333 passing: prescription fields and how they read, a table of prescription wordings, the high-alert list, medicine names, scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking, HL7 building and parsing including cultures, DICOM reading and windowing |
+| Unit tests (`npm test`) | 334 passing: prescription fields and how they read, a table of prescription wordings, the high-alert list, medicine names, scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking, HL7 building and parsing including cultures, DICOM reading and windowing |
 | Database tests (`bash scripts/test-db.sh`) | 59 passing on a freshly created, migrated and seeded database: two-person account changes, structured prescribing, unknown names, culture reports, paged results lists, printed papers, unfiled results, the second check, the audit receipt, stays, beds, billing, stock, referrals, restricted records, imaging |
 | Browser tests (`npm run test:e2e`) | 38 passing in Chrome against the production build: the everyday workflows, every role, phone, tablet and desktop, accessibility (axe, WCAG 2.1 A and AA), keyboard use, page timings |
 | Production build | succeeds |

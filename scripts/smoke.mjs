@@ -2,7 +2,9 @@
 //   node --env-file=.env scripts/smoke.mjs [http://localhost:3000]
 // Signs in as every demo role and asserts what each may and may not reach. Exits non-zero on any failure.
 // The last check deliberately trips the sign-in rate limit, so restart the server before running it again.
-const base = process.argv[2] ?? "http://localhost:3000";
+//   node --env-file=.env scripts/smoke.mjs --two-step-required   (server started without REQUIRE_STAFF_2FA=false)
+// checks only that staff who have not set up two-step sign-in are held at their account page, then stops.
+const base = process.argv.slice(2).find((a) => a.startsWith("http")) ?? "http://localhost:3000";
 const password = process.env.SEED_PASSWORD;
 if (!password) throw new Error("SEED_PASSWORD is not set. Run with: node --env-file=.env scripts/smoke.mjs");
 
@@ -30,6 +32,19 @@ function session() {
   };
   const text = async (path) => { const r = await call(path); return { status: r.status, location: r.headers.get("location") ?? "", body: r.status < 300 ? await r.text() : "" }; };
   return { call, signIn, text };
+}
+
+if (process.argv.includes("--two-step-required")) {
+  const staff = session();
+  check("staff sign in with a password", await staff.signIn("dr.rao@sanativa.health"));
+  check("staff without two-step sign-in are sent to set it up", (await staff.text("/patients")).location.endsWith("/account"));
+  check("and can still open the page where they set it up", (await staff.text("/account")).status === 200);
+  check("and get no patient data from the interface", (await staff.text("/api/terminology/icd10?q=diabetes")).status !== 200);
+  const pt = session();
+  await pt.signIn("asha.verma@example.com");
+  check("patients are not held (two-step is their choice)", (await pt.text("/portal")).status === 200);
+  console.log(failed ? `${failed} check(s) failed` : "Two-step checks passed");
+  process.exit(failed ? 1 : 0);
 }
 
 // Nobody signed in

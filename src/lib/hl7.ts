@@ -106,9 +106,11 @@ export function parseOru(text: string): Hl7Result {
   let current: Draft | undefined, parent: { subId: string; name: string; order: string[] } | undefined, pendingObr: string[] | undefined;
   let panel: Organism | undefined, obrStatus = "", partial = false;
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-  const specimen = comp(seg("SPM")[0]?.[4], 2) || comp(seg("SPM")[0]?.[4], 1) || undefined;
+  // A specimen belongs to the test it is sent under (HL7 v2.5.1 ORU^R01: SPM follows that test's results), so two tests
+  // in one message keep their own. One sent before any test covers the whole message.
+  let leadingSpm: string | undefined, groupSpm: string | undefined, seenObr = false;
   const draftFor = (o: string[] | undefined): Draft => {
-    const d: Draft = { testName: (comp(o?.[4], 2) || comp(o?.[4], 1) || "Laboratory report").slice(0, 120), specimen: (specimen || comp(o?.[15], 2) || comp(o?.[15], 1) || undefined)?.slice(0, 120), status: "FINAL", text: "", isolates: [], flagged: false, at: hl7Date(o?.[7] ?? "") ?? obrTime, lines: [], subIds: new Map(), orderIds: [comp(o?.[2], 1), comp(o?.[3], 1)].filter(Boolean) };
+    const d: Draft = { testName: (comp(o?.[4], 2) || comp(o?.[4], 1) || "Laboratory report").slice(0, 120), specimen: (groupSpm || leadingSpm || comp(o?.[15], 2) || comp(o?.[15], 1) || undefined)?.slice(0, 120), status: "FINAL", text: "", isolates: [], flagged: false, at: hl7Date(o?.[7] ?? "") ?? obrTime, lines: [], subIds: new Map(), orderIds: [comp(o?.[2], 1), comp(o?.[3], 1)].filter(Boolean) };
     drafts.push(d);
     return d;
   };
@@ -140,7 +142,14 @@ export function parseOru(text: string): Hl7Result {
       obrStatus = (f[25] ?? "").trim();
       if (["P", "A", "I", "S", "R", "O"].includes(obrStatus)) partial = true;
       current = isChild ? current : undefined; // a child panel adds to the reports already open; a new test starts its own on first use
-      if (!isChild) pendingObr = f;
+      if (!isChild) { pendingObr = f; groupSpm = undefined; }
+      seenObr = true;
+      continue;
+    }
+    if (f[0] === "SPM") {
+      const sent = (comp(f[4], 2) || comp(f[4], 1) || undefined)?.slice(0, 120);
+      if (!seenObr) leadingSpm ??= sent;
+      else if (sent && !groupSpm) { groupSpm = sent; if (current) current.specimen = sent; }
       continue;
     }
     if (f[0] !== "OBX") continue;

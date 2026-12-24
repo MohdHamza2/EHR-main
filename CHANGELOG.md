@@ -28,6 +28,8 @@ Branch `feat/safe-accounts-structured-care`, on top of 1.4.0. Nothing from 1.4.0
 
 - A sixth independent review read the 1.5.0 code: no critical findings, 4 high, 4 medium, 8 low; 13 fixed, 1 partly, 2 open and documented. It found no way for one administrator to open or take over an account alone once a second person exists. Details in [docs/SECURITY.md](docs/SECURITY.md).
 - The browser tests found that the second half of a one-time password vanished from the page with the request it belonged to. Fixed before release.
+- Review of the pull request: when one laboratory message reported two tests, the second was filed with the first one's specimen. Each specimen now stays with the test it was sent under. Fixed before release.
+- The automated checks now start the app as installed and confirm that staff without two-step sign-in are held at their account page, before checking every role's access with the requirement off (the demo accounts have no authenticator).
 
 ### Needs the owner
 
