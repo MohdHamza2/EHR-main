@@ -384,6 +384,20 @@ describe("a high-alert medicine", () => {
   });
 });
 
+describe("names loaded from a licensed medicine list", () => {
+  it("are added and updated, never over a name the clinic entered, and then recognised when prescribing", async () => {
+    await formulary.saveMedicineName(who.pharmacy, { name: "Handmade", generic: "metformin" });
+    const rows = [{ name: "glartest", generic: "insulin glargine" }, { name: "handmade", generic: "something else" }];
+    expect(await formulary.loadMedicineNames(db, rows, "synthetic list")).toEqual({ added: 1, updated: 0, kept: 1 });
+    expect(await formulary.loadMedicineNames(db, [{ name: "glartest", generic: "insulin glargine + lixisenatide" }], "synthetic list 2")).toEqual({ added: 0, updated: 1, kept: 0 });
+    const list = await db.medicineName.findMany({ where: { name: { in: ["glartest", "handmade"] } }, orderBy: { name: "asc" }, select: { name: true, generic: true, source: true, highAlert: true } });
+    expect(list).toEqual([{ name: "glartest", generic: "insulin glargine + lixisenatide", source: "synthetic list 2", highAlert: false }, { name: "handmade", generic: "metformin", source: "clinic", highAlert: false }]);
+    // the loaded brand is now known for what it contains: insulin, so high-alert by the rules, not by a flag in the file
+    expect(await formulary.identifyMedicine("Glartest 100 units/mL", null, "SUBCUT")).toMatchObject({ needsAnswer: false, genericName: "insulin glargine + lixisenatide", highAlert: true, basis: expect.stringContaining("insulin") });
+    await db.medicineName.deleteMany({ where: { name: { in: ["glartest", "handmade"] } } });
+  });
+});
+
 describe("what a patient sees of a hospital stay", () => {
   it("shows the discharge summary and follow-up to that patient only, once the stay has ended", async () => {
     expect(await ownStays(who["farhan.khan"])).toHaveLength(0); // still admitted

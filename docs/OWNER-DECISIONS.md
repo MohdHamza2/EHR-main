@@ -113,9 +113,16 @@ Researched on 23 December 2026 from the publishers' own pages. Sizes and version
 
 **Implication.** The licence is in your organisation's name and has conditions on redistribution, so the data file must not be committed to this repository or passed on.
 
+**What the package is** (release notes of 31 August 2026, read on 24 December 2026). NRCeS publishes it in two forms. The "Flat Files Package" is seven tab-separated text files (substances, generic medicines, 93,911 branded medicines, 72,284 marketed names, suppliers, forms, routes) and is used under the `License.txt` inside it. The "Terminology Integrated Package" is the SNOMED CT extension and needs the SNOMED CT Affiliate Licence. Sanativa needs only the flat files. The column headings of those files are not published, so the importer finds columns by their headings and shows you its reading before it writes anything.
+
+**Decided by the owner (24 December 2026):** prepare the importer now on made-up files; the owner will accept the licence and obtain the data personally.
+
 **Your steps:**
-1. Register at https://www.nrces.in (the registration leads to the SNOMED CT licensing service) and accept the Affiliate Licence yourself.
-2. Download the Common Drug Codes for India release to this computer, outside the project folder.
-3. Tell me where the file is. I turn it into the three columns the importer takes (`name,generic,high_alert`) and you run `npx tsx --env-file=.env scripts/import-medicine-names.ts <file.csv>`; the import is written to the audit log.
+1. Register at https://www.nrces.in and download the "Common Drug Codes for India (Flat Files Package)". Read and accept its `License.txt` yourself (if the site asks for the SNOMED CT Affiliate Licence as well, that acceptance is also yours).
+2. Unzip it on this computer, outside the project folder.
+3. Run `npx tsx --env-file=.env scripts/import-cdci.ts <that folder>`. It writes nothing: it prints which column it took for what, the counts and five examples. Send me that output if anything looks wrong.
+4. If it looks right, run it again with `--write "CDCI flat files, <release date>"`. The import is written to the audit log. Names your pharmacist entered by hand are never overwritten.
+
+**Built and tested on synthetic files only.** The importer has not seen a real release; the first real run is the dry run in step 3.
 
 **Until then** nothing is blocked: the pharmacist adds names by hand as they come up, each addition is logged, and unknown names stay safe by default.
