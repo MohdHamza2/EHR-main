@@ -100,7 +100,7 @@ export async function nursingChart(actor: Actor, stayId: string) {
     return {
       id: m.id, drug: m.medicationDisplay, instruction: m.dosageInstruction, state: status.state, dueAt: status.dueAt, slot: plain, ahead, missed: status.missed ?? [], early: tooEarly(status, now),
       // a course without fixed times that ended a short while ago: a dose given before the end can still be charted, with its time
-      lateOnly: !!ended && !timed && !single && now.getTime() - ended.getTime() < LATE_CHART_HOURS * 3_600_000,
+      lateOnly: !!ended && !timed && !single && ended > stay.admittedAt && now.getTime() - ended.getTime() < LATE_CHART_HOURS * 3_600_000,
       readAs, structured, ended, highAlert: classes[k] && alertWords(classes[k]!), unrecognised: classes[k] === UNRECOGNISED, basis: m.highAlertBasis,
       check: check && { id: check.id, askedBy: check.requestedByName, askedAt: check.requestedAt, askedByMe: check.requestedById === actor.id, checkedBy: check.checkedByName, checkedAt: check.checkedAt, checkedByMe: check.checkedById === actor.id },
       lastGiven: given[0] && { at: given[0].recordedAt, by: given[0].recordedByName }, givenIn24h: given.filter((d) => d.recordedAt.getTime() > now.getTime() - DAY).length,
@@ -172,6 +172,9 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
     if (earlierTime && !i.reason) throw new AppError(`Say what happened to the ${clock(slot!)} dose: it has no record.`, 400);
     // A time written in by hand must belong to the dose it is filed under: no earlier than that dose could have been given
     if (i.at && slot && when.getTime() < slot.getTime() - 2 * graceHours(FREQUENCIES[sigOf(med)!.frequency!]!.everyHours!) * 3_600_000) throw new AppError(`${clock(when)} is too early to be the ${clock(slot)} dose. Choose the dose this record is for, or correct the time.`, 400);
+    // Nothing is recorded against a course after its end, given or not, except for a time of its own that still has no record,
+    // or (without fixed times) with the time before the end that it happened
+    if (ended && !(slot && slot < ended) && !(!timed && i.at && when < ended)) throw new AppError(`This course of ${med.durationDays} day(s) ended on ${ended.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}. If it should continue, ask the prescriber to prescribe it again.`, 409);
     if (i.status === "GIVEN") {
       const found = allergiesTo(nameForChecks(med.medicationDisplay, med.genericName), allergies);
       // The prescriber's own documented override of an alert is on the prescription. Then the dose can be charted, with the nurse's reason, so the record shows what was really given.
@@ -181,8 +184,6 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
       if (allergy && !overridden) throw new AppError(`Not recorded. ${allergy.title}. Do not give it; ask the prescriber to review the prescription, and record the dose as held.`, 409);
       if (allergy && !i.reason) throw new AppError(`${allergy.title}. The prescriber overrode this alert when prescribing. To record the dose as given, write the reason, for example that you confirmed it with the prescriber.`, 409);
       if (single) throw new AppError(`This single dose was already given by ${lastGiven!.recordedByName}.`, 409);
-      // a dose given before the course ended can still be charted afterwards, with the time it was given
-      if (ended && !(slot && slot < ended) && !(!timed && i.at && when < ended)) throw new AppError(`This course of ${med.durationDays} day(s) ended on ${ended.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}. If it should continue, ask the prescriber to prescribe it again.`, 409);
       if (complete && !slot && !i.reason) throw new AppError(`Every dose of this course of ${med.durationDays} day(s) has its record. If the prescriber asked for one more, give the reason.`, 409);
       if (tooEarly(status, when) && !i.reason) throw new AppError(`The last dose was given at ${lastGiven!.recordedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} by ${lastGiven!.recordedByName}, so this one is early. If the prescriber asked for it, give the reason.`, 409);
       const [klass] = await alertClasses(tx, [med]);

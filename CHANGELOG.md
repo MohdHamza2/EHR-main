@@ -10,7 +10,7 @@
 
 ### Review
 
-An independent reviewer read the whole change before it was pushed and found eight faults, all fixed with a test each. A second reviewer then read those fixes and found five more (the round never offered the late-charting form for an ended course; the same fix let an extra dose into an ended course with fixed times; an order line in another letter case started a second spelling on the shelf; the minute a medicine was prescribed in was refused; two people removing one order line), all fixed. Nobody independent has read that last round.
+An independent reviewer read the whole change before it was pushed and found eight faults, all fixed with a test each. A second reviewer then read those fixes and found five more (the round never offered the late-charting form for an ended course; the same fix let an extra dose into an ended course with fixed times; an order line in another letter case started a second spelling on the shelf; the minute a medicine was prescribed in was refused; two people removing one order line), all fixed. A third reader then read that round and found three more, one of them serious (a medicine name with "%" in it, such as "Dextrose 5%", was filed under "Dextrose 50%"), all fixed; nobody independent has read those last three fixes.
 
 - **A late-charted high-alert dose could lean on a second check made after it was given,** and used up a check meant for the next dose. A check now counts only if it was confirmed shortly before the time the dose was given.
 - **A time written in by hand could be filed under the wrong dose** (an 08:05 time under the 14:00 dose). The time must now fit the dose it is filed under.

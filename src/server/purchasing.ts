@@ -53,7 +53,8 @@ export async function addOrderLine(actor: Actor, id: string, raw: unknown) {
     const locked = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM "PurchaseOrder" WHERE id = ${id} FOR UPDATE`;
     if (!locked.length) throw notFound("Purchase order not found.");
     if (locked[0].status !== "DRAFT") throw new AppError("This order has been sent, so its lines can no longer be changed. Start a new order for anything more.", 409);
-    const same = await tx.purchaseOrderLine.findFirst({ where: { purchaseOrderId: id, name: { equals: i.name, mode: "insensitive" } } });
+    // compared letter for letter, not by the database's case-blind match: that reads "%" as a wildcard, and "5%" must not join "50%"
+    const same = (await tx.purchaseOrderLine.findMany({ where: { purchaseOrderId: id } })).find((l) => l.name.toLowerCase() === i.name.toLowerCase());
     if (same) await tx.purchaseOrderLine.update({ where: { id: same.id }, data: { quantity: { increment: i.quantity }, ...(i.unitPrice ? { unitPricePaise: i.unitPrice } : {}) } });
     else await tx.purchaseOrderLine.create({ data: { purchaseOrderId: id, name: i.name, quantity: i.quantity, unitPricePaise: i.unitPrice } });
   });

@@ -317,6 +317,15 @@ describe("pharmacy stock", () => {
     expect(await db.stockMovement.count({ where: { stockItem: { name: "Testolol 50 mg tablet" }, reason: "RECEIVED" } })).toBe(5);
     expect(await db.stockItem.count({ where: { name: { equals: "testolol 50 mg tablet", mode: "insensitive" }, NOT: { name: "Testolol 50 mg tablet" } } }), "no second spelling on the shelf").toBe(0);
     expect((await db.stockItem.findUnique({ where: { name_batchNumber: { name: "Testolol 50 mg tablet", batchNumber: "T1" } } }))?.unitPricePaise, "a later receipt with no price keeps the batch's").toBe(400);
+    // "%" and "_" in a name are letters, not wildcards: the 5% bags are not filed with the 50% ones, on the shelf or on an order
+    for (const [name, batch] of [["Testrose 50% 500 mL", "D50"], ["Testrose 5% 500 mL", "D5"]]) await pharmacy.receiveStock(who.pharmacy, { name, batchNumber: batch, expiresOn: next, quantity: 10 });
+    expect((await db.stockItem.findMany({ where: { name: { startsWith: "Testrose" } }, orderBy: { batchNumber: "asc" } })).map((x) => [x.name, x.quantity])).toEqual([["Testrose 5% 500 mL", 10], ["Testrose 50% 500 mL", 10]]);
+    const fluids = await purchasing.createPurchaseOrder(who.pharmacy, { supplier: "Test Pharma Distributors" });
+    for (const name of ["Testrose 50% 500 mL", "Testrose 5% 500 mL"]) await purchasing.addOrderLine(who.pharmacy, fluids.id, { name, quantity: 10 });
+    expect((await purchasing.purchaseOrder(who.pharmacy, fluids.id)).lines.map((l) => [l.name, l.quantity])).toEqual([["Testrose 50% 500 mL", 10], ["Testrose 5% 500 mL", 10]]);
+    await purchasing.closePurchaseOrder(who.pharmacy, fluids.id, { reason: "Test order, not needed" });
+    await db.stockMovement.deleteMany({ where: { stockItem: { name: { startsWith: "Testrose" } } } });
+    await db.stockItem.deleteMany({ where: { name: { startsWith: "Testrose" } } });
     await db.stockMovement.deleteMany({ where: { stockItem: { name: "Testolol 50 mg tablet" } } });
     await db.stockItem.deleteMany({ where: { name: "Testolol 50 mg tablet" } }); // later tests count the shelf
   });

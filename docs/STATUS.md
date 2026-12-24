@@ -79,7 +79,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | --- | --- |
 | `npm run check` (lint, types, unit tests) | clean, 367 tests passing |
 | `bash scripts/test-db.sh` | 69 of 69 on a freshly created, migrated and seeded database |
-| `npm run test:e2e` | 39 of 39 in Chrome against the production build of the final 1.7.0 code. Two earlier runs each had one failure, both faults in the new test itself (it expected a server message where the field's own limit stops the entry; it typed before the page had loaded), corrected |
+| `npm run test:e2e` | 39 of 39 in Chrome against the production build, run locally before the last three small review fixes; GitHub's checks ran it on the final commit. Two earlier runs each had one failure, both faults in the new test itself (it expected a server message where the field's own limit stops the entry; it typed before the page had loaded), corrected |
 | `bash scripts/test-upgrade.sh 4` | the four 1.7 migrations applied together to a copy of the data on the 1.6 schema (1,387 rows, 8 accounts): no row lost or added, every prescription reads as before, nobody locked out |
 | `npm run build` | succeeds |
 | `scripts/smoke.mjs` | 105 of 105 |
@@ -94,7 +94,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | Security review of the 1.4.0 code | 13 findings, none critical: 11 fixed, 2 partly; 1 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | Security review of the 1.5.0 code | 16 findings, none critical: 13 fixed, 1 partly, 2 open and documented; one more found by the browser tests and fixed; see [SECURITY.md](SECURITY.md) |
 | Review of the 1.6.0 code | two independent reviewers. Security: 10 findings (1 high, 4 medium, 5 low), all fixed. Correctness: findings fixed except one limit, closed in 1.7 (a dose charted late now carries the time it was given). A third reviewer read the fixes themselves (7 more findings) and a fourth read those fixes (3 more); all fixed; see [SECURITY.md](SECURITY.md) |
-| Review of the 1.7.0 code | one independent reviewer on the whole change: 8 findings (3 high, 5 medium), all fixed. A second on the fixes: 5 more (1 of them on the screen), all fixed; nobody independent has read those last fixes; see [SECURITY.md](SECURITY.md) |
+| Review of the 1.7.0 code | one independent reviewer on the whole change: 8 findings (3 high, 5 medium), all fixed. A second on the fixes: 5 more (1 of them on the screen), all fixed. A third on those: 3 more (1 high: a name with "%" filed under another strength), all fixed; nobody independent has read those last three fixes; see [SECURITY.md](SECURITY.md) |
 | Dictation with the real model | one recording sent from Chrome through the app to the local Whisper server: the right words in the note box in 11 seconds |
 | Real scans | `scripts/check-dicom-samples.ts`: 22 de-identified scans and 4 library files read; 5 files in forms the viewer does not read refused with the reason |
 | GitHub checks | run on the pull request; read the result there |

@@ -249,7 +249,15 @@ One independent reviewer read the whole 1.7.0 change (late charting, credit note
 
 Left as they are, and why: reading the purchase-order pages writes no audit row (no patient data, the same as the stock page); one person can credit and refund alone (listed under known shortcuts in the roadmap).
 
-Nobody independent has read the fixes for findings 9 to 11. Whether Codex reviewed this pull request is stated on the pull request itself.
+A third reader then read the fixes for 9 to 11, confirmed three of the five changes in that round, and found three more:
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 12 | High | The fix for 10 compared names with the database's case-blind match, which reads "%" and "_" as wildcards: a delivery of "Dextrose 5%" was filed under "Dextrose 50%", on the shelf and on an order | Fixed: names are compared letter for letter. A database test that failed before the fix. |
+| 13 | Low | The late-charting form was offered for a course that had ended before this admission, where no time could be accepted | Fixed: not offered. |
+| 14 | Low | A dose could be recorded as held or refused after a course had ended | Fixed: the same rule as for a dose given. |
+
+Nobody independent has read the fixes for findings 12 to 14. Whether Codex reviewed this pull request is stated on the pull request itself.
 
 ## Known limits
 

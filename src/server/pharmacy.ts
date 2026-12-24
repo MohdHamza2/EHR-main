@@ -110,7 +110,8 @@ const receiveInput = z.object({
 export async function putOnShelf(tx: Prisma.TransactionClient, byName: string, i: { name: string; batchNumber: string; expiresOn: Date; quantity: number; reorderLevel?: number; unitPrice?: number; supplier?: string }) {
   const day = (d: Date) => d.toISOString().slice(0, 10);
   // One spelling per medicine on the shelf: a name typed in another case joins the batches already kept under it
-  const same = await tx.stockItem.findMany({ where: { name: { equals: i.name, mode: "insensitive" } }, orderBy: { expiresOn: "desc" }, select: { name: true, reorderLevel: true, unitPricePaise: true } });
+  // The database's case-blind match reads "%" and "_" as wildcards ("5%" would match "50%"), so the names are compared again here, letter for letter
+  const same = (await tx.stockItem.findMany({ where: { name: { equals: i.name, mode: "insensitive" } }, orderBy: { expiresOn: "desc" }, select: { name: true, reorderLevel: true, unitPricePaise: true } })).filter((s) => s.name.toLowerCase() === i.name.toLowerCase());
   const kept = same.find((s) => s.name === i.name) ?? same[0], name = kept?.name ?? i.name;
   const on = await tx.stockItem.findUnique({ where: { name_batchNumber: { name, batchNumber: i.batchNumber } }, select: { expiresOn: true } });
   if (on && day(on.expiresOn) !== day(i.expiresOn)) throw new AppError(`This batch is already on the shelf with expiry ${day(on.expiresOn)}. Check the pack: one batch number has one expiry date.`, 409);
