@@ -145,7 +145,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
         </section>
       )}
 
-      {(draft || inv.status === "ISSUED") && inv.paidPaise === 0 && inv.creditedPaise === 0 && (
+      {(draft || inv.status === "ISSUED") && inv.paidPaise === 0 && (
         <details className="no-print panel">
           <summary className="cursor-pointer text-sm font-medium text-primary">Cancel this invoice</summary>
           <ActionForm action={voidInvoiceAction.bind(null, inv.id)} submit="Cancel invoice" variant="destructive" className="mt-3">

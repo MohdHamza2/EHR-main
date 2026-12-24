@@ -50,6 +50,17 @@ describe("the medicines round", () => {
     await db.admission.update({ where: { id: stayId }, data: { admittedAt: ago(12.5) } });
     const med = await db.medicationRequest.create({ data: { patientId: stay.patientId, medicationCode: "amlodipine", medicationDisplay: "Amlodipine 5 mg tablet", dosageInstruction: "1 tablet twice a day", authoredOn: ago(12.5) } });
     for (const at of [ago(-1), ago(13)]) await expect(nursing.recordDose(nurse, stayId, med.id, { status: "GIVEN", at: at.toISOString() }), at.toISOString()).rejects.toEqual(status(400));
+    // not before the medicine was prescribed
+    const newer = await db.medicationRequest.create({ data: { patientId: stay.patientId, medicationCode: "cetirizine", medicationDisplay: "Cetirizine 10 mg tablet", dosageInstruction: "1 tablet at night", authoredOn: ago(2) } });
+    await expect(nursing.recordDose(nurse, stayId, newer.id, { status: "GIVEN", at: ago(3).toISOString() })).rejects.toThrow(/was prescribed at/);
+    await db.medicationRequest.update({ where: { id: newer.id }, data: { status: "STOPPED" } });
+    // a one-day course that ended an hour ago: a dose given before the end can still be charted, with its time; one "now" cannot
+    const course = await db.medicationRequest.create({ data: { patientId: stay.patientId, medicationCode: "metoprolol", medicationDisplay: "Metoprolol 25 mg tablet", dosageInstruction: "25 mg by mouth twice a day for 1 day", doseAmount: 25, doseUnit: "mg", route: "ORAL", frequency: "BD", durationDays: 1, authoredOn: ago(25) } });
+    await expect(nursing.recordDose(nurse, stayId, course.id, { status: "GIVEN" })).rejects.toThrow(/ended on/);
+    const before = ago(2);
+    expect((await nursing.recordDose(nurse, stayId, course.id, { status: "GIVEN", at: before.toISOString() })).recordedAt).toEqual(before);
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: course.id } });
+    await db.medicationRequest.update({ where: { id: course.id }, data: { status: "STOPPED" } });
     const given = ago(11.5);
     const dose = await nursing.recordDose(nurse, stayId, med.id, { status: "GIVEN", at: given.toISOString() });
     expect(dose.recordedAt).toEqual(given);

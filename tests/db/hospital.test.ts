@@ -233,6 +233,15 @@ describe("billing", () => {
     expect((await billing.creditInvoice(who.frontdesk, inv.id, { amount: "300", reason: "Injection was not given" })).refundable).toBe(0);
     expect(await billing.getInvoice(who.frontdesk, inv.id)).toMatchObject({ status: "PAID", creditedPaise: 30_000, paidPaise: 50_000 });
     await expect(billing.recordPayment(who.frontdesk, inv.id, { amount: "1", method: "CASH" })).rejects.toEqual(status(409));
+    // with nothing paid, credit notes can never take the whole bill between them, and it can still be cancelled
+    const unpaid = await billing.createInvoice(who.frontdesk, pt.arjun);
+    await billing.addLine(who.frontdesk, unpaid.id, { description: "Dressing", price: "800" });
+    await billing.issueInvoice(who.frontdesk, unpaid.id);
+    await billing.creditInvoice(who.frontdesk, unpaid.id, { amount: "100", reason: "Smaller dressing used" });
+    await expect(billing.creditInvoice(who.frontdesk, unpaid.id, { amount: "700", reason: "Rest of the bill as well" })).rejects.toEqual(status(409));
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "billing.credit", resourceId: unpaid.id } })).outcomeDescription, "the reason is not copied where administrators read").not.toContain("dressing");
+    await billing.voidInvoice(who.frontdesk, unpaid.id, { reason: "Billed to the wrong patient" });
+    expect((await billing.getInvoice(who.frontdesk, unpaid.id)).status).toBe("VOID");
   });
 
   it("makes a cancelled invoice's services billable again", async () => {
@@ -277,15 +286,19 @@ describe("pharmacy stock", () => {
     await purchasing.sendPurchaseOrder(who.pharmacy, order.id);
     await expect(purchasing.addOrderLine(who.pharmacy, order.id, { name: "Late addition 5 mg", quantity: 1 })).rejects.toEqual(status(409));
     await expect(purchasing.removeOrderLine(who.pharmacy, capsules.id)).rejects.toEqual(status(409));
+    expect((await purchasing.purchaseOrders(who.pharmacy)).orders.find((x) => x.id === order.id)?.status).toBe("SENT");
     await expect(purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T1", expiresOn: next, quantity: 101 })).rejects.toEqual(status(400));
     await expect(purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T1", expiresOn: "2020-01-01", quantity: 10 }), "an expired batch is not put on the shelf").rejects.toThrow();
-    // two people receive the same 60 at the same moment, with 100 ordered: both fit; a third lot of 60 does not
-    await Promise.all(["T1", "T2"].map((b) => purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: b, expiresOn: next, quantity: 40 })));
-    await expect(purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T3", expiresOn: next, quantity: 60 })).rejects.toThrow(/Only 20 more/);
-    expect([await shelf("T1"), await shelf("T2"), await shelf("T3")]).toEqual([40, 40, undefined]);
+    // the first batch is given its selling price and reorder level; what the supplier charges (2.50) never becomes what the patient pays
+    await purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T1", expiresOn: next, quantity: 40, unitPrice: "4", reorderLevel: 20 });
+    // two people receive at the same moment, with 60 still expected: both fit; a further lot of 60 does not
+    await Promise.all(["T2", "T3"].map((b) => purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: b, expiresOn: next, quantity: 20 })));
+    await expect(purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T4", expiresOn: next, quantity: 60 })).rejects.toThrow(/Only 20 more/);
+    expect([await shelf("T1"), await shelf("T2"), await shelf("T3"), await shelf("T4")]).toEqual([40, 20, 20, undefined]);
     expect((await purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T2", expiresOn: next, quantity: 20 })).complete).toBe(false);
-    expect(await shelf("T2")).toBe(60);
-    expect(await db.stockItem.findUnique({ where: { name_batchNumber: { name: "Testolol 50 mg tablet", batchNumber: "T2" } } })).toMatchObject({ unitPricePaise: 250, supplier: "Test Pharma Distributors" });
+    expect(await shelf("T2")).toBe(40);
+    // a new batch of a medicine already kept takes that medicine's selling price and reorder level
+    expect(await db.stockItem.findUnique({ where: { name_batchNumber: { name: "Testolol 50 mg tablet", batchNumber: "T2" } } })).toMatchObject({ unitPricePaise: 400, reorderLevel: 20, supplier: "Test Pharma Distributors" });
     // the capsules never come: the order is closed short, and nothing more can be received against it
     await purchasing.closePurchaseOrder(who.pharmacy, order.id, { reason: "Supplier has stopped the capsules" });
     o = await purchasing.purchaseOrder(who.pharmacy, order.id);
@@ -301,7 +314,8 @@ describe("pharmacy stock", () => {
     const never = await purchasing.createPurchaseOrder(who.pharmacy, { supplier: "Test Pharma Distributors" });
     await purchasing.closePurchaseOrder(who.pharmacy, never.id, { reason: "Ordered by mistake" });
     expect((await purchasing.purchaseOrder(who.pharmacy, never.id)).status).toBe("CANCELLED");
-    expect(await db.stockMovement.count({ where: { stockItem: { name: "Testolol 50 mg tablet" }, reason: "RECEIVED" } })).toBe(4);
+    expect(await db.stockMovement.count({ where: { stockItem: { name: "Testolol 50 mg tablet" }, reason: "RECEIVED" } })).toBe(5);
+    expect((await db.stockItem.findUnique({ where: { name_batchNumber: { name: "Testolol 50 mg tablet", batchNumber: "T1" } } }))?.unitPricePaise, "a later receipt with no price keeps the batch's").toBe(400);
     await db.stockMovement.deleteMany({ where: { stockItem: { name: "Testolol 50 mg tablet" } } });
     await db.stockItem.deleteMany({ where: { name: "Testolol 50 mg tablet" } }); // later tests count the shelf
   });

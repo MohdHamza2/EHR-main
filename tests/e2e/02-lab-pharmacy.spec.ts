@@ -91,7 +91,7 @@ test("a prescription is checked, handed over from stock, and the shelf count fal
   await expect(pharmacy.getByRole("heading", { name: /Purchase order PO-/ })).toBeVisible();
   await pharmacy.getByLabel("Medicine, strength and form").fill("Cetirizine 10 mg tablet");
   await pharmacy.getByLabel("Units to order").fill("200");
-  await pharmacy.getByLabel(/Price per unit/).fill("1.50");
+  await pharmacy.getByLabel(/Cost per unit/).fill("1.50");
   await pharmacy.getByRole("button", { name: "Add line" }).click();
   await expect(pharmacy.getByRole("row", { name: /Order value/ })).toContainText("₹300.00");
   await pharmacy.getByRole("button", { name: "Mark as sent" }).click();
@@ -99,8 +99,8 @@ test("a prescription is checked, handed over from stock, and the shelf count fal
   await pharmacy.getByLabel(/Batch number of/).fill("CTZ-E2E");
   await pharmacy.getByLabel(/Expiry date of/).fill("2029-06-30");
   await pharmacy.getByLabel(/Units of .* received/).fill("999");
-  await pharmacy.getByRole("button", { name: "Put on the shelf" }).click();
-  await expect(pharmacy.getByRole("alert").filter({ hasText: "Only 200 more" })).toBeVisible();
+  // more than was ordered is stopped in the field itself (the server refuses it too: database test)
+  expect(await pharmacy.getByLabel(/Units of .* received/).evaluate((e: HTMLInputElement) => e.checkValidity())).toBe(false);
   await pharmacy.getByLabel(/Units of .* received/).fill("120");
   await pharmacy.getByRole("button", { name: "Put on the shelf" }).click();
   await expect(pharmacy.getByText("80 still expected")).toBeVisible();

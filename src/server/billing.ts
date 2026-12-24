@@ -182,11 +182,11 @@ export async function voidInvoice(actor: Actor, id: string, raw: unknown) {
   const { reason } = z.object({ reason: z.string().trim().min(5, "Say why the invoice is being cancelled").max(300) }).parse(raw);
   // One step: the invoice is cancelled and its services become billable again together, or neither happens
   const count = await db.$transaction(async (tx) => {
-    const done = await tx.invoice.updateMany({ where: { id, status: { in: ["DRAFT", "ISSUED"] }, paidPaise: 0, creditedPaise: 0 }, data: { status: "VOID", voidedAt: new Date(), voidReason: reason } });
+    const done = await tx.invoice.updateMany({ where: { id, status: { in: ["DRAFT", "ISSUED"] }, paidPaise: 0 }, data: { status: "VOID", voidedAt: new Date(), voidReason: reason } });
     if (done.count) await tx.invoiceLine.updateMany({ where: { invoiceId: id }, data: { sourceRef: null } });
     return done.count;
   });
-  if (!count) throw new AppError("An invoice with a payment or a credit note against it cannot be cancelled. Write a credit note for what should not have been charged, then refund what was overpaid.", 409);
+  if (!count) throw new AppError("An invoice with a payment against it cannot be cancelled. Write a credit note for what should not have been charged, then refund what was overpaid.", 409);
   const inv = await db.invoice.findUniqueOrThrow({ where: { id }, select: { patientId: true } });
   await audit(actor, { type: "update", action: "billing.invoice.void", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: reason });
 }
@@ -215,13 +215,14 @@ export async function creditInvoice(actor: Actor, id: string, raw: unknown) {
     const inv = await lockedInvoice(tx, id, "A credit note");
     const b = invoiceBalance(inv);
     if (i.amount > b.net) throw new AppError(b.net ? `Only ${rupees(b.net)} of this invoice is left to credit.` : "This invoice has already been credited in full.", 400);
-    if (i.amount === b.net && inv.paidPaise === 0 && inv.creditedPaise === 0) throw new AppError("Nothing has been paid on this invoice, so cancel it instead: that also makes its services billable again.", 409);
+    // With nothing paid, a credit never takes the whole of what is left: that would turn an unpaid bill into a receipt and leave its services unbillable
+    if (i.amount === b.net && inv.paidPaise === 0) throw new AppError("Nothing has been paid on this invoice, so cancel it instead: that also makes its services billable again.", 409);
     const note = await tx.invoiceAdjustment.create({ data: { invoiceId: id, kind: "CREDIT", amountPaise: i.amount, reason: i.reason, createdById: actor.id, createdByName: actor.name } });
     const after = invoiceBalance({ ...inv, creditedPaise: inv.creditedPaise + i.amount });
     await tx.invoice.update({ where: { id }, data: { creditedPaise: { increment: i.amount }, ...(after.owed === 0 ? { status: "PAID" } : {}) } });
     return { patientId: inv.patientId, seq: note.seq, refundable: after.refundable };
   });
-  await audit(actor, { type: "create", action: "billing.credit", resourceType: "Invoice", resourceId: id, patientId: r.patientId, detail: `${rupees(i.amount)}: ${i.reason}`.slice(0, 200) });
+  await audit(actor, { type: "create", action: "billing.credit", resourceType: "Invoice", resourceId: id, patientId: r.patientId, detail: rupees(i.amount) }); // the reason stays on the invoice: administrators read these details
   return r;
 }
 
@@ -237,7 +238,7 @@ export async function refundInvoice(actor: Actor, id: string, raw: unknown) {
     await tx.invoice.update({ where: { id }, data: { refundedPaise: { increment: i.amount } } });
     return { patientId: inv.patientId, seq: note.seq, left: refundable - i.amount };
   });
-  await audit(actor, { type: "create", action: "billing.refund", resourceType: "Invoice", resourceId: id, patientId: r.patientId, detail: `${rupees(i.amount)} by ${i.method.toLowerCase()}: ${i.reason}`.slice(0, 200) });
+  await audit(actor, { type: "create", action: "billing.refund", resourceType: "Invoice", resourceId: id, patientId: r.patientId, detail: `${rupees(i.amount)} by ${i.method.toLowerCase()}` });
   return r;
 }
 

@@ -8,6 +8,15 @@
 
 - **Pharmacy purchase orders.** The pharmacist writes an order to a supplier, prints it, marks it sent, and receives each delivery against it: the batch goes on the shelf and the order's "arrived" count goes up together. No more than was ordered is taken against an order; an order closes itself when everything has arrived, or is closed short with a reason. The orders page lists medicines at or below their reorder level that are on no open order.
 
+### Review
+
+An independent reviewer read the whole change before it was pushed and found eight faults, all fixed with a test each:
+
+- **A late-charted high-alert dose could lean on a second check made after it was given,** and used up a check meant for the next dose. A check now counts only if it was confirmed shortly before the time the dose was given.
+- **A time written in by hand could be filed under the wrong dose** (an 08:05 time under the 14:00 dose). The time must now fit the dose it is filed under.
+- **The supplier's price on a purchase order became the price charged to patients.** The order's cost no longer touches the shelf price; a new batch keeps the medicine's selling price and reorder level unless told otherwise.
+- A dose could be dated before the medicine was prescribed; a dose given just before a course ended could not be charted afterwards; two credit notes could turn an unpaid bill into a "receipt"; the reason for a credit note or refund was copied into the audit log that administrators read; a line could leave a purchase order while it was being sent.
+
 ### Fixed
 
 - **The one-record-per-dose-time index of 1.6 has the name Prisma expects.** PostgreSQL had cut the name short; it worked, but the schema check reported a difference.

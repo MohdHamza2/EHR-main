@@ -14,11 +14,12 @@ const text = (min: number, max: number, message: string) => z.string().trim().mi
 /** Orders, newest first, and the medicines at or below their reorder level that are on no open order. */
 export async function purchaseOrders(actor: Actor) {
   authorize(actor, "stock:manage");
-  const [orders, stock] = await Promise.all([
+  const [orders, open, stock] = await Promise.all([
     db.purchaseOrder.findMany({ orderBy: { seq: "desc" }, take: 100, include: { lines: true } }),
+    db.purchaseOrderLine.findMany({ where: { purchaseOrder: { status: { in: ["DRAFT", "SENT"] } } }, select: { name: true, quantity: true, receivedQuantity: true } }), // every open order, however old
     stockList(actor),
   ]);
-  const onOrder = new Set(orders.filter((o) => o.status === "DRAFT" || o.status === "SENT").flatMap((o) => o.lines.filter((l) => l.receivedQuantity < l.quantity).map((l) => l.name.toLowerCase())));
+  const onOrder = new Set(open.filter((l) => l.receivedQuantity < l.quantity).map((l) => l.name.toLowerCase()));
   const low = [...new Set(stock.filter((s) => s.low).map((s) => s.name))].filter((n) => !onOrder.has(n.toLowerCase()));
   return { orders, low };
 }
@@ -61,16 +62,24 @@ export async function addOrderLine(actor: Actor, id: string, raw: unknown) {
 
 export async function removeOrderLine(actor: Actor, lineId: string) {
   authorize(actor, "stock:manage");
-  const { count } = await db.purchaseOrderLine.deleteMany({ where: { id: lineId, purchaseOrder: { status: "DRAFT" } } });
-  if (!count) throw new AppError("Only a line on a draft order can be removed.", 409);
+  await db.$transaction(async (tx) => {
+    const line = await tx.purchaseOrderLine.findUnique({ where: { id: lineId }, select: { purchaseOrderId: true } });
+    // the order is locked, as it is for adding a line and for sending, so a line cannot leave an order while it is being sent
+    const locked = line ? await tx.$queryRaw<{ status: string }[]>`SELECT status FROM "PurchaseOrder" WHERE id = ${line.purchaseOrderId} FOR UPDATE` : [];
+    if (locked[0]?.status !== "DRAFT") throw new AppError("Only a line on a draft order can be removed.", 409);
+    await tx.purchaseOrderLine.delete({ where: { id: lineId } });
+  });
   await audit(actor, { type: "update", action: "purchase.line.remove", resourceType: "PurchaseOrderLine", resourceId: lineId });
 }
 
 /** Mark a draft as sent. From then its lines are fixed and deliveries can be received against it. */
 export async function sendPurchaseOrder(actor: Actor, id: string) {
   authorize(actor, "stock:manage");
-  const { count } = await db.purchaseOrder.updateMany({ where: { id, status: "DRAFT", lines: { some: {} } }, data: { status: "SENT", sentAt: new Date() } });
-  if (!count) throw new AppError("Add at least one line before sending. An order that was sent cannot be sent again.", 409);
+  await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "PurchaseOrder" WHERE id = ${id} FOR UPDATE`;
+    const { count } = await tx.purchaseOrder.updateMany({ where: { id, status: "DRAFT", lines: { some: {} } }, data: { status: "SENT", sentAt: new Date() } });
+    if (!count) throw new AppError("Add at least one line before sending. An order that was sent cannot be sent again.", 409);
+  });
   await audit(actor, { type: "update", action: "purchase.send", resourceType: "PurchaseOrder", resourceId: id });
 }
 
@@ -78,6 +87,9 @@ const receiveInput = z.object({
   batchNumber: text(1, 40, "Enter the batch number from the pack"),
   expiresOn: z.coerce.date().refine((d) => d.getTime() > Date.now(), "This batch has already expired and cannot be put on the shelf"),
   quantity: z.coerce.number().int().min(1, "Quantity must be at least 1").max(1_000_000),
+  // what the patient is charged and when to reorder: left empty, the shelf keeps what it has for this medicine
+  unitPrice: z.preprocess((v) => (v === "" || v == null ? undefined : toPaise(v)), z.number({ error: "Enter a price such as 2 or 2.50" }).int().min(0).optional()),
+  reorderLevel: z.preprocess((v) => (v === "" || v == null ? undefined : v), z.coerce.number().int().min(0).max(1_000_000).optional()),
 });
 
 /**
@@ -95,7 +107,7 @@ export async function receiveOrderLine(actor: Actor, lineId: string, raw: unknow
     if (order.status !== "SENT") throw new AppError(order.status === "DRAFT" ? "Send the order before receiving against it." : "This order is closed. Receive the delivery on the stock page instead.", 409);
     const now = order.lines.find((l) => l.id === lineId)!, left = now.quantity - now.receivedQuantity;
     if (i.quantity > left) throw new AppError(left ? `Only ${left} more of ${now.name} is expected on this order. Receive any extra on the stock page as its own delivery.` : `All of ${now.name} on this order has been received.`, 400);
-    const item = await putOnShelf(tx, actor.name, { name: now.name, batchNumber: i.batchNumber, expiresOn: i.expiresOn, quantity: i.quantity, unitPrice: now.unitPricePaise || undefined, supplier: order.supplier });
+    const item = await putOnShelf(tx, actor.name, { name: now.name, batchNumber: i.batchNumber, expiresOn: i.expiresOn, quantity: i.quantity, unitPrice: i.unitPrice, reorderLevel: i.reorderLevel, supplier: order.supplier }); // the order's price is what the clinic pays; the shelf price is what the patient pays
     await tx.purchaseOrderLine.update({ where: { id: lineId }, data: { receivedQuantity: { increment: i.quantity } } });
     const complete = order.lines.every((l) => (l.id === lineId ? left === i.quantity : l.receivedQuantity >= l.quantity));
     if (complete) await tx.purchaseOrder.update({ where: { id: order.id }, data: { status: "RECEIVED", closedAt: new Date() } });

@@ -64,7 +64,7 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
                       </select>
                       <input name="reason" maxLength={300} aria-label={`Reason for ${l.drug}`} className="field" placeholder={l.early ? "This dose is early: give the reason" : "Reason (needed if held or refused)"} />
                     </div>
-                    <div><label className="label" htmlFor={`at-${l.id}`}>Charting it late? <span className="font-normal">The time it was given, held or refused (empty means now).</span></label><input id={`at-${l.id}`} name="at" type="datetime-local" className="field sm:max-w-xs" /></div>
+                    <div><label className="label" htmlFor={`at-${l.id}`}>Charting {l.drug} late? <span className="font-normal">The time it was given, held or refused (empty means now).</span></label><input id={`at-${l.id}`} name="at" type="datetime-local" className="field sm:max-w-xs" /></div>
                     {l.highAlert && !(l.check?.checkedAt && !l.check.checkedByMe) && (
                       <div><label className="label" htmlFor={`solo-${l.id}`}>No second person available? <span className="font-normal">Only then: say why. It is recorded on the dose.</span></label><input id={`solo-${l.id}`} name="soloReason" maxLength={300} className="field" placeholder="Leave empty and ask for a second check whenever anyone can be reached" /></div>
                     )}

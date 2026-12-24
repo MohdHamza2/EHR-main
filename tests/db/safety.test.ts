@@ -257,6 +257,22 @@ describe("a high-alert medicine", () => {
     expect((await db.doseCheck.findUniqueOrThrow({ where: { id: extra.id } })).usedAt, "the spare went with the dose").not.toBeNull();
     await db.medicationAdministration.deleteMany({ where: { medicationRequestId: insulin } });
     await expect(nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN" }), "nothing is left to authorise another dose").rejects.toEqual(status(409));
+    // a dose charted late may not lean on a check made after it was given, and does not use that check up
+    const { admittedAt } = await db.admission.findUniqueOrThrow({ where: { id: stayId } });
+    await db.admission.update({ where: { id: stayId }, data: { admittedAt: new Date(Date.now() - 30 * 3600_000) } });
+    await db.medicationRequest.update({ where: { id: insulin }, data: { authoredOn: new Date(Date.now() - 30 * 3600_000) } });
+    const later = await nursing.requestDoseCheck(nurse(), stayId, insulin);
+    await nursing.confirmDoseCheck(doctor(), later.id);
+    const hourAgo = new Date(Date.now() - 3600_000).toISOString();
+    await expect(nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN", at: hourAgo }), "checked now, given an hour ago").rejects.toEqual(status(409));
+    expect((await nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN", at: hourAgo, soloReason: "Given alone at the time, charted afterwards" })).secondCheck).toContain("NO second check");
+    expect((await db.doseCheck.findUniqueOrThrow({ where: { id: later.id } })).usedAt, "the later check is still there for the next dose").toBeNull();
+    // ...while a check confirmed just before the dose was given still counts when the dose is charted late
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: insulin } });
+    await db.doseCheck.update({ where: { id: later.id }, data: { requestedAt: new Date(Date.now() - 65 * 60_000), checkedAt: new Date(Date.now() - 62 * 60_000) } });
+    expect((await nursing.recordDose(nurse(), stayId, insulin, { status: "GIVEN", at: hourAgo })).secondCheck).toBe(`second check by ${doctor().name}`);
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: insulin } });
+    await db.admission.update({ where: { id: stayId }, data: { admittedAt } }); // later tests count from the real admission
     // an ordinary medicine never asks for a check
     const plain = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "paracetamol", medicationDisplay: "Paracetamol 500 mg tablet", dosageInstruction: "1-0-1" } });
     await expect(nursing.requestDoseCheck(nurse(), stayId, plain.id)).rejects.toEqual(status(400));
@@ -411,6 +427,7 @@ describe("a high-alert medicine", () => {
     const evening = async () => (await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === bd.id)!;
     expect(await evening()).toMatchObject({ state: "overdue", dueAt: lastNight, slot: lastNight, ahead: tonight });
     await expect(nursing.recordDose(nurse(), stayId, bd.id, { status: "GIVEN", slot: lastNight.toISOString() }), "last night's time needs its own explanation").rejects.toThrow(/Say what happened to the .* dose/);
+    await expect(nursing.recordDose(nurse(), stayId, bd.id, { status: "GIVEN", slot: tonight.toISOString(), at: new Date(Date.now() - 6 * 3600_000).toISOString() }), "a time written in by hand must fit the dose it is filed under").rejects.toThrow(/too early to be the/);
     expect((await nursing.recordDose(nurse(), stayId, bd.id, { status: "GIVEN", slot: tonight.toISOString() })).dueAt, "tonight's dose is filed as tonight's, with no reason asked").toEqual(tonight);
     expect(await evening(), "last night's time still waits; tonight's will not come due again").toMatchObject({ state: "overdue", dueAt: lastNight, ahead: undefined });
     await db.medicationRequest.update({ where: { id: bd.id }, data: { status: "STOPPED" } });

@@ -34,7 +34,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
         {o.lines.length === 0 ? <Empty>No lines yet.</Empty> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead><tr className="text-left"><th className="py-1 pr-3">Medicine</th><th className="pr-3 text-right">Ordered</th>{!draft && <th className="pr-3 text-right">Arrived</th>}<th className="pr-3 text-right">Price each</th>{draft && <th className="no-print" />}</tr></thead>
+              <thead><tr className="text-left"><th className="py-1 pr-3">Medicine</th><th className="pr-3 text-right">Ordered</th>{!draft && <th className="pr-3 text-right">Arrived</th>}<th className="pr-3 text-right">Cost each</th>{draft && <th className="no-print" />}</tr></thead>
               <tbody className="divide-y">
                 {o.lines.map((l) => (
                   <tr key={l.id}>
@@ -59,7 +59,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
               <div className="grid gap-3 sm:grid-cols-4">
                 <div className="sm:col-span-2"><label className="label" htmlFor="pl-name">Medicine, strength and form</label><input id="pl-name" name="name" required minLength={3} maxLength={120} className="field" placeholder="Metformin 500 mg tablet" /></div>
                 <div><label className="label" htmlFor="pl-qty">Units to order</label><input id="pl-qty" name="quantity" type="number" min={1} required className="field" /></div>
-                <div><label className="label" htmlFor="pl-price">Price per unit (₹) <span className="hint">(optional)</span></label><input id="pl-price" name="unitPrice" inputMode="decimal" className="field" /></div>
+                <div><label className="label" htmlFor="pl-price">Cost per unit (₹) <span className="hint">(what the supplier charges; optional)</span></label><input id="pl-price" name="unitPrice" inputMode="decimal" className="field" /></div>
               </div>
             </ActionForm>
           </section>
@@ -82,6 +82,8 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
                   <div><label className="label" htmlFor={`b-${l.id}`}>Batch number of {l.name}</label><input id={`b-${l.id}`} name="batchNumber" required maxLength={40} className="field" /></div>
                   <div><label className="label" htmlFor={`e-${l.id}`}>Expiry date of {l.name}</label><input id={`e-${l.id}`} name="expiresOn" type="date" required min={isoDay(new Date())} className="field" /></div>
                   <div><label className="label" htmlFor={`q-${l.id}`}>Units of {l.name} received</label><input id={`q-${l.id}`} name="quantity" type="number" min={1} max={l.quantity - l.receivedQuantity} defaultValue={l.quantity - l.receivedQuantity} required className="field" /></div>
+                  <div><label className="label" htmlFor={`p-${l.id}`}>Selling price of {l.name} per unit (₹) <span className="hint">(empty keeps the shelf&apos;s)</span></label><input id={`p-${l.id}`} name="unitPrice" inputMode="decimal" className="field" /></div>
+                  <div><label className="label" htmlFor={`r-${l.id}`}>Reorder {l.name} at or below <span className="hint">(empty keeps the shelf&apos;s)</span></label><input id={`r-${l.id}`} name="reorderLevel" type="number" min={0} className="field" /></div>
                 </div>
               </ActionForm>
             </div>
