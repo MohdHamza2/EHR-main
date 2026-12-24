@@ -196,6 +196,7 @@ model Patient {
 
   // Communication preferences
   communicationPreference CommunicationPreference @default(EMAIL)
+  noReminders             Boolean                 @default(false) // the patient asked not to be telephoned about appointments
 
   // Status
   status     PatientStatus @default(ACTIVE)
@@ -952,9 +953,25 @@ model Appointment {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  reminders AppointmentReminder[]
+
   @@index([start])
   @@index([patientId])
   @@index([practitionerId, start])
+}
+
+// One attempt to remind a patient of an appointment, by a person on the telephone. Added, never edited.
+model AppointmentReminder {
+  id            String      @id @default(cuid())
+  appointmentId String
+  appointment   Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  outcome       String // REACHED | MESSAGE_LEFT | NO_ANSWER
+  note          String?
+  byId          String?
+  byName        String
+  at            DateTime    @default(now())
+
+  @@index([appointmentId])
 }
 
 enum AppointmentType {

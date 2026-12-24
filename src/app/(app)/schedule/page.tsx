@@ -3,8 +3,9 @@ import { can, requireUser } from "@/lib/auth/session";
 import { formatDate, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Empty, Pill, type Tone } from "@/components/tone";
-import { bookAppointmentAction, confirmRequestAction, setAppointmentStatusAction } from "@/app/actions";
-import { listAppointments, listPractitioners, pendingRequests } from "@/server/appointments";
+import { LANGUAGES } from "@/lib/ai/languages";
+import { bookAppointmentAction, confirmRequestAction, recordReminderAction, setAppointmentStatusAction } from "@/app/actions";
+import { listAppointments, listPractitioners, pendingRequests, remindersDue, REMINDER_OUTCOMES } from "@/server/appointments";
 import { listPatients } from "@/server/patients";
 
 export const metadata = { title: "Schedule" };
@@ -17,9 +18,9 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const actor = await requireUser();
   const sp = await searchParams;
   const day = /^\d{4}-\d{2}-\d{2}$/.test(sp.day ?? "") ? sp.day! : iso(new Date());
-  const write = can(actor, "schedule:write");
-  const [appointments, requests, practitioners, found] = await Promise.all([
-    listAppointments(actor, day), pendingRequests(actor), listPractitioners(actor),
+  const write = can(actor, "schedule:write"), now = new Date();
+  const [appointments, requests, practitioners, due, found] = await Promise.all([
+    listAppointments(actor, day), pendingRequests(actor), listPractitioners(actor), remindersDue(actor),
     sp.patient && write ? listPatients(actor, sp.patient) : null,
   ]);
   const clinicians = practitioners.map((p) => <option key={p.id} value={p.id}>{p.prefix ? `${p.prefix} ` : ""}{p.firstName} {p.lastName}{p.specialty ? ` · ${p.specialty}` : ""}</option>);
@@ -35,6 +36,8 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
           <Link href="/schedule" className="font-medium text-primary hover:underline">Today</Link>
         </nav>
       </header>
+
+      {due.count > 0 && day !== due.day && <p className="text-sm"><Link href={`/schedule?day=${due.day}`} className="font-medium text-primary hover:underline">{due.count} reminder call{due.count === 1 ? "" : "s"} to make for tomorrow →</Link></p>}
 
       {requests.length > 0 && (
         <section className="panel" aria-labelledby="requests">
@@ -61,7 +64,8 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
         {appointments.length === 0 ? <Empty>Nothing booked on this day.</Empty> : (
           <ul className="divide-y">
             {appointments.map((a) => (
-              <li key={a.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+              <li key={a.id} className="py-2">
+               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="text-sm">
                   <span className="mr-3 font-medium tabular-nums">{formatTime(a.start)}</span>
                   <Link href={`/patients/${a.patient.id}`} className="font-medium text-primary hover:underline">{a.patient.firstName} {a.patient.lastName}</Link>
@@ -71,6 +75,25 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
                   <Pill tone={STATUS_TONE[a.status]}>{a.status === "NOSHOW" ? "no-show" : a.status.toLowerCase()}</Pill>
                   {write && NEXT[a.status]?.map(([status, label]) => <ActionButton key={status} action={setAppointmentStatusAction.bind(null, a.id, status)}>{label}</ActionButton>)}
                 </div>
+               </div>
+                {a.status === "BOOKED" && a.start > now && (() => {
+                  const reached = a.reminders.some((r) => r.outcome === "REACHED"), phone = a.patient.telecoms[0]?.value;
+                  return (
+                    <div className="mt-1 text-sm">
+                      {a.reminders.length > 0 && <p className="hint">Reminder calls: {a.reminders.map((r) => `${REMINDER_OUTCOMES[r.outcome as keyof typeof REMINDER_OUTCOMES]?.toLowerCase() ?? r.outcome} (${r.byName}, ${formatTime(r.at)}${r.note ? `: ${r.note}` : ""})`).join("; ")}</p>}
+                      {a.patient.noReminders ? <p className="hint">Asked not to be telephoned about appointments.</p>
+                        : reached ? null
+                        : !phone ? <p className="hint">No mobile number on the record, so no reminder call.</p>
+                        : write && (
+                          <ActionForm action={recordReminderAction.bind(null, a.id)} submit="Record call" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
+                            <span className="pb-2">Reminder call: <a href={`tel:${phone.replace(/[^+\d]/g, "")}`} className="font-medium text-primary hover:underline">{phone}</a>{a.patient.preferredLanguage !== "en" ? ` · speaks ${LANGUAGES[a.patient.preferredLanguage] ?? a.patient.preferredLanguage}` : ""}</span>
+                            <select name="outcome" aria-label={`Outcome of the call to ${a.patient.firstName} ${a.patient.lastName}`} required defaultValue="" className="field w-auto"><option value="" disabled>What happened?</option>{Object.entries(REMINDER_OUTCOMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                            <input name="note" maxLength={200} aria-label={`Note on the call to ${a.patient.firstName} ${a.patient.lastName}`} placeholder="Note (optional)" className="field w-56 max-w-full" />
+                          </ActionForm>
+                        )}
+                    </div>
+                  );
+                })()}
               </li>
             ))}
           </ul>

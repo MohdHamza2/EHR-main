@@ -40,7 +40,7 @@ function defaults(p: Awaited<ReturnType<typeof getPatient>> | Chart) {
   const a = p.addresses[0];
   return {
     firstName: p.firstName, lastName: p.lastName, dateOfBirth: p.dateOfBirth.toISOString().slice(0, 10), gender: p.gender, phone: phoneOf(p, "PHONE"), email: phoneOf(p, "EMAIL"),
-    bloodGroup: p.bloodGroup ?? undefined, abhaId: p.abhaId ?? undefined, preferredLanguage: p.preferredLanguage, addressLine: a?.line1, city: a?.city, state: a?.state, postalCode: a?.postalCode,
+    bloodGroup: p.bloodGroup ?? undefined, abhaId: p.abhaId ?? undefined, preferredLanguage: p.preferredLanguage, noReminders: p.noReminders, addressLine: a?.line1, city: a?.city, state: a?.state, postalCode: a?.postalCode,
   };
 }
 

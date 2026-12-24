@@ -348,3 +348,51 @@ describe("pharmacy stock", () => {
     expect((await billing.getInvoice(who.frontdesk, draft)).suggestions.ready.find((s) => s.sourceRef.startsWith("rx:"))).toMatchObject({ quantity: 10, unitPaise: 150 });
   });
 });
+
+describe("appointment reminders", () => {
+  it("counts tomorrow's calls, records each attempt, stops once the patient was reached, and never calls one who asked not to be", async () => {
+    const appts = await import("@/server/appointments");
+    const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString("en-CA");
+    const [dr] = await appts.listPractitioners(who.frontdesk);
+    const book = (time: string) => appts.bookAppointment(who.frontdesk, { patientId: pt.arjun, practitionerId: dr.id, date: tomorrow, time, reason: "Review" });
+    const due = async () => (await appts.remindersDue(who.frontdesk)).count, before = await due();
+    const a = await book("03:10");
+    expect(await appts.remindersDue(who.frontdesk)).toEqual({ day: tomorrow, count: before + 1 });
+    for (const actor of [who.admin, who.pharmacy, who["asha.verma"]]) await expect(appts.recordReminder(actor, a.id, { outcome: "REACHED" })).rejects.toEqual(status(403));
+    await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "TEXTED" })).rejects.toThrow();
+    await appts.recordReminder(who.frontdesk, a.id, { outcome: "NO_ANSWER" });
+    expect(await due(), "no answer: still to be called").toBe(before + 1);
+    await appts.recordReminder(who.frontdesk, a.id, { outcome: "REACHED", note: "Will come with his mother" });
+    expect(await due()).toBe(before);
+    await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "REACHED" }), "already reminded").rejects.toEqual(status(409));
+    expect((await appts.listAppointments(who.frontdesk, tomorrow)).find((x) => x.id === a.id)!.reminders.map((r) => r.outcome)).toEqual(["NO_ANSWER", "REACHED"]);
+    const logged = await db.auditEvent.findMany({ where: { action: "appointment.reminder", resourceId: a.id } });
+    expect(logged.map((e) => e.outcomeDescription).sort(), "the outcome, not the note, is on the audit log").toEqual(["no answer", "reached"]);
+    // two desks record the same call at the same moment: one record
+    const twice = await book("05:10");
+    const both = await Promise.allSettled([1, 2].map(() => appts.recordReminder(who.frontdesk, twice.id, { outcome: "REACHED" })));
+    expect(both.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    // a patient with no number on the record is not counted as a call to make
+    const none = await book("05:40"), phones = await db.patientTelecom.findMany({ where: { patientId: pt.arjun, system: "PHONE" } });
+    expect(await due()).toBe(before + 1);
+    await db.patientTelecom.updateMany({ where: { id: { in: phones.map((p) => p.id) } }, data: { system: "EMAIL" } });
+    expect(await due(), "nobody to telephone").toBe(before);
+    await db.patientTelecom.updateMany({ where: { id: { in: phones.map((p) => p.id) } }, data: { system: "PHONE" } });
+    await db.appointment.deleteMany({ where: { id: { in: [twice.id, none.id] } } });
+    // a cancelled appointment gets no reminder, and one that has started gets none
+    const b = await book("03:40");
+    await appts.setAppointmentStatus(who.frontdesk, b.id, "CANCELLED");
+    await expect(appts.recordReminder(who.frontdesk, b.id, { outcome: "REACHED" })).rejects.toEqual(status(409));
+    const c = await book("04:10");
+    await db.appointment.update({ where: { id: c.id }, data: { start: new Date(Date.now() - 60_000) } });
+    await expect(appts.recordReminder(who.frontdesk, c.id, { outcome: "REACHED" })).rejects.toEqual(status(409));
+    // a patient who asked not to be telephoned is not on the list and cannot be recorded as called
+    const d = await book("04:40");
+    expect(await due()).toBe(before + 1);
+    await db.patient.update({ where: { id: pt.arjun }, data: { noReminders: true } });
+    expect(await due()).toBe(before);
+    await expect(appts.recordReminder(who.frontdesk, d.id, { outcome: "REACHED" })).rejects.toThrow(/asked not to be telephoned/);
+    await db.patient.update({ where: { id: pt.arjun }, data: { noReminders: false } });
+    await db.appointment.deleteMany({ where: { id: { in: [a.id, b.id, c.id, d.id] } } });
+  });
+});

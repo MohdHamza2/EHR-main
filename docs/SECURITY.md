@@ -257,7 +257,11 @@ A third reader then read the fixes for 9 to 11, confirmed three of the five chan
 | 13 | Low | The late-charting form was offered for a course that had ended before this admission, where no time could be accepted | Fixed: not offered. |
 | 14 | Low | A dose could be recorded as held or refused after a course had ended | Fixed: the same rule as for a dose given. |
 
-Nobody independent has read the fixes for findings 12 to 14. Whether Codex reviewed this pull request is stated on the pull request itself.
+Nobody independent has read the fixes for findings 12 to 14. Codex was asked and could not review 1.7.0: its usage limit was reached.
+
+### Ninth review, version 1.8.0
+
+One independent reviewer read the reminder-calls change. No finding of high or medium severity. It checked who can now see a patient's mobile number on the schedule and found no new exposure (every role with the schedule already has the patient list, which shows numbers, restricted patients included; administrators have neither). Four low findings, all fixed: tomorrow's count included patients with no number; two desks could record the same call (now one, by a row lock; database test); the patient's access log lacked a wording for the event; the note on a call could not be entered. The audit detail carries the outcome only, never the note. A second reviewer read the fixes, confirmed all four, and found one fault they introduced: the outcome "spoke to the patient" was preselected, so an unanswered call could be recorded as answered by a hurried click. The outcome is now a required choice with nothing preselected. Nobody independent has read that last one-line fix.
 
 ## Known limits
 

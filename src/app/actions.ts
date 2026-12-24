@@ -245,6 +245,7 @@ export const bookAppointmentAction = async (_: S, fd: FormData): Promise<S> =>
   attempt(async (a) => void (await appointments.bookAppointment(a, fields(fd))), { revalidate: "/schedule", message: "Appointment booked." });
 export const confirmRequestAction = async (appointmentId: string, _: S, fd: FormData): Promise<S> =>
   attempt((a) => appointments.confirmRequest(a, appointmentId, fields(fd)), { revalidate: "/schedule", message: "Request confirmed." });
+export const recordReminderAction = async (appointmentId: string, _: S, fd: FormData): Promise<S> => attempt((a) => appointments.recordReminder(a, appointmentId, fields(fd)), { revalidate: "/schedule" });
 export const setAppointmentStatusAction = async (appointmentId: string, status: string): Promise<S> =>
   attempt((a) => appointments.setAppointmentStatus(a, appointmentId, status), { revalidate: "/schedule" });
 

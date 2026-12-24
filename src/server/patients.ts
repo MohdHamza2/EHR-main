@@ -17,6 +17,7 @@ export const patientInput = z.object({
   bloodGroup: z.enum(["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]).optional().or(z.literal("").transform(() => undefined)),
   abhaId: optional(17).refine((v) => !v || /^\d{14}$/.test(v.replace(/-/g, "")), "ABHA number has 14 digits"),
   preferredLanguage: z.enum(["en", "hi", "te", "ur", "ta", "bn", "mr"]).default("en"),
+  noReminders: z.preprocess((v) => v === "on" || v === true, z.boolean()), // a ticked box; absent means the patient may be reminded
   addressLine: optional(200),
   city: optional(80),
   state: optional(80),
@@ -83,7 +84,7 @@ export async function createPatient(actor: Actor, raw: unknown) {
         data: {
           mrn: `SH${randomInt(1_000_000_000, 9_999_999_999)}`,
           firstName: i.firstName, lastName: i.lastName, dateOfBirth: i.dateOfBirth, gender: i.gender,
-          bloodGroup: i.bloodGroup, abhaId: i.abhaId?.replace(/-/g, ""), preferredLanguage: i.preferredLanguage,
+          bloodGroup: i.bloodGroup, abhaId: i.abhaId?.replace(/-/g, ""), preferredLanguage: i.preferredLanguage, noReminders: i.noReminders,
           createdById: actor.id,
           telecoms: { create: telecoms(i) },
           addresses: { create: address(i) },
@@ -111,7 +112,7 @@ export async function updatePatient(actor: Actor, id: string, raw: unknown) {
       where: { id },
       data: {
         firstName: i.firstName, lastName: i.lastName, dateOfBirth: i.dateOfBirth, gender: i.gender,
-        bloodGroup: i.bloodGroup ?? null, abhaId, preferredLanguage: i.preferredLanguage,
+        bloodGroup: i.bloodGroup ?? null, abhaId, preferredLanguage: i.preferredLanguage, noReminders: i.noReminders,
         ...(abhaId !== existing.abhaId ? { abhaVerifiedAt: null, abhaVerifiedVia: null, abhaCheckNote: null } : {}), // a check belongs to the number it was made for
         updatedById: actor.id,
         telecoms: { create: telecoms(i) },
