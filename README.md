@@ -85,7 +85,7 @@ To run it for real use (production build, Docker, first administrator, backups),
 | --- | --- |
 | `npm audit` | 0 known vulnerabilities |
 | Lint and type-check | clean |
-| Unit tests (`npm test`) | 361 passing: HL7 building and parsing including several orders in one message and cultures, dose times and missed doses, prescription fields and wordings, the high-alert list, medicine names and the Common Drug Codes importer, ABHA numbers and name comparison, DICOM reading including RLE-packed files, the speech word-error measure, printed-sheet words, scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking |
+| Unit tests (`npm test`) | 364 passing: HL7 building and parsing including several orders in one message and cultures, dose times and missed doses, prescription fields and wordings, the high-alert list, medicine names and the Common Drug Codes importer, ABHA numbers and name comparison, DICOM reading including RLE-packed files, the speech word-error measure, printed-sheet words, scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking |
 | Database tests (`bash scripts/test-db.sh`) | 65 passing on a freshly created, migrated and seeded database: results filed under their own order, one record per dose time, the ABHA practice check, vouching for an account, the interface limit, the medicine-list loader, the image model staying off, and everything from earlier versions (two-person account changes, structured prescribing, culture reports, printed papers, the second check, the audit receipt, stays, beds, billing, stock, referrals, restricted records) |
 | Browser tests (`npm run test:e2e`) | 39 passing in Chrome against the production build: the everyday workflows, every role, phone, tablet and desktop, accessibility (axe, WCAG 2.1 A and AA), keyboard use, page timings |
 | Production build | succeeds |
@@ -94,7 +94,7 @@ To run it for real use (production build, Docker, first administrator, backups),
 | Docker (repeated for 1.6.0 on 24 Dec) | image builds; app and database start; all 16 migrations apply on an empty database; health check passes; a new install creates its first administrator; a staff page without sign-in redirects. Nobody signed in to the containerised app this time |
 | Backup | `scripts/backup.sh` wrote an encrypted backup and restored it into a throwaway database with matching counts and all 16 migrations |
 | `scripts/eval-ai.ts` with qwen3:8b | re-run, unchanged; see [docs/AI.md](docs/AI.md) |
-| Independent review | seven rounds. The seventh was two reviewers on the 1.6.0 code, one for security (10 findings: 1 high, 4 medium, 5 low, all fixed) and one for correctness (its findings fixed except one documented limit); see [docs/SECURITY.md](docs/SECURITY.md) |
+| Independent review | seven rounds. The seventh was two reviewers on the 1.6.0 code, one for security (10 findings: 1 high, 4 medium, 5 low, all fixed) and one for correctness (its findings fixed except one documented limit); a third then read the fixes themselves and found 7 more, all fixed; see [docs/SECURITY.md](docs/SECURITY.md) |
 | Dictation with a real model | one recording sent from Chrome through the app to a local Whisper server (large-v3-turbo q5_0): the right words in the note box in 11 seconds. English only; six sentences measured, see [docs/AI.md](docs/AI.md) |
 | Real scans | 22 de-identified scans (X-ray, CT, MR) and 4 library test files read by `scripts/check-dicom-samples.ts`; 5 files in forms the viewer does not read were refused with the reason |
 

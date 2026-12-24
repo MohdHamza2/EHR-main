@@ -98,8 +98,11 @@ export async function loadMedicineNames(tx: Prisma.TransactionClient | typeof db
   for (let i = 0; i < fresh.length; i += 1000) await tx.medicineName.createMany({ data: fresh.slice(i, i + 1000).map((x) => ({ ...x, source, addedByName: "server operator (script)" })), skipDuplicates: true });
   for (const x of changed) await tx.medicineName.update({ where: { name: x.name }, data: { generic: x.generic, source } });
   // A name this same list gave before and no longer gives (withdrawn, or now sold as two different medicines) is taken out: the prescriber is then asked about it again
-  const now = new Set(rows.map((x) => x.name));
-  const gone = [...have.values()].filter((h) => h.source === source && source !== "clinic" && !now.has(h.name)).map((h) => h.name);
-  for (let i = 0; i < gone.length; i += 1000) await tx.medicineName.deleteMany({ where: { source, name: { in: gone.slice(i, i + 1000) } } });
+  // The list is known by the words before the first comma of its label ("CDCI flat files, March 2027"), so a later release of the same list is recognised
+  const now = new Set(rows.map((x) => x.name)), list = (s: string) => s.split(",")[0].trim().toLowerCase();
+  const mine = [...have.values()].filter((h) => h.source !== "clinic" && source !== "clinic" && list(h.source) === list(source));
+  const gone = mine.filter((h) => !now.has(h.name)).map((h) => h.name), stay = mine.filter((h) => now.has(h.name) && h.source !== source).map((h) => h.name);
+  for (let i = 0; i < gone.length; i += 1000) await tx.medicineName.deleteMany({ where: { source: { not: "clinic" }, name: { in: gone.slice(i, i + 1000) } } });
+  for (let i = 0; i < stay.length; i += 1000) await tx.medicineName.updateMany({ where: { source: { not: "clinic" }, name: { in: stay.slice(i, i + 1000) } }, data: { source } });
   return { added: fresh.length, updated: changed.length, kept: rows.filter((x) => have.get(x.name)?.source === "clinic").length, removed: gone.length };
 }

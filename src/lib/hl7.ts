@@ -80,7 +80,7 @@ export function parseOru(text: string): Hl7Result {
   const lines = text.replace(/[\u000b\u001c]/g, "").trim().split(/\r\n|\r|\n/).map((l) => l.trim()).filter(Boolean);
   const msh = lines[0] ?? "";
   if (!msh.startsWith("MSH") || msh.length < 8) throw new Hl7Error("This is not an HL7 message: it must start with MSH.");
-  const fs = msh[3], [cs, , esc] = [msh[4], msh[5], msh[6]];
+  const fs = msh[3], [cs, , esc, sub = "&"] = [msh[4], msh[5], msh[6], msh[7] === fs ? undefined : msh[7]];
   const unescape = (v: string) => (esc ? v.split(`${esc}F${esc}`).join(fs).split(`${esc}S${esc}`).join(cs).split(`${esc}E${esc}`).join(esc) : v);
   const seg = (name: string) => lines.filter((l) => l.startsWith(name + fs)).map((l) => l.split(fs));
   const comp = (field: string | undefined, n: number) => unescape((field ?? "").split(cs)[n - 1] ?? "").trim();
@@ -154,7 +154,7 @@ export function parseOru(text: string): Hl7Result {
     const f = line.split(fs);
     if (f[0] === "OBR") {
       const isChild = !!(f[26] ?? "").trim() || !!(f[29] ?? "").trim();
-      parent = isChild ? { subId: comp(f[26], 2), name: comp(f[26], 3), order: [comp(f[29], 1), comp(f[29], 2)].filter(Boolean) } : undefined;
+      parent = isChild ? { subId: comp(f[26], 2), name: comp(f[26], 3), order: [comp(f[29], 1), comp(f[29], 2)].map((o) => o.split(sub)[0].trim()).filter(Boolean) } : undefined; // "ORD-A&HIS": the number is the part before the namespace
       panel = undefined; // each panel finds its organism once
       obrStatus = (f[25] ?? "").trim();
       // A sensitivity panel belongs to its culture's order: the one its parent field (OBR-29) names, wherever in the message that culture was.
@@ -164,7 +164,8 @@ export function parseOru(text: string): Hl7Result {
       orderNow = isChild ? ofParent ?? own ?? orderNow : own;
       if (orderNow) named.add(orderNow);
       if (["P", "A", "I", "S", "R", "O"].includes(obrStatus)) unfinished();
-      current = isChild ? current : undefined; // a child panel adds to the reports already open; a new test starts its own on first use
+      // A child panel adds its words to the report of the culture its parent field names; only when that cannot be found, to the report already open. A new test starts its own on first use
+      current = isChild ? drafts.find((d) => d.orderIds.some((id) => parent!.order.includes(id))) ?? current : undefined;
       if (!isChild) { pendingObr = f; groupSpm = undefined; }
       panelSpm = undefined;
       seenObr = true;

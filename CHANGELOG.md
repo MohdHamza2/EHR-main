@@ -30,6 +30,13 @@ Branch `feat/safer-results-speech-abdm`, on top of 1.5.0. Nothing from 1.5.0 was
 - **A packed scan may unpack to at most 8 MB**, so a small file cannot fill the server's memory.
 - **Refused calls no longer count against the interface limit**, so a machine that is being refused recovers after a minute.
 - **A long recording** falls back to the original file when the plain WAV would be over the 12 MB limit, and a failed upload shows an error.
+- **Found by a third reviewer, who read the fixes above**, and fixed:
+  - A course of a set number of days could show one dose too many: a time of day that falls just after the course ends was called due in the hour or two before the end. Times at or after the end are no longer doses.
+  - While last night's dose still had no record, tonight's dose given a little early could only be filed as last night's. Tonight's time is now offered beside it, with the day shown, and the overdue label shows the day.
+  - A record sent from a page loaded before a dose fell due is refused with "reload the page", not filed against whichever time is waiting.
+  - A time left unrecorded when a course ended needs a reason when it is finally recorded.
+  - A sensitivity panel's words go into its own culture's report, and its parent number is read when it carries a namespace (`ORD-A&HIS`).
+  - A later release of the same medicine list (same words before the comma in its label) now really takes out the names it no longer has, and relabels the ones it keeps.
 - Smaller: the sheet-language choice reads only known languages; "On leaving" is printed in both languages; the speech measure ignores joiner characters and does not score a failed clip.
 
 ### Database
@@ -38,7 +45,7 @@ Three migrations: a due time on each dose record, the ABHA check fields on the p
 
 ### Checked
 
-Lint and types clean; 361 unit tests; 65 database tests on a fresh database; 39 browser tests on the production build; 103 access checks; the upgrade (1,338 rows, none lost); Docker (16 migrations on an empty database, healthy); encrypted backup and restore; `npm audit` 0. One real recording sent from Chrome through the app to the local Whisper server gave the right words in 11 seconds.
+Lint and types clean; 364 unit tests; 65 database tests on a fresh database; 39 browser tests on the production build; 103 access checks; the upgrade (1,338 rows, none lost); Docker (16 migrations on an empty database, healthy); encrypted backup and restore; `npm audit` 0. One real recording sent from Chrome through the app to the local Whisper server gave the right words in 11 seconds.
 
 ### Known limit added
 

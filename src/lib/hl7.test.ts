@@ -167,6 +167,18 @@ describe("cultures and reports in words", () => {
     // the laboratory's own number on the panel does not hide which order is unfinished
     expect(parseOru([...head, ...two, child("P", "LAB-77"), "OBX|1|NM|18864-9^Ampicillin^LN||4|ug/mL||S|||F"].join("\r")).partialOrders).toEqual(["ORD-A"]);
   });
+  it("puts a sensitivity panel's words in its own culture's report, and reads a parent number that carries a namespace", () => {
+    const two = ["OBR|1|ORD-A||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F", "OBR|2|ORD-B||6462-6^Wound culture^LN", "OBX|1|ST|6462-6^Culture^LN||No growth||||||F"];
+    const child = (parent: string) => `OBR|3|||50545-3^Susceptibility panel^LN${"|".repeat(21)}F|11475-1&Organism identified&LN^1^Escherichia coli|||${parent}`;
+    for (const parent of ["ORD-A", "ORD-A&HIS^LAB1&LAB"]) {
+      const r = parseOru([...head, ...two, child(parent), "OBX|1|ST|ESBL^ESBL screen^L||Positive||||||F", "OBX|2|NM|18864-9^Ampicillin^LN||32|ug/mL||R|||F"].join("\r"));
+      const [a, b] = ["ORD-A", "ORD-B"].map((o) => r.reports.find((x) => x.order === o)!);
+      expect(a.text, parent).toContain("ESBL screen: Positive");
+      expect(b.text, parent).not.toContain("ESBL");
+      expect(a.isolates[0].susceptibilities.map((x) => x.antibiotic), parent).toEqual(["Ampicillin"]);
+      expect(b.isolates, parent).toEqual([]);
+    }
+  });
   it("says which order each result, report and unfiled result was sent under", () => {
     const r = parseOru([...head,
       "OBR|1|ORD-A||718-7^Haemoglobin^LN", "OBX|1|NM|718-7^Haemoglobin^LN||13.4|g/dL|13-17||||F",

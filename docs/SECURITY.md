@@ -205,6 +205,20 @@ Two independent reviewers read the whole 1.6.0 change, one for security and one 
 
 The correctness reviewer confirmed the first finding and added: a sensitivity panel filed under the wrong order (fixed, unit test); missed and current doses labelled alike (fixed, the day is shown); a page left open could answer a different dose (fixed: the form sends the time it showed, and the database allows one record per time); a course that ended hid a time nobody recorded (fixed); what differed in an ABHA check was not kept (fixed). **One finding stays open and is documented**: a dose charted late is timed at the moment of recording, because there is no "time actually given" field yet. The decoder for packed scans was read line by line and no fault was found.
 
+A third reviewer then read the fixes themselves (the code as it was first pushed for this version) and found seven more faults, none a security hole, all fixed before the merge with a test each:
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 11 | High | A two-day course could show a third dose as due: a time of day just after the course's end opened its window before the end | Fixed: a time at or after the end of the course is never due, missed or next. Unit test. |
+| 12 | High | A sensitivity panel's words (for example "ESBL: Positive") were added to the report of whichever culture came last in the message | Fixed: they go to the report of the culture the panel's parent field names. Unit test. |
+| 13 | Medium | A parent order number carrying a namespace (`ORD-A&HIS`) was not recognised, so the panel fell back to the order before it | Fixed: the number is the part before the namespace. Unit test. |
+| 14 | Medium | The last unrecorded time of a course that had ended could be recorded as given with no reason | Fixed: any time recorded after its course ended needs a reason. Database test. |
+| 15 | Medium | A later release of a licensed medicine list never removed withdrawn names, because the release date was part of the label being matched | Fixed: a list is known by the words before the first comma of its label; a later release removes what it no longer has and relabels the rest. Database test. |
+| 16 | Medium | With last night's dose unrecorded, tonight's dose given a little ahead of time could only be filed as last night's, and the screen showed the time without the day | Fixed: the next time is offered beside the old one; days are shown. Database test. |
+| 17 | Low | A page loaded while nothing was due sent no dose time; if a time had fallen due since, the record was filed against it unasked | Fixed: such a record is refused and the nurse is asked to reload. Database test. |
+
+Nobody independent has read the fixes for findings 11 to 17 themselves; the automated tests are what stand behind them.
+
 Codex, the automated reviewer used on earlier pull requests, had reached its usage limit on the previous pull request; whether it reviewed this one is stated on the pull request itself.
 
 ## Known limits

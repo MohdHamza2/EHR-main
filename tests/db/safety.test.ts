@@ -372,7 +372,8 @@ describe("a high-alert medicine", () => {
     expect(overdueBefore).toBeGreaterThanOrEqual(1); // the board counts it as overdue although the dose showing is only due
 
     // the dose due now is given: the earlier time is still there, now as the overdue dose
-    expect((await nursing.recordDose(nurse(), stayId, med.id, { status: "GIVEN" })).dueAt).toEqual(now);
+    await expect(nursing.recordDose(nurse(), stayId, med.id, { status: "GIVEN" }), "a record that names no time, while a time waits, comes from a page loaded before it fell due").rejects.toThrow(/Reload the page and say which dose/);
+    expect((await nursing.recordDose(nurse(), stayId, med.id, { status: "GIVEN", slot: now.toISOString() })).dueAt).toEqual(now);
     expect(await line()).toMatchObject({ state: "overdue", dueAt: earlier, missed: [] });
     await db.medicationAdministration.deleteMany({ where: { medicationRequestId: med.id } });
 
@@ -397,9 +398,22 @@ describe("a high-alert medicine", () => {
     const over = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "azithromycin", medicationDisplay: "Azithromycin 500 mg tablet", dosageInstruction: `500 mg by mouth once a day at ${hhmm(last)} for 2 days`, doseAmount: 500, doseUnit: "mg", route: "ORAL", frequency: "OD", scheduledTimes: [hhmm(last)], durationDays: 2, authoredOn: new Date(Date.now() - 50 * 3600_000) } });
     const ended = async () => (await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === over.id)!;
     expect(await ended()).toMatchObject({ state: "overdue", dueAt: last, slot: last, ended: expect.any(Date) });
-    expect((await nursing.recordDose(nurse(), stayId, over.id, { status: "GIVEN", slot: last.toISOString() })).dueAt).toEqual(last);
+    await expect(nursing.recordDose(nurse(), stayId, over.id, { status: "GIVEN", slot: last.toISOString() }), "whatever is recorded after the course ended is recorded late").rejects.toThrow(/Say what happened to the .* dose/);
+    expect((await nursing.recordDose(nurse(), stayId, over.id, { status: "GIVEN", slot: last.toISOString(), reason: "Given at the time; charted late after the ward round" })).dueAt).toEqual(last);
     expect(await ended()).toMatchObject({ state: "done" });
     await db.medicationRequest.update({ where: { id: over.id }, data: { status: "STOPPED" } });
+
+    // yesterday evening's dose has no record, this morning's was given, tonight's is 70 minutes away (its window opens an hour before): tonight's dose is offered beside yesterday's and filed under its own time
+    const [lastNight, morning, tonight] = [minute(1370 * 60_000), minute(650 * 60_000), minute(-70 * 60_000)];
+    await db.admission.update({ where: { id: stayId }, data: { admittedAt: new Date(Date.now() - 30 * 3600_000) } });
+    const bd = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "metoprolol", medicationDisplay: "Metoprolol 25 mg tablet", dosageInstruction: `25 mg by mouth twice a day at ${hhmm(morning)} and ${hhmm(tonight)}`, doseAmount: 25, doseUnit: "mg", route: "ORAL", frequency: "BD", scheduledTimes: [hhmm(morning), hhmm(tonight)].sort(), authoredOn: new Date(Date.now() - 30 * 3600_000) } });
+    await db.medicationAdministration.create({ data: { admissionId: stayId, patientId: farhan.id, medicationRequestId: bd.id, drug: bd.medicationDisplay, status: "GIVEN", dueAt: morning, recordedAt: new Date(morning.getTime() - 30 * 60_000), recordedById: who["nurse.priya"].id, recordedByName: "Priya Nair" } });
+    const evening = async () => (await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === bd.id)!;
+    expect(await evening()).toMatchObject({ state: "overdue", dueAt: lastNight, slot: lastNight, ahead: tonight });
+    await expect(nursing.recordDose(nurse(), stayId, bd.id, { status: "GIVEN", slot: lastNight.toISOString() }), "last night's time needs its own explanation").rejects.toThrow(/Say what happened to the .* dose/);
+    expect((await nursing.recordDose(nurse(), stayId, bd.id, { status: "GIVEN", slot: tonight.toISOString() })).dueAt, "tonight's dose is filed as tonight's, with no reason asked").toEqual(tonight);
+    expect(await evening(), "last night's time still waits; tonight's will not come due again").toMatchObject({ state: "overdue", dueAt: lastNight, ahead: undefined });
+    await db.medicationRequest.update({ where: { id: bd.id }, data: { status: "STOPPED" } });
     await db.admission.update({ where: { id: stayId }, data: { admittedAt: admitted } });
   });
 });
@@ -442,6 +456,11 @@ describe("names loaded from a licensed medicine list", () => {
     // a later release of the same list that no longer gives a name takes it out; the clinic's own entry stays
     expect(await formulary.loadMedicineNames(db, [{ name: "oldtest", generic: "paracetamol" }], "synthetic list 3")).toMatchObject({ added: 1 });
     expect(await formulary.loadMedicineNames(db, [], "synthetic list 3")).toMatchObject({ removed: 1 });
+    // a later release of the same list (the words before the comma) takes out what it no longer has and relabels what it keeps
+    await formulary.loadMedicineNames(db, [{ name: "keptest", generic: "ibuprofen" }, { name: "gonetest", generic: "nimesulide" }], "Test list, release 1");
+    expect(await formulary.loadMedicineNames(db, [{ name: "keptest", generic: "ibuprofen" }], "Test list, release 2")).toMatchObject({ added: 0, removed: 1 });
+    expect(await db.medicineName.findMany({ where: { name: { in: ["keptest", "gonetest"] } }, select: { name: true, source: true } })).toEqual([{ name: "keptest", source: "Test list, release 2" }]);
+    await db.medicineName.deleteMany({ where: { name: "keptest" } });
     expect(await db.medicineName.count({ where: { name: { in: ["oldtest", "handmade", "glartest"] } } })).toBe(2);
     const list = await db.medicineName.findMany({ where: { name: { in: ["glartest", "handmade"] } }, orderBy: { name: "asc" }, select: { name: true, generic: true, source: true, highAlert: true } });
     expect(list).toEqual([{ name: "glartest", generic: "insulin glargine + lixisenatide", source: "synthetic list 2", highAlert: false }, { name: "handmade", generic: "metformin", source: "clinic", highAlert: false }]);

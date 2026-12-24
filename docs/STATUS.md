@@ -77,9 +77,9 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 
 | Check | Result |
 | --- | --- |
-| `npm run check` (lint, types, unit tests) | clean, 361 tests passing |
+| `npm run check` (lint, types, unit tests) | clean, 364 tests passing |
 | `bash scripts/test-db.sh` | 65 of 65 on a freshly created, migrated and seeded database |
-| `npm run test:e2e` | 39 of 39 in Chrome against the production build, run again after the review fixes |
+| `npm run test:e2e` | 39 of 39 in Chrome against the production build, run again after each round of review fixes |
 | `bash scripts/test-upgrade.sh 3` | the three 1.6 migrations applied together to a copy of the data on the 1.5 schema (1,338 rows, 8 accounts): no row lost or added, every prescription reads as before, nobody locked out |
 | `npm run build` | succeeds |
 | `scripts/smoke.mjs` | 103 of 103 |
@@ -93,7 +93,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | Security review of the 1.3.0 code | 11 findings, none critical: 9 fixed, 1 partly, 1 accepted; 1 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | Security review of the 1.4.0 code | 13 findings, none critical: 11 fixed, 2 partly; 1 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | Security review of the 1.5.0 code | 16 findings, none critical: 13 fixed, 1 partly, 2 open and documented; one more found by the browser tests and fixed; see [SECURITY.md](SECURITY.md) |
-| Review of the 1.6.0 code | two independent reviewers. Security: 10 findings (1 high, 4 medium, 5 low), all fixed. Correctness: findings fixed except one documented limit (a dose charted late is timed at the moment of recording); see [SECURITY.md](SECURITY.md) |
+| Review of the 1.6.0 code | two independent reviewers. Security: 10 findings (1 high, 4 medium, 5 low), all fixed. Correctness: findings fixed except one documented limit (a dose charted late is timed at the moment of recording). A third reviewer read the fixes themselves: 7 more findings, all fixed; see [SECURITY.md](SECURITY.md) |
 | Dictation with the real model | one recording sent from Chrome through the app to the local Whisper server: the right words in the note box in 11 seconds |
 | Real scans | `scripts/check-dicom-samples.ts`: 22 de-identified scans and 4 library files read; 5 files in forms the viewer does not read refused with the reason |
 | GitHub checks | run on the pull request; read the result there |

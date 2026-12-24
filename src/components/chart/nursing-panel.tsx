@@ -29,7 +29,7 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
               <li key={l.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-medium">{l.drug}{l.instruction && <span className="font-normal"> · {l.instruction}</span>}</p>
-                  <Pill tone={l.ended ? "slate" : STATE[l.state][0]}>{l.ended ? "course ended" : `${STATE[l.state][1]}${l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}`}</Pill>
+                  <Pill tone={l.ended ? "slate" : STATE[l.state][0]}>{l.ended ? "course ended" : `${STATE[l.state][1]}${l.dueAt && l.state !== "done" ? ` · ${l.state === "overdue" ? slotTime(l.dueAt) : formatTime(l.dueAt)}` : ""}`}</Pill>
                   {(l.missed.length > 0 || (l.ended && l.dueAt)) && <Pill tone="red">no record for {[...l.missed, ...(l.ended && l.dueAt ? [l.dueAt] : [])].map((m) => slotTime(m)).join("; ")}</Pill>}
                 </div>
                 <p className="hint">{l.lastGiven ? `Last given ${formatDateTime(l.lastGiven.at)} by ${l.lastGiven.by}` : "Not given yet during this stay"}{l.givenIn24h > 0 ? ` · ${l.givenIn24h} dose${l.givenIn24h === 1 ? "" : "s"} in the last 24 hours` : ""}</p>
@@ -47,13 +47,14 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
                 {l.allergy && <Callout tone="red" title={l.allergy}>Do not give. Ask the prescriber to review this prescription and record the dose as held.</Callout>}
                 {chart.open && canGive && l.state !== "done" && (
                   <ActionForm action={recordDoseAction.bind(null, stayId, l.id)} submit="Record dose" variant="outline" className="space-y-2">
-                    {l.missed.length === 0 && l.slot && <input type="hidden" name="slot" value={new Date(l.slot).toISOString()} />}
-                    {l.missed.length > 0 && (
+                    {l.missed.length === 0 && !l.ahead && l.slot && <input type="hidden" name="slot" value={new Date(l.slot).toISOString()} />}
+                    {(l.missed.length > 0 || l.ahead) && (
                       <div>
                         <label className="label" htmlFor={`slot-${l.id}`}>Which dose is this record for?</label>
                         <select id={`slot-${l.id}`} name="slot" className="field" defaultValue={l.slot ? new Date(l.slot).toISOString() : new Date(l.missed[0]).toISOString()}>
                           {l.slot && <option value={new Date(l.slot).toISOString()}>The {slotTime(l.slot)} dose ({l.ended ? "no record: say what happened" : l.state === "due" ? "due now" : l.state === "overdue" ? "overdue" : "next"})</option>}
                           {l.missed.map((m) => <option key={String(m)} value={new Date(m).toISOString()}>The {slotTime(m)} dose (no record: say what happened)</option>)}
+                          {l.ahead && <option value={new Date(l.ahead).toISOString()}>The {slotTime(l.ahead)} dose (next, a little ahead of its time)</option>}
                         </select>
                       </div>
                     )}

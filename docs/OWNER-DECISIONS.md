@@ -142,7 +142,7 @@ This is a first check, not an accuracy figure for a clinic: six synthetic senten
 1. Register at https://www.nrces.in and download the "Common Drug Codes for India (Flat Files Package)". Read and accept its `License.txt` yourself (if the site asks for the SNOMED CT Affiliate Licence as well, that acceptance is also yours).
 2. Unzip it on this computer, outside the project folder.
 3. Run `npx tsx --env-file=.env scripts/import-cdci.ts <that folder>`. It writes nothing: it prints which column it took for what, the counts and five examples. Send me that output if anything looks wrong.
-4. If it looks right, run it again with `--write "CDCI flat files, <release date>"`. The import is written to the audit log. Names your pharmacist entered by hand are never overwritten.
+4. If it looks right, run it again with `--write "CDCI flat files, <release date>"`. The import is written to the audit log. Names your pharmacist entered by hand are never overwritten. Keep the words before the comma the same for every later release ("CDCI flat files, <new date>"): that is how a later run knows it is the same list and takes out names the new release no longer has.
 
 **Built and tested on synthetic files only.** The importer has not seen a real release; the first real run is the dry run in step 3.
 
