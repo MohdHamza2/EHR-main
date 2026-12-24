@@ -30,8 +30,45 @@ export async function listAppointments(actor: Actor, day: string) {
   return db.appointment.findMany({
     where: { start: { gte: from, lt: to }, patient: { deletedAt: null } },
     orderBy: { start: "asc" },
-    include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } }, practitioner: { select: { id: true, firstName: true, lastName: true, prefix: true } } },
+    include: {
+      patient: { select: { id: true, firstName: true, lastName: true, mrn: true, preferredLanguage: true, noReminders: true, telecoms: { where: { system: "PHONE" }, orderBy: { isPrimary: "desc" }, take: 1, select: { value: true } } } },
+      practitioner: { select: { id: true, firstName: true, lastName: true, prefix: true } },
+      reminders: { orderBy: { at: "asc" }, select: { outcome: true, note: true, byName: true, at: true } },
+    },
   });
+}
+
+// ─── Reminder calls ───────────────────────────────────────────────────────────
+// shortcut: a person telephones and records the outcome; sending SMS or WhatsApp needs a messaging provider and the patient's consent to it (ROADMAP)
+export const REMINDER_OUTCOMES = { REACHED: "Spoke to the patient or family", MESSAGE_LEFT: "Left a message", NO_ANSWER: "No answer" } as const;
+// to be called: booked, not yet reached, the patient has not asked to be left alone and has a number to call
+const remindable = { status: "BOOKED" as const, patient: { deletedAt: null, noReminders: false, telecoms: { some: { system: "PHONE" as const } } }, reminders: { none: { outcome: "REACHED" } } };
+
+/** How many of tomorrow's booked appointments still need a reminder call. */
+export async function remindersDue(actor: Actor) {
+  authorize(actor, "schedule:read");
+  const day = new Date(Date.now() + 24 * 60 * MIN).toLocaleDateString("en-CA");
+  const { from, to } = dayBounds(day);
+  return { day, count: await db.appointment.count({ where: { ...remindable, start: { gte: from, lt: to } } }) };
+}
+
+const reminderInput = z.object({ outcome: z.enum(["REACHED", "MESSAGE_LEFT", "NO_ANSWER"]), note: z.string().trim().max(200).optional().transform((v) => v || undefined) });
+
+/** Record one reminder call for a booked appointment that has not started. A patient who asked not to be called is not called. */
+export async function recordReminder(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "schedule:write");
+  const i = reminderInput.parse(raw);
+  const { r, patientId } = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Appointment" WHERE id = ${id} FOR UPDATE`; // two desks recording the same call take turns
+    const a = await tx.appointment.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true, status: true, start: true, patient: { select: { noReminders: true } }, reminders: { where: { outcome: "REACHED" }, take: 1, select: { id: true } } } });
+    if (!a) throw notFound("Appointment not found.");
+    if (a.status !== "BOOKED" || a.start.getTime() < Date.now()) throw new AppError("A reminder is recorded only for a booked appointment that has not started yet.", 409);
+    if (a.patient.noReminders) throw new AppError("This patient asked not to be telephoned about appointments.", 409);
+    if (a.reminders.length) throw new AppError("This patient has already been reminded of this appointment.", 409);
+    return { r: await tx.appointmentReminder.create({ data: { appointmentId: id, outcome: i.outcome, note: i.note, byId: actor.id, byName: actor.name } }), patientId: a.patientId };
+  });
+  await audit(actor, { type: "create", action: "appointment.reminder", resourceType: "Appointment", resourceId: id, patientId, detail: i.outcome.toLowerCase().replace("_", " ") }); // the outcome only: the note stays on the schedule
+  return r;
 }
 
 /** Requests from the portal that nobody has given a slot yet. */

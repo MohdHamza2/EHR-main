@@ -2,10 +2,10 @@ import { LANGUAGES } from "@/lib/ai/languages";
 
 export interface PatientDefaults {
   firstName?: string; lastName?: string; dateOfBirth?: string; gender?: string; phone?: string; email?: string;
-  bloodGroup?: string; abhaId?: string; preferredLanguage?: string; addressLine?: string; city?: string; state?: string; postalCode?: string;
+  bloodGroup?: string; abhaId?: string; preferredLanguage?: string; noReminders?: boolean; addressLine?: string; city?: string; state?: string; postalCode?: string;
 }
 
-const Field = ({ name, label, d, ...rest }: { name: keyof PatientDefaults; label: string; d: PatientDefaults } & React.InputHTMLAttributes<HTMLInputElement>) => (
+const Field = ({ name, label, d, ...rest }: { name: Exclude<keyof PatientDefaults, "noReminders">; label: string; d: PatientDefaults } & React.InputHTMLAttributes<HTMLInputElement>) => (
   <div>
     <label className="label" htmlFor={name}>{label}</label>
     <input id={name} name={name} defaultValue={d[name] ?? ""} className="field" {...rest} />
@@ -41,6 +41,7 @@ export function PatientFields({ d = {} }: { d?: PatientDefaults }) {
         </select>
       </div>
       <Field d={d} name="abhaId" label="ABHA number (optional)" inputMode="numeric" placeholder="14 digits" />
+      <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" name="noReminders" defaultChecked={d.noReminders} className="h-4 w-4" /> Asked not to be telephoned about appointments</label>
       <Field d={d} name="addressLine" label="Address" />
       <Field d={d} name="city" label="City" />
       <Field d={d} name="state" label="State" />

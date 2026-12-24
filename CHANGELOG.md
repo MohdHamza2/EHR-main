@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.8.0 (24 December 2026): reminder calls for tomorrow's appointments
+
+### Added
+
+- **Reminder calls for appointments.** The schedule shows, for each booked visit that has not started, the patient's mobile number and language, and three buttons: spoke to the patient or family, left a message, no answer. Each attempt is kept with who made it and when; once the patient is reached the visit needs no more calls. Today's page links to the calls still to make for tomorrow. A patient who asked not to be telephoned is marked on their details and is never listed for a call. Nothing is sent by SMS or WhatsApp: that needs a messaging provider and the patient's consent to it.
+
+### Review
+
+One independent reviewer read the change and found four small faults, all fixed: tomorrow's count included patients with no mobile number, who cannot be called; two desks could both record the same call; the patient's own access log had no wording for a reminder call; the note on a call could not be typed in. Nobody independent has read those fixes. The reviewer found no new exposure of contact details: every role that sees the schedule already sees the patient list with numbers.
+
+### Database
+
+One migration (21): `noReminders` on a patient and the `AppointmentReminder` table.
+
+### Checked
+
+Lint and types clean; 367 unit tests; 70 of 70 database tests on a fresh database; a fresh production build; 40 of 40 browser tests; 105 of 105 access checks; the migration applied to a copy of the 1.7 data (1,436 rows, none lost or changed); `npm audit` 0. Looked at: the schedule with a call recorded.
+
+### Not verified
+
+Docker and the encrypted backup were not run again for this version. No front-desk staff have tried the call list.
+
 ## 1.7.0 (24 December 2026): the time a dose was really given, credit notes and refunds, pharmacy purchase orders
 
 ### Added

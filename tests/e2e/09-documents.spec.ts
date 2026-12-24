@@ -117,3 +117,42 @@ test("the front desk checks an ABHA number with a code, and the screen says plai
   await expect(desk.getByRole("region", { name: "ABHA number check" })).toContainText(/Practice check on .* No real verification has been made\./);
   await desk.context().close();
 });
+
+test("the front desk sees tomorrow's reminder calls, records each attempt, and does not call a patient who asked not to be called", async ({ browser }) => {
+  const desk = await as(browser, "frontdesk");
+  const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString("en-CA");
+  await desk.goto(`/schedule?day=${tomorrow}&patient=Khan`);
+  const book = desk.getByRole("region", { name: "Book an appointment" }); // the portal-request form has a "Time" field too
+  await book.getByLabel("Time").fill("03:20"); // an hour nobody else books
+  await book.getByLabel("Reason for visit").fill("Blood pressure review");
+  await book.getByRole("button", { name: "Book appointment" }).click();
+  const row = desk.getByRole("listitem").filter({ hasText: "Blood pressure review" });
+  await expect(row.getByText(/Reminder call:/)).toBeVisible();
+  // from today's page the calls for tomorrow are one link away
+  await desk.goto("/schedule");
+  await desk.getByRole("link", { name: /reminder calls? to make for tomorrow/ }).click();
+  await row.getByLabel(/Outcome of the call/).selectOption("NO_ANSWER");
+  await row.getByRole("button", { name: "Record call" }).click();
+  await expect(row.getByText(/Reminder calls: no answer \(Kavya Reddy/)).toBeVisible();
+  await expect(row.getByRole("button", { name: "Record call" }), "still to be called").toBeVisible();
+  await row.getByLabel(/Outcome of the call/).selectOption("REACHED");
+  await row.getByLabel(/Note on the call/).fill("Will come with her son");
+  await row.getByRole("button", { name: "Record call" }).click();
+  await expect(row.getByText(/spoke to the patient or family \(Kavya Reddy, .*: Will come with her son\)/)).toBeVisible();
+  await expect(row.getByRole("button", { name: "Record call" }), "reached: nothing more to do").toHaveCount(0);
+  await desk.screenshot({ path: "test-results/evidence/reminder-calls.png", fullPage: true });
+  // the patient asks not to be telephoned: a second visit shows that instead of the number
+  await desk.goto("/patients?q=Khan");
+  await desk.getByRole("link", { name: /^Khan,/ }).click();
+  await desk.getByLabel("Asked not to be telephoned about appointments").check();
+  await desk.getByRole("button", { name: "Save details" }).click();
+  await expect(desk.getByText("Details saved.")).toBeVisible();
+  await desk.goto(`/schedule?day=${tomorrow}&patient=Khan`);
+  await book.getByLabel("Time").fill("04:20");
+  await book.getByLabel("Reason for visit").fill("Dressing change");
+  await book.getByRole("button", { name: "Book appointment" }).click();
+  const second = desk.getByRole("listitem").filter({ hasText: "Dressing change" });
+  await expect(second.getByText("Asked not to be telephoned about appointments.")).toBeVisible();
+  await expect(second.getByRole("button", { name: "Record call" })).toHaveCount(0);
+  await desk.context().close();
+});
