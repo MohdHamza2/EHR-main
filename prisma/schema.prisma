@@ -1389,6 +1389,8 @@ model MedicationAdministration {
   reason      String? // why it was held, refused or given early
   secondCheck String? // high-alert medicines only: who checked, or why nobody could
 
+  dueAt       DateTime? // fixed times of day only: the scheduled time this record answers, so a time nobody recorded stays visible
+
   recordedAt     DateTime @default(now())
   recordedById   String?
   recordedByName String

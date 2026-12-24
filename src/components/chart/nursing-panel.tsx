@@ -27,6 +27,7 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-medium">{l.drug}{l.instruction && <span className="font-normal"> · {l.instruction}</span>}</p>
                   <Pill tone={l.ended ? "slate" : STATE[l.state][0]}>{l.ended ? "course ended" : STATE[l.state][1]}{l.dueAt && l.state !== "done" ? ` · ${formatTime(l.dueAt)}` : ""}</Pill>
+                  {l.missed.length > 0 && <Pill tone="red">no record for {l.missed.map((m) => formatTime(m)).join(", ")}</Pill>}
                 </div>
                 <p className="hint">{l.lastGiven ? `Last given ${formatDateTime(l.lastGiven.at)} by ${l.lastGiven.by}` : "Not given yet during this stay"}{l.givenIn24h > 0 ? ` · ${l.givenIn24h} dose${l.givenIn24h === 1 ? "" : "s"} in the last 24 hours` : ""}</p>
                 <p className="hint">{l.structured ? "Prescribed as: " : "The round reads this as: "}<strong className={l.state === "unscheduled" ? "text-amber-800" : undefined}>{l.readAs}</strong>{l.state === "unscheduled" ? ". It will not be called due or overdue: follow the prescription, and ask the prescriber to write the timing plainly." : ". If that is not what was prescribed, ask the prescriber to rewrite it."}</p>
@@ -43,6 +44,15 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
                 {l.allergy && <Callout tone="red" title={l.allergy}>Do not give. Ask the prescriber to review this prescription and record the dose as held.</Callout>}
                 {chart.open && canGive && l.state !== "done" && (
                   <ActionForm action={recordDoseAction.bind(null, stayId, l.id)} submit="Record dose" variant="outline" className="space-y-2">
+                    {l.missed.length > 0 && (
+                      <div>
+                        <label className="label" htmlFor={`slot-${l.id}`}>Which dose is this record for?</label>
+                        <select id={`slot-${l.id}`} name="slot" className="field" defaultValue={l.dueAt && (l.state === "due" || l.state === "overdue") ? new Date(l.dueAt).toISOString() : ""}>
+                          {l.dueAt && (l.state === "due" || l.state === "overdue") && <option value={new Date(l.dueAt).toISOString()}>The {formatTime(l.dueAt)} dose ({l.state === "due" ? "due now" : "overdue"})</option>}
+                          {l.missed.map((m) => <option key={String(m)} value={new Date(m).toISOString()}>The {formatTime(m)} dose (no record: say what happened)</option>)}
+                        </select>
+                      </div>
+                    )}
                     <div className="grid gap-2 sm:grid-cols-[10rem_1fr]">
                       <select name="status" aria-label={`What happened with ${l.drug}`} className="field" defaultValue={l.allergy ? "HELD" : "GIVEN"}>
                         {Object.entries(DOSE_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}

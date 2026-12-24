@@ -105,9 +105,9 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 - The laboratory, pharmacy and ward lists are audited as one list view, not per patient shown.
 - DICOM: uncompressed greyscale single-frame files only; images are stored in the database.
 - Outside laboratory results are converted only for the listed unit pairs; any other unit is refused.
-- A prescription written in words is still read from its words, and the round then works from the interval since the last dose. A dose missed at a fixed time shows overdue only until the next dose's window opens.
+- A prescription written in words is still read from its words, and the round then works from the interval since the last dose. A time of day nobody recorded stays listed for 24 hours; after that it is no longer shown as something to act on.
 - No list of Indian brand names is included: an unfamiliar brand is asked about each time until the clinic adds it to its list. A wrong entry on that list makes the system check the wrong ingredient until it is corrected.
-- A laboratory report in words is shown as sent and not interpreted: no breakpoint tables, no judgement of urgency. All results in one message go to the first order number in it. The results lists page by position, so an item dealt with by someone else moves the rest up one.
+- A laboratory report in words is shown as sent and not interpreted: no breakpoint tables, no judgement of urgency. The results lists page by position, so an item dealt with by someone else moves the rest up one.
 - An audit receipt proves the log only up to its own entry, and only if someone keeps it outside the system and checks it.
 - A stock batch is offered only when the prescription names the strength exactly as the shelf item does.
 - Billing has no tax, insurance claims, refunds or credit notes.

@@ -156,6 +156,19 @@ describe("cultures and reports in words", () => {
   ].join("\r");
 
   const panelFor = (parent: string) => `OBR|9|||50545-3^Susceptibility panel^LN${"|".repeat(22)}11475-1&Organism identified&LN^${parent}`;
+  it("says which order each result, report and unfiled result was sent under", () => {
+    const r = parseOru([...head,
+      "OBR|1|ORD-A||718-7^Haemoglobin^LN", "OBX|1|NM|718-7^Haemoglobin^LN||13.4|g/dL|13-17||||F",
+      "OBR|2|ORD-B||630-4^Urine culture^LN|||||||||||||||||||||P", "OBX|1|ST|630-4^Culture^LN||No growth so far||||||P", "OBX|2|SN|564-5^Colony count^LN||>^100000",
+      "OBR|3|||2951-2^Sodium^LN", "OBX|1|NM|2951-2^Sodium^LN||139|mmol/L|136-145||||F",
+    ].join("\r"));
+    expect(r.observations.map((o) => [o.name, o.order])).toEqual([["Haemoglobin", "ORD-A"], ["Sodium", undefined]]);
+    expect(r.reports.map((x) => [x.testName, x.order])).toEqual([["Urine culture", "ORD-B"]]);
+    expect(r.notFiled.map((n) => n.order)).toEqual(["ORD-B"]);
+    expect(r.partialOrders).toEqual(["ORD-B"]);
+    expect(r.placerOrder).toBe("ORD-A");
+    expect(r.orders).toEqual(["ORD-A", "ORD-B"]);
+  });
   it("keeps each test's specimen with that test when one message reports two", () => {
     const urine = ["OBR|1|U1||630-4^Urine culture^LN", "OBX|1|ST|630-4^Culture^LN||No growth||||||F"];
     const wound = ["OBR|2|W1||6462-6^Wound culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|SAU^Staphylococcus aureus^L|||A|||F"];

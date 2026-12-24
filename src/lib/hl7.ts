@@ -12,22 +12,27 @@ export interface Hl7Observation {
   at?: Date;
   /** The laboratory has not marked this result final (OBX-11 P or S, or its test is unfinished). */
   preliminary?: boolean;
+  order?: string; // OBR-2 of the test this result was sent under: one message can answer several orders
 }
 
 export interface Hl7Result {
   controlId: string; // MSH-10, unique per message
   facility: string; // MSH-4
   patient: { mrn: string; familyName: string; givenName: string; dateOfBirth?: string }; // dateOfBirth as YYYY-MM-DD
-  placerOrder?: string; // OBR-2: the order number we issued
+  placerOrder?: string; // OBR-2 of the first test: the order number we issued
+  /** Every order number the message names (OBR-2 of each test), in the order sent. */
+  orders: string[];
   observations: Hl7Observation[];
   /** Results that are not a plain number (text, cultures, ">100"): listed so nothing is dropped silently. */
   skipped: string[];
   /** The same results, name and reason apart, for the clinicians' list. */
-  notFiled: { name: string; reason: string }[];
+  notFiled: { name: string; reason: string; order?: string }[];
   /** Results in words, one report for each test requested: cultures with organisms and sensitivities, microscopy, any text result. Kept whole. */
   reports: Hl7Report[];
   /** The laboratory marked a test as not finished (OBR-25): the order stays open whatever arrived. */
   partial: boolean;
+  /** The order numbers those unfinished tests were sent under; "" for one sent under no number. */
+  partialOrders: string[];
 }
 
 export interface Hl7Report {
@@ -38,6 +43,7 @@ export interface Hl7Report {
   isolates: { organism: string; quantity?: string; susceptibilities: { antibiotic: string; result: "S" | "I" | "R" | "SDD" | "NS"; mic?: string }[] }[];
   flagged: boolean;
   at?: Date;
+  order?: string; // OBR-2 of the test this report was sent under
 }
 
 import { isolatesSchema, isSusceptibility, MAX_REPORT_TEXT } from "./labReport";
@@ -94,8 +100,11 @@ export function parseOru(text: string): Hl7Result {
 
   const obr = seg("OBR")[0];
   const obrTime = hl7Date(obr?.[7] ?? "");
-  const observations: Hl7Observation[] = [], skipped: string[] = [], notFiled: { name: string; reason: string }[] = [];
-  const skip = (name: string, reason: string) => { skipped.push(`${name}: ${reason}`); notFiled.push({ name, reason }); };
+  const observations: Hl7Observation[] = [], skipped: string[] = [], notFiled: { name: string; reason: string; order?: string }[] = [];
+  // Each result belongs to the order its own test line (OBR-2) names, not to the first order in the message
+  let orderNow: string | undefined;
+  const partialOrders = new Set<string>(), named = new Set<string>();
+  const skip = (name: string, reason: string) => { skipped.push(`${name}: ${reason}`); notFiled.push({ name, reason, order: orderNow }); };
   if (seg("OBX").length > MAX_OBSERVATIONS) throw new Hl7Error(`The message has more than ${MAX_OBSERVATIONS} results. Split it and import each part.`);
 
   // Results in words are gathered into one report for each test requested (OBR). A sensitivity panel is its own OBR
@@ -105,6 +114,7 @@ export function parseOru(text: string): Hl7Result {
   const drafts: Draft[] = [];
   let current: Draft | undefined, parent: { subId: string; name: string; order: string[] } | undefined, pendingObr: string[] | undefined;
   let panel: Organism | undefined, obrStatus = "", partial = false;
+  const unfinished = () => { partial = true; partialOrders.add(orderNow ?? ""); };
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   // A specimen belongs to the test it is sent under (HL7 v2.5.1 ORU^R01: SPM follows that test's results), so two tests
   // in one message keep their own. One sent before any test covers the whole message.
@@ -116,7 +126,7 @@ export function parseOru(text: string): Hl7Result {
     if (home && !fromSpm.has(home)) { home.specimen = sent; fromSpm.add(home); }
   };
   const draftFor = (o: string[] | undefined): Draft => {
-    const d: Draft = { testName: (comp(o?.[4], 2) || comp(o?.[4], 1) || "Laboratory report").slice(0, 120), specimen: (groupSpm || leadingSpm || comp(o?.[15], 2) || comp(o?.[15], 1) || undefined)?.slice(0, 120), status: "FINAL", text: "", isolates: [], flagged: false, at: hl7Date(o?.[7] ?? "") ?? obrTime, lines: [], subIds: new Map(), orderIds: [comp(o?.[2], 1), comp(o?.[3], 1)].filter(Boolean) };
+    const d: Draft = { testName: (comp(o?.[4], 2) || comp(o?.[4], 1) || "Laboratory report").slice(0, 120), specimen: (groupSpm || leadingSpm || comp(o?.[15], 2) || comp(o?.[15], 1) || undefined)?.slice(0, 120), status: "FINAL", text: "", isolates: [], flagged: false, at: hl7Date(o?.[7] ?? "") ?? obrTime, order: comp(o?.[2], 1).slice(0, 60) || undefined, lines: [], subIds: new Map(), orderIds: [comp(o?.[2], 1), comp(o?.[3], 1)].filter(Boolean) };
     if (groupSpm || leadingSpm) fromSpm.add(d);
     drafts.push(d);
     return d;
@@ -147,7 +157,9 @@ export function parseOru(text: string): Hl7Result {
       parent = isChild ? { subId: comp(f[26], 2), name: comp(f[26], 3), order: [comp(f[29], 1), comp(f[29], 2)].filter(Boolean) } : undefined;
       panel = undefined; // each panel finds its organism once
       obrStatus = (f[25] ?? "").trim();
-      if (["P", "A", "I", "S", "R", "O"].includes(obrStatus)) partial = true;
+      orderNow = comp(f[2], 1).slice(0, 60) || (isChild ? orderNow : undefined); // a sensitivity panel with no number of its own is its culture's
+      if (orderNow) named.add(orderNow);
+      if (["P", "A", "I", "S", "R", "O"].includes(obrStatus)) unfinished();
       current = isChild ? current : undefined; // a child panel adds to the reports already open; a new test starts its own on first use
       if (!isChild) { pendingObr = f; groupSpm = undefined; }
       panelSpm = undefined;
@@ -179,8 +191,8 @@ export function parseOru(text: string): Hl7Result {
     }
     if (/^-?\d+(?:\.\d+)?$/.test(raw)) {
       // A preliminary number is filed, as it always was, but marked, and it never closes the order
-      if (early) partial = true;
-      observations.push({ code: comp(obx[3], 1), name, system: comp(obx[3], 3), value: Number(raw), unit: comp(obx[6], 1), ...hl7Range(unescape(obx[7] ?? "")), at: hl7Date(obx[14] ?? "") ?? obrTime, preliminary: early || undefined });
+      if (early) unfinished();
+      observations.push({ order: orderNow, code: comp(obx[3], 1), name, system: comp(obx[3], 3), value: Number(raw), unit: comp(obx[6], 1), ...hl7Range(unescape(obx[7] ?? "")), at: hl7Date(obx[14] ?? "") ?? obrTime, preliminary: early || undefined });
       continue;
     }
     const type = (obx[2] ?? "").trim();
@@ -188,7 +200,7 @@ export function parseOru(text: string): Hl7Result {
     if (type === "NM" || type === "SN") { skip(name, `"${raw.slice(0, 240)}" is not a plain number`); continue; }
     if (!raw) continue; // a result line with nothing in it
     current ??= draftFor(pendingObr);
-    if (early) { current.status = "PRELIMINARY"; partial = true; }
+    if (early) { current.status = "PRELIMINARY"; unfinished(); }
     else if (status === "C" && current.status !== "PRELIMINARY") current.status = "CORRECTED";
     if (["A", "AA", "H", "HH", "L", "LL", "POS"].includes(flag)) current.flagged = true;
     const coded = comp(obx[5], 2) || comp(obx[5], 1);
@@ -219,6 +231,8 @@ export function parseOru(text: string): Hl7Result {
     notFiled,
     reports,
     partial,
+    partialOrders: [...partialOrders],
+    orders: [...named],
   };
 }
 

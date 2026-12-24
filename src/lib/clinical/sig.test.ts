@@ -79,7 +79,7 @@ describe("structured instruction", () => {
 
 describe("fixed times of day on the round", () => {
   const day = (h: number, m = 0) => new Date(2026, 11, 20, h, m);
-  const start = new Date(2026, 11, 19, 9, 0);
+  const start = new Date(2026, 11, 20, 6, 0); // admitted that morning: since 1.6 a time of the day before with no record would show as missed
   const bd = ["08:00", "20:00"];
 
   it("is due inside the window around a time, overdue after it, and not due between times", () => {
@@ -119,9 +119,30 @@ describe("fixed times of day on the round", () => {
     const od = slotStatus(["08:00"], 24, start, day(8), day(8), day(12));
     expect(od.earliest).toEqual(new Date(2026, 11, 21, 6, 0)); // 24 hours less the 2-hour grace for a daily medicine
   });
+  it("keeps a time of day nobody recorded showing as missed after the next one opens, until someone says what happened", () => {
+    const bd = ["08:00", "20:00"], start = new Date(2026, 11, 20, 6, 0), day = (h: number, m = 0) => new Date(2026, 11, 22, h, m);
+    const yesterdayEvening = { at: new Date(2026, 11, 21, 20, 10), slot: new Date(2026, 11, 21, 20, 0) }, yesterdayMorning = { at: new Date(2026, 11, 21, 8, 5), slot: new Date(2026, 11, 21, 8, 0) };
+    const before = [yesterdayEvening, yesterdayMorning];
+    // the morning dose was never recorded: at noon it is overdue, and it is still there once the evening window opens
+    expect(slotStatus(bd, 12, start, before, undefined, day(12))).toMatchObject({ state: "overdue", dueAt: day(8) });
+    expect(slotStatus(bd, 12, start, before, undefined, day(19, 30))).toMatchObject({ state: "due", dueAt: day(20), missed: [day(8)] });
+    // the evening dose is given; the morning one stays overdue in its own right
+    const evening = { at: day(19, 40), slot: day(20) };
+    expect(slotStatus(bd, 12, start, [evening, ...before], evening.at, day(21))).toMatchObject({ state: "overdue", dueAt: day(8) });
+    // saying what happened to it closes it, and only it
+    const accounted = { at: day(21, 5), slot: day(8) };
+    expect(slotStatus(bd, 12, start, [accounted, evening, ...before], evening.at, day(21, 10))).toEqual(expect.objectContaining({ state: "not-due" }));
+    expect(slotStatus(bd, 12, start, [accounted, evening, ...before], evening.at, day(21, 10)).missed).toBeUndefined();
+    expect(slotStatus(bd, 12, start, [accounted, ...before], undefined, day(19, 30))).toEqual({ state: "due", dueAt: day(20), earliest: undefined, missed: undefined });
+    // after a day it is history, not something to act on; and a time before the stay began was never missed
+    expect(slotStatus(["08:00", "14:00", "20:00"], 8, start, [{ at: day(14, 5), slot: day(14) }, ...before], undefined, new Date(2026, 11, 23, 8, 30)).missed).toEqual([day(20)]);
+    expect(slotStatus(bd, 12, day(9), [], undefined, day(19, 30))).toEqual({ state: "due", dueAt: day(20), earliest: undefined, missed: undefined });
+    // an older record that names no time closes the time whose window had opened when it was written
+    expect(slotStatus(bd, 12, start, [{ at: day(8, 30) }, ...before], undefined, day(19, 30)).missed).toBeUndefined();
+  });
 
   it("yesterday's last time still counts until today's first window opens", () => {
-    expect(slotStatus(bd, 12, start, undefined, undefined, day(2)).state).toBe("overdue"); // 20:00 yesterday was never handled
+    expect(slotStatus(bd, 12, new Date(2026, 11, 19, 9, 0), undefined, undefined, day(2)).state).toBe("overdue"); // admitted the day before; 20:00 yesterday was never handled
   });
 });
 

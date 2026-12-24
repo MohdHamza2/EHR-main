@@ -153,6 +153,29 @@ describe("a result the laboratory sent that could not be filed", () => {
     await db.labReport.updateMany({ where: { orderId: order.id }, data: { acknowledgedAt: new Date() } });
   });
 
+  it("files each result of one message under its own order, and closes each order on its own results", async () => {
+    const msg = (id: string, ...rest: string[]) => [`MSH|^~\\&|LIS|Safety Test Lab|EHR|SANATIVA|20261223080000||ORU^R01|${id}|P|2.5.1`, `PID|1||${farhan.mrn}^^^SH^MR||Khan^Farhan||${farhan.dob}|M`, ...rest].join("\r");
+    const na = "OBX|1|NM|2951-2^Sodium^LN||139|mmol/L|135-145||||F", k = "OBX|1|NM|2823-3^Potassium^LN||4.4|mmol/L|3.5-5.1||||F";
+    const status = async (id: string) => (await db.labOrder.findUniqueOrThrow({ where: { id } })).status;
+    const order = async (test: string) => (await orderLabs(who["dr.rao"], farhan.id, { tests: [test], priority: "ROUTINE" })).id;
+    const [a, b] = [await order("Sodium"), await order("Potassium")];
+    await importHl7(who.lab, { message: msg("TWO1", `OBR|1|${a}||2951-2^Sodium^LN`, na, `OBR|2|${b}||2823-3^Potassium^LN`, k) });
+    const filed = await db.labResult.findMany({ where: { sourceMessageId: "TWO1" }, select: { testName: true, orderId: true } });
+    expect(Object.fromEntries(filed.map((r) => [r.testName, r.orderId]))).toEqual({ Sodium: a, Potassium: b });
+    expect([await status(a), await status(b)]).toEqual(["RESULTED", "RESULTED"]);
+
+    // one test unfinished: its order stays open, the other closes
+    const [c, d] = [await order("Sodium"), await order("Potassium")];
+    await importHl7(who.lab, { message: msg("TWO2", `OBR|1|${c}||2951-2^Sodium^LN`, na, `OBR|2|${d}||2823-3^Potassium^LN${"|".repeat(21)}P`, k) });
+    expect([await status(c), await status(d)]).toEqual(["RESULTED", "COLLECTED"]);
+
+    // a result sent under no order number, in a message that names two orders, is filed on the chart but closes neither
+    const [e, f] = [await order("Sodium"), await order("Potassium")];
+    await importHl7(who.lab, { message: msg("TWO3", `OBR|1|${e}||24323-8^Panel^LN`, `OBR|2|${f}||24323-8^Panel^LN`, "OBR|3|||2951-2^Sodium^LN", na) });
+    expect((await db.labResult.findFirstOrThrow({ where: { sourceMessageId: "TWO3" } })).orderId).toBeNull();
+    expect([await status(e), await status(f)]).toEqual(["COLLECTED", "COLLECTED"]); // the laboratory has them in hand; neither is closed
+    await db.labOrder.updateMany({ where: { id: { in: [d, e, f] } }, data: { status: "CANCELLED" } }); // leave the bench queue as it was found
+  });
   it("says whose result is waiting on a restricted record, not what it is", async () => {
     await setRestricted(who["dr.rao"], farhan.id, true);
     const seen = (await mine(who["nurse.priya"]))[0];
@@ -328,6 +351,35 @@ describe("a high-alert medicine", () => {
     await expect(nursing.recordDose(nurse(), stayId, course.id, { status: "GIVEN" })).rejects.toThrow(/course of 2 day\(s\) ended/);
     await db.medicationRequest.update({ where: { id: course.id }, data: { status: "STOPPED" } });
     await db.medicationRequest.updateMany({ where: { id: { in: [legacy.id, listed.id] } }, data: { status: "STOPPED" } });
+  });
+  it("keeps a time of day nobody recorded on the round after the next dose falls due, until someone says what happened to it", async () => {
+    const minute = (ms: number) => { const d = new Date(Date.now() - ms); d.setSeconds(0, 0); return d; };
+    const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    const [earlier, now] = [minute(6 * 3600_000), minute(0)]; // one time six hours ago, one right now
+    const admitted = (await db.admission.findUniqueOrThrow({ where: { id: stayId } })).admittedAt;
+    await db.admission.update({ where: { id: stayId }, data: { admittedAt: new Date(Date.now() - 8 * 3600_000) } }); // on the ward since before the earlier time
+    const med = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "pantoprazole", medicationDisplay: "Pantoprazole 40 mg tablet", dosageInstruction: `40 mg by mouth twice a day at ${hhmm(earlier)} and ${hhmm(now)}`, doseAmount: 40, doseUnit: "mg", route: "ORAL", frequency: "BD", scheduledTimes: [hhmm(earlier), hhmm(now)].sort(), authoredOn: new Date(Date.now() - 8 * 3600_000) } });
+    const line = async () => (await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === med.id)!;
+    const overdueBefore = (await nursing.roundSummary(nurse()))[stayId].overdue;
+    expect(await line()).toMatchObject({ state: "due", dueAt: now, missed: [earlier] });
+    expect(overdueBefore).toBeGreaterThanOrEqual(1); // the board counts it as overdue although the dose showing is only due
+
+    // the dose due now is given: the earlier time is still there, now as the overdue dose
+    expect((await nursing.recordDose(nurse(), stayId, med.id, { status: "GIVEN" })).dueAt).toEqual(now);
+    expect(await line()).toMatchObject({ state: "overdue", dueAt: earlier, missed: [] });
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: med.id } });
+
+    // answering the earlier time needs a reason, closes only that time, and cannot be done twice
+    await expect(nursing.recordDose(nurse(), stayId, med.id, { status: "GIVEN", slot: earlier.toISOString() })).rejects.toThrow(/Say what happened to the .* dose/);
+    const held = await nursing.recordDose(nurse(), stayId, med.id, { status: "HELD", slot: earlier.toISOString(), reason: "Patient was in theatre; prescriber told" });
+    expect(held.dueAt).toEqual(earlier);
+    expect(await line()).toMatchObject({ state: "due", dueAt: now, missed: [] });
+    await expect(nursing.recordDose(nurse(), stayId, med.id, { status: "HELD", slot: earlier.toISOString(), reason: "again" })).rejects.toThrow(/already has a record/);
+    await nursing.recordDose(nurse(), stayId, med.id, { status: "GIVEN" });
+    expect((await line()).state).toBe("not-due");
+    expect((await nursing.roundSummary(nurse()))[stayId].overdue).toBe(overdueBefore - 1);
+    await db.medicationRequest.update({ where: { id: med.id }, data: { status: "STOPPED" } });
+    await db.admission.update({ where: { id: stayId }, data: { admittedAt: admitted } });
   });
 });
 
