@@ -120,7 +120,11 @@ const doseInput = z.object({
   status: z.enum(Object.keys(DOSE_STATUS) as [keyof typeof DOSE_STATUS]), reason: optional(300), soloReason: optional(300),
   // Fixed times of day: which waiting time this record is for. Left out, it is the dose the round is showing as due.
   slot: z.union([z.literal("").transform(() => undefined), z.string().datetime()]).optional(),
+  // When it happened, for a dose charted after the fact. Left out, it is now.
+  at: z.preprocess((v) => v || undefined, z.coerce.date().optional()),
 });
+/** How far back a dose may be charted with its own time: about one shift. An older one is recorded now, with what happened in the reason. */
+const LATE_CHART_HOURS = 12;
 const clock = (d: Date) => d.toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 /**
@@ -135,6 +139,8 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
   const stay = await stayOf(actor, stayId);
   if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so doses can no longer be recorded on it.", 409);
   if (i.status !== "GIVEN" && !i.reason) throw new AppError("Say why the dose was not given.", 400);
+  const when = i.at ?? new Date();
+  if (i.at && (when.getTime() > Date.now() + 5 * 60_000 || when < stay.admittedAt || when.getTime() < Date.now() - LATE_CHART_HOURS * 3_600_000)) throw new AppError(`The time must be during this stay, not in the future, and within the last ${LATE_CHART_HOURS} hours. For an older dose, leave the time empty and write what happened in the reason.`, 400);
   const { allergies } = await safetyContext(stay.patientId);
   let secondCheck: string | undefined;
   const dose = await db.$transaction(async (tx) => {
@@ -156,7 +162,7 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
     // An earlier time is one before a time that already has a record, as well as one the round lists as missed
     const lastAnswered = Math.max(0, ...records.map((r) => r.dueAt?.getTime() ?? 0));
     // ...and so is a time of a course that has ended, once its own window has closed: what is recorded for it then is recorded late
-    const earlierTime = !!slot && (!!status.missed?.includes(slot) || slot.getTime() < lastAnswered || (!!ended && Date.now() > slot.getTime() + grace));
+    const earlierTime = !!slot && (!!status.missed?.includes(slot) || slot.getTime() < lastAnswered || (!!ended && when.getTime() > slot.getTime() + grace));
     if (earlierTime && !i.reason) throw new AppError(`Say what happened to the ${clock(slot!)} dose: it has no record.`, 400);
     if (i.status === "GIVEN") {
       const found = allergiesTo(nameForChecks(med.medicationDisplay, med.genericName), allergies);
@@ -169,7 +175,7 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
       if (ended && !(slot && slot < ended)) throw new AppError(`This course of ${med.durationDays} day(s) ended on ${ended.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}. If it should continue, ask the prescriber to prescribe it again.`, 409);
       if (status.state === "done") throw new AppError(`This single dose was already given by ${lastGiven!.recordedByName}.`, 409);
       if (complete && !slot && !i.reason) throw new AppError(`Every dose of this course of ${med.durationDays} day(s) has its record. If the prescriber asked for one more, give the reason.`, 409);
-      if (tooEarly(status) && !i.reason) throw new AppError(`The last dose was given at ${lastGiven!.recordedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} by ${lastGiven!.recordedByName}, so this one is early. If the prescriber asked for it, give the reason.`, 409);
+      if (tooEarly(status, when) && !i.reason) throw new AppError(`The last dose was given at ${lastGiven!.recordedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} by ${lastGiven!.recordedByName}, so this one is early. If the prescriber asked for it, give the reason.`, 409);
       const [klass] = await alertClasses(tx, [med]);
       if (klass) {
         // Independent means a different person: the check must not have been confirmed by whoever is recording the dose
@@ -182,14 +188,14 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
     }
     if (i.status !== "GIVEN") await tx.doseCheck.updateMany({ where: { admissionId: stay.id, medicationRequestId, usedAt: null }, data: { usedAt: new Date() } });
     return tx.medicationAdministration.create({
-      data: { admissionId: stay.id, patientId: stay.patientId, medicationRequestId, drug: med.medicationDisplay, instruction: med.dosageInstruction, status: i.status, reason: i.reason, secondCheck, dueAt: slot ?? null, recordedById: actor.id, recordedByName: actor.name },
+      data: { admissionId: stay.id, patientId: stay.patientId, medicationRequestId, drug: med.medicationDisplay, instruction: med.dosageInstruction, status: i.status, reason: i.reason, secondCheck, dueAt: slot ?? null, recordedAt: when, recordedById: actor.id, recordedByName: actor.name },
     }).catch((e: { code?: string }) => {
       // the database allows one record for one time of one prescription in a stay
       if (e?.code === "P2002") throw new AppError("That dose time already has a record. Reload the page.", 409);
       throw e;
     });
   });
-  await audit(actor, { type: "create", action: `mar.${i.status.toLowerCase()}`, resourceType: "MedicationAdministration", resourceId: dose.id, patientId: stay.patientId, detail: [dose.dueAt ? `for the ${clock(dose.dueAt)} dose` : "", secondCheck?.slice(0, 60), i.reason ? "with a reason" : ""].filter(Boolean).join("; ") || undefined });
+  await audit(actor, { type: "create", action: `mar.${i.status.toLowerCase()}`, resourceType: "MedicationAdministration", resourceId: dose.id, patientId: stay.patientId, detail: [dose.dueAt ? `for the ${clock(dose.dueAt)} dose` : "", secondCheck?.slice(0, 60), i.reason ? "with a reason" : "", i.at ? `charted ${Math.round((Date.now() - when.getTime()) / 60_000)} min after it happened` : ""].filter(Boolean).join("; ") || undefined });
   return dose;
 }
 

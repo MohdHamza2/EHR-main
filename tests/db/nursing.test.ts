@@ -44,6 +44,26 @@ describe("the medicines round", () => {
     expect(await db.medicationAdministration.count({ where: { admissionId: stayId, medicationRequestId: metformin, status: "GIVEN" } })).toBe(2);
   });
 
+  it("a dose charted late carries the time it was given, and the next dose is counted from then", async () => {
+    const nurse = who["nurse.priya"], ago = (h: number) => new Date(Date.now() - h * 3600_000);
+    const stay = await db.admission.findUniqueOrThrow({ where: { id: stayId } });
+    await db.admission.update({ where: { id: stayId }, data: { admittedAt: ago(12.5) } });
+    const med = await db.medicationRequest.create({ data: { patientId: stay.patientId, medicationCode: "amlodipine", medicationDisplay: "Amlodipine 5 mg tablet", dosageInstruction: "1 tablet twice a day", authoredOn: ago(12.5) } });
+    for (const at of [ago(-1), ago(13)]) await expect(nursing.recordDose(nurse, stayId, med.id, { status: "GIVEN", at: at.toISOString() }), at.toISOString()).rejects.toEqual(status(400));
+    const given = ago(11.5);
+    const dose = await nursing.recordDose(nurse, stayId, med.id, { status: "GIVEN", at: given.toISOString() });
+    expect(dose.recordedAt).toEqual(given);
+    expect(Date.now() - dose.chartedAt.getTime()).toBeLessThan(60_000);
+    // twelve-hourly: 11.5 hours after the dose the next one is no longer early; counted from the moment of charting it would be
+    expect((await nursing.nursingChart(nurse, stayId)).lines.find((l) => l.id === med.id)).toMatchObject({ lastGiven: { at: given }, early: false });
+    await nursing.recordDose(nurse, stayId, med.id, { status: "GIVEN" });
+    // a time that makes the dose early still needs the reason
+    await expect(nursing.recordDose(nurse, stayId, med.id, { status: "GIVEN", at: ago(0.5).toISOString() })).rejects.toEqual(status(409));
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: med.id } }); // later tests count this patient's doses
+    await db.medicationRequest.update({ where: { id: med.id }, data: { status: "STOPPED" } });
+    await db.admission.update({ where: { id: stayId }, data: { admittedAt: stay.admittedAt } });
+  });
+
   it("lets only one of two simultaneous recordings of the same dose through", async () => {
     const results = await Promise.allSettled([1, 2].map(() => nursing.recordDose(who["nurse.priya"], stayId, telmisartan, { status: "GIVEN" })));
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);

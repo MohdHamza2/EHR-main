@@ -1395,7 +1395,8 @@ model MedicationAdministration {
 
   dueAt       DateTime? // fixed times of day only: the scheduled time this record answers, so a time nobody recorded stays visible
 
-  recordedAt     DateTime @default(now())
+  recordedAt     DateTime @default(now()) // when it happened: the time given, held or refused
+  chartedAt      DateTime @default(now()) // when the record was written; later than recordedAt only for a dose charted late
   recordedById   String?
   recordedByName String
 

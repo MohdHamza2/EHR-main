@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (1.7.0, branch `feat/given-time-refunds-purchasing`)
+
+### Fixed
+
+- **A dose charted late carries the time it was given.** The dose form has a "Charting it late?" time (within the last 12 hours, during the stay, never in the future). The next dose is counted from the time given, and the history shows both times. This closes the limit left open in 1.6.
+
 ## 1.6.0 (24 December 2026): results under the right order, missed doses stay visible, ABHA check, local speech, real scans read
 
 Branch `feat/safer-results-speech-abdm`, on top of 1.5.0. Nothing from 1.5.0 was removed.
