@@ -203,6 +203,11 @@ export async function recordPaymentAction(id: string, _: S, fd: FormData): Promi
   const r = await attempt((a) => billing.recordPayment(a, id, fields(fd)), { revalidate: bill(id) });
   return r.ok && r.data ? { ok: true, message: r.data.left ? "Payment recorded." : "Payment recorded. The invoice is paid in full." } : { error: r.error };
 }
+export async function creditInvoiceAction(id: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => billing.creditInvoice(a, id, fields(fd)), { revalidate: bill(id) });
+  return r.ok && r.data ? { ok: true, message: r.data.refundable ? "Credit note written. The amount overpaid can now be refunded below." : "Credit note written." } : { error: r.error };
+}
+export const refundInvoiceAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.refundInvoice(a, id, fields(fd)), { revalidate: bill(id), message: "Refund recorded." });
 export const voidInvoiceAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.voidInvoice(a, id, fields(fd)), { revalidate: bill(id), message: "Invoice cancelled." });
 export const receiveStockAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.receiveStock(a, fields(fd)), { revalidate: "/pharmacy", message: "Stock added to the shelf." });
 export const adjustStockAction = async (itemId: string, _: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.adjustStock(a, itemId, fields(fd)), { revalidate: "/pharmacy", message: "Count updated." });

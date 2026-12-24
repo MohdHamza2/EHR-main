@@ -198,6 +198,43 @@ describe("billing", () => {
     expect(await billing.ownInvoices({ ...who["asha.verma"], patientId: pt.arjun })).toHaveLength(1);
   });
 
+  it("credits part of a paid invoice, refunds no more than was overpaid, and shows both on the patient's bill", async () => {
+    const before = await billing.getInvoice(who.frontdesk, id), total = before.totalPaise;
+    for (const actor of [who.admin, who["dr.rao"], who["asha.verma"]]) await expect(billing.creditInvoice(actor, id, { amount: "100", reason: "Not allowed" })).rejects.toEqual(status(403));
+    await expect(billing.refundInvoice(who.frontdesk, id, { amount: "1", reason: "Nothing overpaid", method: "CASH" }), "a refund needs a credit note first").rejects.toEqual(status(400));
+    await expect(billing.creditInvoice(who.frontdesk, id, { amount: String(total / 100 + 1), reason: "More than the bill" })).rejects.toEqual(status(400));
+    await expect(billing.creditInvoice(who.frontdesk, id, { amount: "350", reason: "x" })).rejects.toThrow();
+    const credit = await billing.creditInvoice(who.frontdesk, id, { amount: "350", reason: "Procedure fee charged twice" });
+    expect(credit.refundable).toBe(35_000);
+    await expect(billing.refundInvoice(who.frontdesk, id, { amount: "350.01", reason: "Too much", method: "CASH" })).rejects.toEqual(status(400));
+    // two desks refund the same money at the same moment: one goes through
+    const desks = await Promise.allSettled([1, 2].map(() => billing.refundInvoice(who.frontdesk, id, { amount: "350", reason: "Procedure fee charged twice", method: "UPI", reference: "TEST-RF-1" })));
+    expect(desks.filter((d) => d.status === "fulfilled")).toHaveLength(1);
+    const after = await billing.getInvoice(who.frontdesk, id);
+    expect(after).toMatchObject({ status: "PAID", totalPaise: total, paidPaise: total, creditedPaise: 35_000, refundedPaise: 35_000 });
+    expect(after.lines.length, "the lines stay as issued").toBe(before.lines.length);
+    expect(after.adjustments.map((a) => a.kind)).toEqual(["CREDIT", "REFUND"]);
+    const mine = (await billing.ownInvoices({ ...who["asha.verma"], patientId: pt.arjun })).find((i) => i.id === id)!;
+    expect([mine.creditedPaise, mine.refundedPaise]).toEqual([35_000, 35_000]);
+    expect(await db.auditEvent.count({ where: { action: { in: ["billing.credit", "billing.refund"] }, resourceId: id } })).toBe(2);
+    await expect(billing.voidInvoice(who.frontdesk, id, { reason: "Cannot cancel a paid bill" })).rejects.toEqual(status(409));
+  });
+
+  it("lets a credit note pay off what is left of an issued invoice, and sends an unpaid one to be cancelled instead", async () => {
+    const inv = await billing.createInvoice(who.frontdesk, pt.arjun);
+    await billing.addLine(who.frontdesk, inv.id, { description: "Dressing", price: "500" });
+    await billing.addLine(who.frontdesk, inv.id, { description: "Injection", price: "300" });
+    await expect(billing.creditInvoice(who.frontdesk, inv.id, { amount: "100", reason: "Still a draft" })).rejects.toEqual(status(409));
+    await billing.issueInvoice(who.frontdesk, inv.id);
+    await expect(billing.creditInvoice(who.frontdesk, inv.id, { amount: "800", reason: "Whole bill was a mistake" }), "nothing paid: cancel instead").rejects.toEqual(status(409));
+    await billing.recordPayment(who.frontdesk, inv.id, { amount: "500", method: "CASH" });
+    expect((await billing.listInvoices(who.frontdesk, "ISSUED")).invoices.find((i) => i.id === inv.id)).toMatchObject({ totalPaise: 80_000, paidPaise: 50_000 });
+    await expect(billing.recordPayment(who.frontdesk, inv.id, { amount: "300.01", method: "CASH" })).rejects.toEqual(status(400));
+    expect((await billing.creditInvoice(who.frontdesk, inv.id, { amount: "300", reason: "Injection was not given" })).refundable).toBe(0);
+    expect(await billing.getInvoice(who.frontdesk, inv.id)).toMatchObject({ status: "PAID", creditedPaise: 30_000, paidPaise: 50_000 });
+    await expect(billing.recordPayment(who.frontdesk, inv.id, { amount: "1", method: "CASH" })).rejects.toEqual(status(409));
+  });
+
   it("makes a cancelled invoice's services billable again", async () => {
     const draft = (await billing.createInvoice(who.frontdesk, pt.asha)).id;
     await billing.addLine(who.frontdesk, draft, { chargeCode: "CONSULT" });

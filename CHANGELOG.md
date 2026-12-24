@@ -2,8 +2,13 @@
 
 ## Unreleased (1.7.0, branch `feat/given-time-refunds-purchasing`)
 
+### Added
+
+- **Credit notes and refunds on bills.** A credit note takes an amount off an issued or paid invoice (a service not given, a wrong charge); the lines stay as issued. What was then overpaid can be refunded, never more than the clinic holds. Both are numbered (CN-, RF-), need a reason, are on the audit log, and show on the invoice, the printed bill and the patient's own bills. An invoice with nothing paid is still cancelled, not credited.
+
 ### Fixed
 
+- **The one-record-per-dose-time index of 1.6 has the name Prisma expects.** PostgreSQL had cut the name short; it worked, but the schema check reported a difference.
 - **A dose charted late carries the time it was given.** The dose form has a "Charting it late?" time (within the last 12 hours, during the stay, never in the future). The next dose is counted from the time given, and the history shows both times. This closes the limit left open in 1.6.
 
 ## 1.6.0 (24 December 2026): results under the right order, missed doses stay visible, ABHA check, local speech, real scans read
