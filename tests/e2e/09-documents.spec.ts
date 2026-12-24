@@ -93,3 +93,27 @@ test("the bench types a culture report against an order, and it waits for a phys
   await expect(doctor.getByRole("article", { name: /Urine culture and sensitivity/ }).filter({ hasText: "Khan" })).toHaveCount(0);
   for (const p of [doctor, lab]) await p.context().close();
 });
+
+// Version 1.6: the ABHA check, in practice mode (the browser tests run with ABDM_MODE=mock; nothing leaves the machine).
+test("the front desk checks an ABHA number with a code, and the screen says plainly that practice mode verified nothing", async ({ browser }) => {
+  const desk = await as(browser, "frontdesk");
+  await desk.goto("/patients?q=Khan");
+  await desk.getByRole("link", { name: /^Khan,/ }).click();
+  await desk.getByLabel("ABHA number (optional)").fill("91-0000-0000-0041");
+  await desk.getByRole("button", { name: "Save details" }).click();
+  await expect(desk.getByText("Details saved.")).toBeVisible();
+  const check = desk.getByRole("region", { name: "ABHA number check" });
+  await expect(check).toContainText("This number has not been checked with ABDM.");
+  await check.getByRole("button", { name: "Send a code to the patient's phone" }).click();
+  await expect(check).toContainText("Practice mode: nothing was sent.");
+  await check.getByLabel("Code the patient received").fill("000000");
+  await check.getByRole("button", { name: "Check the code" }).click();
+  await expect(check.getByRole("alert")).toContainText("That code is not right.");
+  await check.getByLabel("Code the patient received").fill("123456");
+  await check.getByRole("button", { name: "Check the code" }).click();
+  await expect(check).toContainText("Practice check finished. This is not a real verification.");
+  await desk.screenshot({ path: "test-results/evidence/abha-practice-check.png", fullPage: true });
+  await desk.reload();
+  await expect(desk.getByRole("region", { name: "ABHA number check" })).toContainText(/Practice check on .* No real verification has been made\./);
+  await desk.context().close();
+});

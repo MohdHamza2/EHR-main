@@ -25,12 +25,22 @@ const schema = z.object({
   // Speech-to-text for dictation: an OpenAI-compatible /audio/transcriptions endpoint on this machine or network (whisper.cpp server, faster-whisper-server). Empty turns dictation off.
   AI_STT_URL: z.string().default(""),
   AI_STT_MODEL: z.string().default("whisper-1"),
+  // A recording takes far longer than a written question on a PC without a graphics card (measured: about 8 seconds for every 30 seconds of speech)
+  AI_STT_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
   // Shared secret for machines that post laboratory messages to /api/hl7 (an analyser or the lab's interface engine). Empty turns the endpoint off.
   // The clinic's own details, printed at the top of prescriptions, summaries and bills. All optional.
   CLINIC_ADDRESS: z.string().max(300).default(""),
   CLINIC_PHONE: z.string().max(40).default(""),
   CLINIC_REGISTRATION: z.string().max(80).default(""),
   HL7_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "HL7_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
+  // ABDM (ABHA checks): off, mock (practice, no network) or sandbox (ABDM's test system, needs the organisation's own credentials)
+  ABDM_MODE: z.enum(["off", "mock", "sandbox"]).default("off"),
+  ABDM_CLIENT_ID: z.string().default(""),
+  ABDM_CLIENT_SECRET: z.string().default(""),
+  ABDM_GATEWAY_URL: z.string().url().default("https://dev.abdm.gov.in/api/hiecm/gateway/v3"),
+  ABDM_ABHA_URL: z.string().url().default("https://abhasbx.abdm.gov.in/abha/api"),
+  // The most messages a machine interface takes in a minute before answering 429: a fault or a stolen key cannot bury the clinicians' lists.
+  INTERFACE_MAX_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(120),
   DICOMWEB_API_KEY: z.string().default("").refine((v) => v === "" || v.length >= 32, "DICOMWEB_API_KEY must be at least 32 characters (for example: openssl rand -hex 32)"),
   FIRST_ADMIN_EMAIL: z.string().default("").refine((v) => v === "" || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), "FIRST_ADMIN_EMAIL must be an email address"),
 });
@@ -52,6 +62,9 @@ export function env(): Env {
   }
   if (process.env.NODE_ENV === "production" && !parsed.data.DATA_KEY) {
     throw new Error("DATA_KEY is required in production (openssl rand -base64 32). It protects two-step secrets and the audit log, and must never change. Upgrading an existing installation: set DATA_KEY to the value NEXTAUTH_SECRET has now, so stored secrets stay readable.");
+  }
+  if (parsed.data.ABDM_MODE === "sandbox" && !(parsed.data.ABDM_CLIENT_ID && parsed.data.ABDM_CLIENT_SECRET)) {
+    throw new Error("ABDM_MODE=sandbox needs ABDM_CLIENT_ID and ABDM_CLIENT_SECRET, which ABDM issues to the organisation (docs/OWNER-DECISIONS.md, item 4).");
   }
   return (cached = parsed.data);
 }

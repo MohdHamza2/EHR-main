@@ -1,6 +1,7 @@
 // POST /api/dicomweb/studies: where a scanner gateway or PACS stores a study (DICOMweb STOW-RS, DICOM PS3.18 section 10.5).
 // Off unless DICOMWEB_API_KEY is set. The caller sends "Authorization: Bearer <key>" and a multipart/related body with
 // one application/dicom part per image. The answer is the standard DICOM JSON listing what was stored.
+import { overLimit } from "@/lib/limit";
 import { ZodError } from "zod";
 import { bearerMatches, readCapped } from "@/lib/api";
 import { env } from "@/lib/env";
@@ -15,6 +16,7 @@ export async function POST(req: Request) {
   const key = env().DICOMWEB_API_KEY;
   if (!key) return new Response(null, { status: 404 });
   if (!bearerMatches(req, key)) return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+  if (overLimit("dicomweb", env().INTERFACE_MAX_PER_MINUTE)) return new Response("Too many messages in a minute. Send again shortly.", { status: 429, headers: { "Retry-After": "60" } });
   const boundary = boundaryOf(req.headers.get("content-type"));
   if (!boundary) return refuse(415, 'Send multipart/related; type="application/dicom".');
   const body = await readCapped(req, MAX_BYTES);

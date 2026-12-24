@@ -7,7 +7,10 @@ Things deliberately **not** built yet. Nothing here is half-present in the produ
 - **Clinical review** of every rule in `src/lib/clinical/` and the triage rules by a practising clinician, and a local decision on the drug list, the test catalogue and the price list.
 - **Every staff member sets up two-step sign-in and keeps their recovery codes.** It is required by default since 1.5 (`REQUIRE_STAFF_2FA=false` turns it off and the System tab warns).
 - **A radiologist's assessment of the DICOM viewer and of any image model** on the clinic's own studies. The viewer is not a certified diagnostic display; `AI_VISION_MODEL` should stay off until a model has been assessed.
-- **A speech model measured on the clinic's own recordings and languages** before dictation is relied on.
+- **A speech model measured on the clinic's own recordings and languages** before dictation is relied on. Since 1.6 a local Whisper model is set up and `scripts/eval-speech.ts` measures it; only six synthetic English sentences have been measured, and Hindi and Telugu not at all.
+- **A native speaker checks the Hindi and Telugu headings on printed sheets** (`src/lib/sheetWords.ts`), as for the dosing phrases below. The sheet says so on its face until then.
+- **The first real run of the ABHA check against the ABDM sandbox**, with the clinic's own credentials. Until then only practice mode is known to work.
+- **A second person vouches for any approver account that one administrator opened alone** (see DEPLOYMENT, "Accounts and recovery").
 - **A second administrator or a physician on every shift who can confirm account requests.** Since 1.5 a new account, a password reset and removing two-step sign-in each need a second person, and the one-time password is split between the two. There is still no reset by email or SMS to the account owner; the system sends no messages.
 - **A ward's and a pharmacist's review of the high-alert classes, the list of everyday generic names the system treats as ordinary (`COMMON_GENERICS`), and the clinic's own medicine list**, and of who may give a dose with no second check. The classes are a starting set from the ISMP and WHO lists, matched by name; since 1.5 an unknown name is handled as high-alert until someone classifies it.
 - **A clinician who is a native speaker checks the Hindi and Telugu dosing phrases** in `src/lib/clinical/sig.ts` before a printed sheet in those languages is given to a patient. They were written for this project and are printed beside the English line.
@@ -20,11 +23,11 @@ Things deliberately **not** built yet. Nothing here is half-present in the produ
 
 ## Next features, most useful first
 
-1. **Whole printed sheets in Hindi and Telugu, and a licensed list of Indian brand names.** Since 1.5 the visit summary, discharge summary and bill print on one layout, and a prescription written as fields carries a Hindi or Telugu dosing line from fixed phrases. Headings and free text are still English: free text is never machine-translated, because no measured translation model for clinical text was found. The brand list needs the owner (see OWNER-DECISIONS.md, item 5).
+1. **Free text on printed sheets in the patient's language, and the licensed list of Indian brand names loaded.** Since 1.6 the fixed headings of every sheet print in Hindi or Telugu beside the English, and an importer for the Common Drug Codes for India files exists, tested on made-up files only. What a clinician typed is still printed as typed, and the real list waits for the owner to accept its licence (OWNER-DECISIONS, item 5).
 2. **Reminders** by SMS or WhatsApp for appointments, refills and overdue care. Needs a messaging provider and consent.
-3. **ABDM / ABHA integration** (India's health-data exchange): verify ABHA numbers, share records with consent. Blocked on the clinic registering in the ABDM sandbox for a client id and secret; then the M1 (ABHA), M2 (provider) and M3 (user) milestones and certification.
-4. **Compressed, colour and multi-frame DICOM.** Uncompressed greyscale files are read today. Studies can arrive from a scanner gateway over DICOMweb since 1.3, but the gateway must send them uncompressed (Orthanc can be set to do this); query and retrieve (QIDO-RS, WADO-RS) are not built.
-5. **A bundled local speech model** once one is chosen and measured; dictation works today with any speech service the clinic runs.
+3. **ABDM / ABHA beyond the number check.** Since 1.6 an ABHA number can be checked by a code (practice mode works; the sandbox client is unverified until the clinic has credentials). Next: creating an ABHA, linking care contexts and sharing records with consent (M2, M3), which need a public address ABDM can call back, and then certification.
+4. **JPEG-family, colour and multi-frame DICOM.** Uncompressed and, since 1.6, RLE-packed greyscale files are read. JPEG, JPEG 2000 and JPEG-LS, colour and multi-frame files (cine loops, most ultrasound) are still refused; a gateway must send those uncompressed (Orthanc can).
+5. **Speech measured in Hindi and Telugu, and on a graphics card.** A local Whisper model works since 1.6 and is measured only in English. If Telugu is weak, try AI4Bharat IndicConformer. Long recordings are slow without a graphics card (about 7 seconds for each 30 seconds of speech on a 20-core laptop).
 6. **More unit conversions for outside results.** A published list of pairs is converted since 1.3; units outside it are still refused.
 7. **Sending orders and ADT messages automatically** instead of as downloads. A bridge for analysers that speak MLLP exists since 1.3; it has not been tried with a real analyser.
 8. **Insurance claims and tax invoices** (GST), refunds and credit notes. Billing covers price list, invoices and payments.
@@ -43,9 +46,13 @@ Digital twin, genomics, "agent swarm", predictive timeline, WhatsApp sync. They 
 
 Search for `// shortcut:`.
 
+- **A dose charted late is timed at the moment it is recorded.** There is no "time actually given" field, so a dose given at 08:00 and charted at 11:00 shows 11:00 as when it was last given, and the next interval counts from there. Upgrade: a "given at" time on the dose record, limited to the current shift.
+
 - Appointment times use the server time zone (`TZ`).
 - The results lists page by position, not by a fixed marker: when someone else deals with an item while you are paging, the rest move up one. Reload before treating a page as complete; change to keyset paging if a list reaches thousands.
-- Sign-in rate limit lives in process memory.
+- Sign-in rate limit lives in process memory, and so do the per-minute limits on the machine interfaces and on ABHA code requests (`src/lib/limit.ts`).
+- The ABDM sandbox client follows third-party descriptions and has never been run against ABDM (`src/lib/abdm.ts`).
+- The Common Drug Codes importer has only read made-up files; column headings of the real package are not published (`src/lib/cdci.ts`).
 - Audit writes take one database-wide lock so the chain has a single order; fine for one clinic.
 - The reference library scores every passage in memory, limited to 2,000 passages; move to pgvector beyond that.
 - Study images are stored in the database: 3 pictures of 5 MB, or 200 DICOM images of 8 MB, per study.

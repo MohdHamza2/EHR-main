@@ -4,7 +4,7 @@
 import { env } from "@/lib/env";
 import { AiUnavailable, isLocalUrl } from "./gateway";
 
-export const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
+export { MAX_AUDIO_BYTES } from "@/lib/wav";
 
 /** The recording's real format, from its first bytes. Null for anything that is not audio we accept. */
 export function audioType(b: Uint8Array): { mime: string; ext: string } | null {
@@ -24,7 +24,8 @@ export const speechReady = () => {
   return !!e.AI_STT_URL && (isLocalUrl(e.AI_STT_URL) || e.AI_ALLOW_PHI_TO_CLOUD);
 };
 
-export async function transcribe(audio: Uint8Array, kind: { mime: string; ext: string }): Promise<{ text: string; model: string }> {
+/** `language` is a two-letter hint (for example "te"); without it the model guesses the language from the first seconds. */
+export async function transcribe(audio: Uint8Array, kind: { mime: string; ext: string }, language?: string): Promise<{ text: string; model: string }> {
   const e = env();
   if (!speechReady()) throw new AiUnavailable("No speech model is configured, or recordings may not leave the clinic");
   const form = new FormData();
@@ -32,9 +33,10 @@ export async function transcribe(audio: Uint8Array, kind: { mime: string; ext: s
   form.set("model", e.AI_STT_MODEL);
   form.set("response_format", "json");
   form.set("temperature", "0");
+  if (language) form.set("language", language);
   let res: Response;
   try {
-    res = await fetch(`${e.AI_STT_URL.replace(/\/$/, "")}/audio/transcriptions`, { method: "POST", body: form, headers: e.AI_API_KEY && !isLocalUrl(e.AI_STT_URL) ? { Authorization: `Bearer ${e.AI_API_KEY}` } : {}, signal: AbortSignal.timeout(e.AI_TIMEOUT_MS) });
+    res = await fetch(`${e.AI_STT_URL.replace(/\/$/, "")}/audio/transcriptions`, { method: "POST", body: form, headers: e.AI_API_KEY && !isLocalUrl(e.AI_STT_URL) ? { Authorization: `Bearer ${e.AI_API_KEY}` } : {}, signal: AbortSignal.timeout(e.AI_STT_TIMEOUT_MS) });
   } catch (err) {
     throw new AiUnavailable(`Speech endpoint unreachable: ${(err as Error).message}`);
   }

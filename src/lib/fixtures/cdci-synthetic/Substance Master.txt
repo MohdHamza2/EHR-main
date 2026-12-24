@@ -1,0 +1,6 @@
+Substance Code	Substance Name
+900001	Paracetamol
+900002	Aceclofenac
+900003	Insulin glargine
+900004	Amoxicillin
+900005	Clavulanic acid

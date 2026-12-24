@@ -1,6 +1,7 @@
+import { wav16 } from "@/lib/wav";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const settings = { AI_STT_URL: "http://127.0.0.1:8000/v1", AI_STT_MODEL: "whisper-test", AI_ALLOW_PHI_TO_CLOUD: false, AI_TIMEOUT_MS: 5000, AI_API_KEY: "secret-key" };
+const settings = { AI_STT_URL: "http://127.0.0.1:8000/v1", AI_STT_MODEL: "whisper-test", AI_ALLOW_PHI_TO_CLOUD: false, AI_STT_TIMEOUT_MS: 5000, AI_API_KEY: "secret-key" };
 vi.mock("@/lib/env", () => ({ env: () => settings }));
 import { audioType, speechReady, transcribe } from "./speech";
 
@@ -28,6 +29,11 @@ describe("dictation", () => {
     const form = init.body as FormData;
     expect([form.get("model"), form.get("response_format"), (form.get("file") as File).name, (form.get("file") as File).size]).toEqual(["whisper-test", "json", "dictation.webm", webm.length]);
     expect(init.headers).toEqual({}); // the cloud key is never sent to a local speech server
+    expect(form.has("language")).toBe(false); // no hint: the model tells the language itself
+    const wav = wav16(new Float32Array([0, 1, -1, 2, 0.5]), 16000); // what the browser sends: 16 kHz mono, loud samples clipped
+    expect([audioType(wav)?.ext, wav.length, new DataView(wav.buffer).getUint32(24, true), ...new Int16Array(wav.buffer, 44)]).toEqual(["wav", 54, 16000, 0, 32767, -32767, 32767, 16384]);
+    await transcribe(wav, audioType(wav)!, "te");
+    expect((fetched.mock.calls[1][1].body as FormData).get("language")).toBe("te");
   });
 
   it("never sends a voice recording outside the clinic unless that has been allowed", async () => {

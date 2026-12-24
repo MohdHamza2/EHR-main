@@ -86,3 +86,23 @@ export async function removeMedicineName(actor: Actor, id: string) {
   const row = await db.medicineName.delete({ where: { id } }).catch(() => null);
   if (row) await audit(actor, { type: "delete", action: "formulary.remove", resourceType: "MedicineName", resourceId: id, detail: `${row.name} = ${row.generic}${row.highAlert ? "; high-alert" : ""}` });
 }
+
+/**
+ * From the server console only (the import scripts): add names from a file the clinic is licensed to use. A name the
+ * clinic entered by hand is never overwritten, and high-alert is left to the safety rules, which read the ingredient.
+ */
+export async function loadMedicineNames(tx: Prisma.TransactionClient | typeof db, rows: { name: string; generic: string }[], source: string) {
+  const have = new Map((await tx.medicineName.findMany({ select: { name: true, generic: true, source: true } })).map((m) => [m.name, m]));
+  const fresh = rows.filter((x) => !have.has(x.name));
+  const changed = rows.filter((x) => { const h = have.get(x.name); return h && h.source !== "clinic" && h.generic !== x.generic; });
+  for (let i = 0; i < fresh.length; i += 1000) await tx.medicineName.createMany({ data: fresh.slice(i, i + 1000).map((x) => ({ ...x, source, addedByName: "server operator (script)" })), skipDuplicates: true });
+  for (const x of changed) await tx.medicineName.update({ where: { name: x.name }, data: { generic: x.generic, source } });
+  // A name this same list gave before and no longer gives (withdrawn, or now sold as two different medicines) is taken out: the prescriber is then asked about it again
+  // The list is known by the words before the first comma of its label ("CDCI flat files, March 2027"), so a later release of the same list is recognised
+  const now = new Set(rows.map((x) => x.name)), list = (s: string) => s.split(",")[0].trim().toLowerCase();
+  const mine = [...have.values()].filter((h) => h.source !== "clinic" && source !== "clinic" && list(h.source) === list(source));
+  const gone = mine.filter((h) => !now.has(h.name)).map((h) => h.name), stay = mine.filter((h) => now.has(h.name) && h.source !== source).map((h) => h.name);
+  for (let i = 0; i < gone.length; i += 1000) await tx.medicineName.deleteMany({ where: { source: { not: "clinic" }, name: { in: gone.slice(i, i + 1000) } } });
+  for (let i = 0; i < stay.length; i += 1000) await tx.medicineName.updateMany({ where: { source: { not: "clinic" }, name: { in: stay.slice(i, i + 1000) } }, data: { source } });
+  return { added: fresh.length, updated: changed.length, kept: rows.filter((x) => have.get(x.name)?.source === "clinic").length, removed: gone.length };
+}

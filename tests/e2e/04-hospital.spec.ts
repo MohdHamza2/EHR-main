@@ -61,6 +61,13 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   await desk.getByRole("button", { name: "Record payment" }).click();
   await expect(desk.getByText("paid", { exact: true })).toBeVisible();
   await desk.screenshot({ path: "test-results/evidence/invoice-paid.png", fullPage: true });
+  // the receipt on paper, with Hindi beside the fixed headings and nothing else translated
+  await desk.goto(`${desk.url().replace(/[?#].*$/, "")}/print?lang=hi`);
+  const receipt = desk.getByRole("article");
+  await expect(receipt.getByRole("heading", { level: 1 })).toContainText("Receipt · रसीद");
+  await expect(receipt.getByRole("columnheader", { name: /Amount/ })).toContainText("राशि");
+  await expect(receipt).toContainText("a native speaker has not yet checked");
+  await desk.screenshot({ path: "test-results/evidence/receipt-hindi.png", fullPage: true });
   // the billing desk has no way into the chart
   await desk.goto("/patients?q=Verma");
   await desk.getByRole("link", { name: /^Verma,/ }).click();

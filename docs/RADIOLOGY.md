@@ -13,7 +13,7 @@ What the imaging module does, what was checked, and where it stops. The AI part 
 
 ## Checks made when DICOM files arrive
 
-- The file must be a real DICOM Part 10 file with uncompressed, greyscale, single-frame pixel data. Anything else is refused with a plain message.
+- The file must be a real DICOM Part 10 file with greyscale, single-frame pixel data, either uncompressed or (since 1.6) packed with RLE Lossless, which loses nothing. Anything else is refused with a plain message that says why: other compressed forms, the retired big-endian form, colour, multi-frame, or a bit depth other than 8 or 16.
 - The patient number inside the files must equal the record number of the chart they are uploaded to. Files for another patient are refused and nothing is stored.
 - Files with the patient number removed are accepted only when the person ticks a box saying they checked the files belong to this patient.
 - All files in one upload must belong to one study. A study already filed under one patient cannot be filed under another.
@@ -38,11 +38,13 @@ Off unless `AI_VISION_MODEL` names an image-capable model on the configured endp
 
 - 8 unit tests for the DICOM reader and window function, including crafted files (compressed, deflated, colour, truncated), and 6 database tests for upload rules, including two uploads of one study at the same moment.
 - A browser test uploads a 5-image synthetic CT study, checks that the wrong patient's files are refused, reads pixel shades off the screen in three windows, scrolls by button and keyboard, re-uploads the same files, and has a physician sign the report (`tests/e2e/03-imaging.spec.ts`).
-- Synthetic test images come from `npx tsx scripts/make-sample-dicom.ts <record number>`. No real patient image was used anywhere.
+- **Real scans (1.6).** `scripts/check-dicom-samples.ts` ran the reader over files kept outside the repository: one X-ray, one CT and one MR series (22 images) from the de-identified set of TCIA's Pseudo-PHI-DICOM-Data, all read; and nine pydicom test files, where the same MR slice stored explicit, implicit and RLE-packed gave identical values and five unsupported files were refused with their reason. The RLE reader also has unit tests with damaged frames. Nobody compared the pictures with a diagnostic workstation.
+  Data citation: Rutherford, M., Mun, S.K., Levine, B., Bennett, W.C., Smith, K., Farmer, P., Jarosz, Q., Wagner, U., Farahani, K., Prior, F. (2021). *A DICOM dataset for evaluation of medical image de-identification (Pseudo-PHI-DICOM-Data)*. The Cancer Imaging Archive. https://doi.org/10.7937/s17z-r072 (CC BY 4.0). pydicom test files: https://github.com/pydicom/pydicom (MIT).
+- Synthetic test images come from `npx tsx scripts/make-sample-dicom.ts <record number>`. No identifiable patient image was used anywhere.
 
 ## Not built
 
-- Compressed images (JPEG, JPEG 2000, JPEG-LS, RLE), colour images and multi-frame files such as cine loops and most ultrasound. Many scanners export compressed files by default; export uncompressed, or see the roadmap.
+- Lossy and wavelet-compressed images (JPEG, JPEG 2000, JPEG-LS), colour images and multi-frame files such as cine loops and most ultrasound. Many scanners export compressed files by default; export uncompressed, or see the roadmap.
 - Query and retrieve (QIDO-RS, WADO-RS) and DICOM network services (C-STORE). Since 1.3 a gateway can send studies in over DICOMweb (see [INTEROPERABILITY.md](INTEROPERABILITY.md)); this was tested with synthetic studies built by the test suite, never with a real scanner, gateway or PACS.
 - Measurements, annotations, side-by-side comparison with earlier studies, 3D or multi-plane views.
 - Images are stored in the database (`// shortcut` in `src/server/imaging.ts`); move them to object storage before volumes grow.

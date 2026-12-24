@@ -1,6 +1,6 @@
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { CT_WINDOWS, defaultWindow, DicomError, isDicom, readDicom, windowImage } from "./dicom";
+import { CT_WINDOWS, defaultWindow, DicomError, isDicom, decodeRle, readDicom, RLE, windowImage } from "./dicom";
 import { phantomSlice, phantomStudy, writeDicom } from "./dicom-fixture";
 import { imageType } from "./image";
 import { greyPng } from "./png";
@@ -22,6 +22,33 @@ describe("reading a DICOM file", () => {
     expect(pixels).toBeInstanceOf(Uint16Array);
     expect([meta.signed, meta.intercept, meta.windowWidth]).toEqual([false, -1024, undefined]);
     expect(defaultWindow(pixels, meta)).toEqual({ center: (-1024 + 2976) / 2, width: 4000 });
+  });
+
+  it("unpacks an RLE Lossless file to exactly the values of the unpacked one", () => {
+    // long runs, single values, a run of two and negative values, so both kinds of packed run and both bytes are used
+    const px = Int16Array.from({ length: 40 * 30 }, (_, i) => (i < 500 ? -1000 : i % 7 === 0 ? i : i % 7 === 1 ? i - 1 : 300 + (i % 5)));
+    const plain = readDicom(writeDicom({ ...base, rows: 30, columns: 40, signed: true, pixels: px }));
+    const packedFile = writeDicom({ ...base, rows: 30, columns: 40, signed: true, pixels: px, transferSyntax: RLE });
+    const packed = readDicom(packedFile);
+    expect(packedFile.length).toBeLessThan(writeDicom({ ...base, rows: 30, columns: 40, signed: true, pixels: px }).length); // it really was packed
+    expect(Array.from(packed.pixels)).toEqual(Array.from(px));
+    expect(packed.meta).toEqual(plain.meta);
+  });
+
+  it("refuses a damaged RLE frame instead of reading or writing past the image", () => {
+    const frame = (segments: number, first: number, ...body: number[]) => { const b = new Uint8Array(64 + body.length); new DataView(b.buffer).setUint32(0, segments, true); new DataView(b.buffer).setUint32(4, first, true); b.set(body, 64); return b; };
+    expect(Array.from(decodeRle(frame(1, 64, 0xfd, 7, 1, 8, 9), 6, 1))).toEqual([7, 7, 7, 7, 8, 9]); // a run of four, then two copied
+    expect(() => decodeRle(frame(1, 64, 0xfd, 7), 3, 1)).toThrow(DicomError); // the run is longer than the image
+    expect(() => decodeRle(frame(1, 64, 0xfd, 7), 9, 1)).toThrow(DicomError); // the data ends before the image is full
+    expect(() => decodeRle(frame(1, 64, 5, 1, 2), 6, 1)).toThrow(DicomError); // says six bytes follow, two do
+    expect(() => decodeRle(frame(1, 9999, 0), 1, 1)).toThrow(DicomError); // a segment that starts outside the frame
+    expect(() => decodeRle(frame(2, 64, 0, 1), 1, 1)).toThrow(DicomError); // two segments where one is expected
+    expect(() => decodeRle(new Uint8Array(10), 1, 1)).toThrow(DicomError);
+    // 16-bit values, written by hand from the standard and not by this project's own packer: the high bytes come first, then the low bytes
+    const two = new Uint8Array(64 + 6), v = new DataView(two.buffer);
+    v.setUint32(0, 2, true); v.setUint32(4, 64, true); v.setUint32(8, 67, true);
+    two.set([1, 0x01, 0x03, /* low bytes */ 1, 0x02, 0x04], 64);
+    expect(Array.from(new Uint16Array(decodeRle(two, 2, 2).buffer))).toEqual([0x0102, 0x0304]);
   });
 
   it("refuses what it cannot show faithfully, and says why", () => {

@@ -7,7 +7,11 @@ export class DicomError extends Error {}
 
 /** Only uncompressed little-endian pixel data is read. Compressed studies (JPEG, JPEG 2000, RLE) are refused rather than shown wrongly. */
 export const UNCOMPRESSED: Record<string, string> = { "1.2.840.10008.1.2": "Implicit VR Little Endian", "1.2.840.10008.1.2.1": "Explicit VR Little Endian" };
+/** RLE Lossless: the one packed form read here. It is exact (nothing is lost), simple, and common from ultrasound and older scanners. */
+export const RLE = "1.2.840.10008.1.2.5";
+const BIG_ENDIAN = "1.2.840.10008.1.2.2";
 export const MAX_SIDE = 4096;
+export const MAX_UNPACKED = 8 * 1024 * 1024; // the same ceiling as one uploaded DICOM file
 
 export interface DicomMeta {
   patientId: string; studyInstanceUid: string; seriesUid: string; sopInstanceUid: string; sopClassUid: string;
@@ -30,6 +34,36 @@ export const isDicom = (b: Uint8Array) => b.length > 132 && b[128] === 0x44 && b
 const first = (s: string | undefined) => Number((s ?? "").split("\\")[0]);
 const num = (s: string | undefined) => (Number.isFinite(first(s)) && (s ?? "").trim() !== "" ? first(s) : undefined);
 
+/**
+ * Unpacks one RLE Lossless frame (DICOM PS3.5 Annex G): a 64-byte header of segment offsets, then one PackBits-coded
+ * segment for each byte of a value, most significant byte first. The output is little-endian, like an unpacked file.
+ * Every count is checked against the image size, so a damaged or hostile file cannot write past it.
+ */
+export function decodeRle(frame: Uint8Array, count: number, bytesPerValue: 1 | 2): Uint8Array {
+  const damaged = () => new DicomError("The DICOM file is damaged and could not be read.");
+  if (frame.length < 64) throw damaged();
+  const v = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  if (v.getUint32(0, true) !== bytesPerValue) throw damaged();
+  const out = new Uint8Array(count * bytesPerValue);
+  for (let s = 0; s < bytesPerValue; s++) {
+    let i = v.getUint32(4 + 4 * s, true);
+    const end = s + 1 < bytesPerValue ? v.getUint32(8 + 4 * s, true) : frame.length;
+    if (i < 64 || end > frame.length || i > end) throw damaged();
+    let o = bytesPerValue - 1 - s, n = 0;
+    while (n < count && i < end) {
+      const c = frame[i++];
+      if (c === 128) continue; // "no operation"
+      const run = c < 128 ? c + 1 : 257 - c;
+      if (n + run > count || i + (c < 128 ? run : 1) > end) throw damaged();
+      for (let k = 0; k < run; k++, o += bytesPerValue) out[o] = c < 128 ? frame[i++] : frame[i];
+      if (c > 128) i++;
+      n += run;
+    }
+    if (n !== count) throw damaged();
+  }
+  return out;
+}
+
 /** Reads the header and the pixel values. Throws DicomError, with a message a person can act on, for anything it cannot show faithfully. */
 export function readDicom(bytes: Uint8Array): { meta: DicomMeta; pixels: Pixels } {
   if (!isDicom(bytes)) throw new DicomError("This is not a DICOM file.");
@@ -43,7 +77,8 @@ export function readDicom(bytes: Uint8Array): { meta: DicomMeta; pixels: Pixels 
   }
   const text = (tag: string) => (d.string(tag) ?? "").trim();
   const syntax = text("x00020010");
-  if (!UNCOMPRESSED[syntax]) throw new DicomError("This DICOM file is compressed. Export the study as uncompressed (Explicit VR Little Endian) and upload it again.");
+  if (syntax === BIG_ENDIAN) throw new DicomError("This DICOM file is stored in the retired big-endian form. Export the study as Explicit VR Little Endian and upload it again.");
+  if (!UNCOMPRESSED[syntax] && syntax !== RLE) throw new DicomError("This DICOM file is compressed. Export the study as uncompressed (Explicit VR Little Endian) and upload it again.");
   const rows = d.uint16("x00280010") ?? 0, columns = d.uint16("x00280011") ?? 0, bitsAllocated = d.uint16("x00280100") ?? 0;
   const photometric = text("x00280004");
   if ((d.uint16("x00280002") ?? 1) !== 1 || !/^MONOCHROME[12]$/.test(photometric)) throw new DicomError("Only greyscale DICOM images can be shown. This one is in colour.");
@@ -52,12 +87,20 @@ export function readDicom(bytes: Uint8Array): { meta: DicomMeta; pixels: Pixels 
   if (bitsAllocated !== 8 && bitsAllocated !== 16) throw new DicomError(`Images stored with ${bitsAllocated} bits per value are not supported.`);
   const el = d.elements.x7fe00010;
   const length = rows * columns * (bitsAllocated / 8);
-  if (!el || el.length < length || el.dataOffset + length > bytes.length) throw new DicomError("The DICOM file has no complete image in it.");
+  const packed = syntax === RLE;
+  // A packed file of a few hundred kilobytes can claim a picture of 32 MB. It may unpack to no more than an uncompressed upload may hold.
+  if (packed && length > MAX_UNPACKED) throw new DicomError("This packed DICOM image is too large to unpack here (over 8 MB). Export the study uncompressed, or at a smaller size.");
+  if (!el || (packed ? !el.fragments?.length : el.length < length || el.dataOffset + length > bytes.length)) throw new DicomError("The DICOM file has no complete image in it.");
   const uids = { studyInstanceUid: text("x0020000d"), seriesUid: text("x0020000e"), sopInstanceUid: text("x00080018") };
   if (Object.values(uids).some((u) => !/^[0-9.]{3,64}$/.test(u))) throw new DicomError("The DICOM file is missing its study or image identifiers.");
   const signed = d.uint16("x00280103") === 1;
   // Copied, so the values are aligned for a 16-bit view whatever offset they had in the file
-  const raw = bytes.slice(el.dataOffset, el.dataOffset + length);
+  let raw: Uint8Array;
+  if (packed) {
+    let frame: Uint8Array;
+    try { frame = dicomParser.readEncapsulatedPixelDataFromFragments(d, el, 0, el.fragments!.length); } catch { throw new DicomError("The DICOM file is damaged and could not be read."); }
+    raw = decodeRle(frame, rows * columns, (bitsAllocated / 8) as 1 | 2);
+  } else raw = bytes.slice(el.dataOffset, el.dataOffset + length);
   const pixels = bitsAllocated === 8 ? raw : signed ? new Int16Array(raw.buffer) : new Uint16Array(raw.buffer);
   const isoDay = (v: string) => (/^\d{8}$/.test(v) && !Number.isNaN(Date.parse(`${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}`)) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : undefined);
   const day = text("x00080020"), spacing = text("x00280030").split("\\").map(Number);

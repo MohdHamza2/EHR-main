@@ -144,7 +144,15 @@ const HOUR = 3600_000;
 export const graceHours = (everyHours: number) => (everyHours >= 24 ? 2 : 1);
 
 export type DoseState = "due" | "overdue" | "not-due" | "as-needed" | "done" | "unscheduled";
-export interface DoseStatus { state: DoseState; dueAt?: Date; /** Before this moment a further dose is early and needs a reason. */ earliest?: Date }
+export interface DoseStatus {
+  state: DoseState; dueAt?: Date; /** Before this moment a further dose is early and needs a reason. */ earliest?: Date;
+  /** Fixed times of day only: earlier times in the last 24 hours that still have no record, oldest first. */ missed?: Date[];
+  /** Fixed times of day only: the next time whose window has not opened and that has no record yet. */ next?: Date;
+}
+/** One record on the round: when it was written, and the scheduled time it answers when the record says so. */
+export interface Handled { at: Date; slot?: Date | null }
+/** How far back a time of day with no record is still shown as missed. After that it is history, not something to act on. */
+export const MISSED_LOOKBACK_HOURS = 24;
 
 /**
  * Where a prescription stands on the round.
@@ -168,22 +176,32 @@ export function doseStatus(f: Frequency | null, lastHandled: Date | undefined, l
 }
 
 /**
- * Where a prescription with fixed times of day stands. A slot is the dose due at one of those times; the one that
- * counts is the latest whose window (the ISMP grace either side) has opened. Slots before `start` (when it was
- * prescribed, or the stay began) are not counted, so a new prescription is never overdue for a time already past.
- * Times are the server's local time, like appointments.
+ * Where a prescription with fixed times of day stands. A slot is the dose due at one of those times; its window is
+ * the ISMP grace either side. Each record closes one slot: the one it names, or for an older record the slot whose
+ * window had opened when it was written. The dose to act on is the latest opened slot if it has no record; any earlier
+ * slot of the last 24 hours with no record is listed as missed and stays listed until someone records what happened to
+ * it, so opening the next window never hides a dose nobody accounted for. Slots before `start` (when it was
+ * prescribed, or the stay began) are not counted. Times are the server's local time, like appointments.
  */
-export function slotStatus(times: string[], everyHours: number, start: Date, lastHandled: Date | undefined, lastGiven: Date | undefined, now = new Date()): DoseStatus {
+export function slotStatus(times: string[], everyHours: number, start: Date, handled: Date | Handled[] | undefined, lastGiven: Date | undefined, now = new Date(), end?: Date): DoseStatus {
   const grace = graceHours(everyHours) * HOUR;
   const at = (dayOffset: number, t: string) => { const [h, m] = t.split(":").map(Number); const d = new Date(now); d.setDate(d.getDate() + dayOffset); d.setHours(h, m, 0, 0); return d; };
-  const slots = [-1, 0, 1].flatMap((o) => times.map((t) => at(o, t))).sort((a, b) => a.getTime() - b.getTime());
+  const every = [-1, 0, 1].flatMap((o) => times.map((t) => at(o, t))).sort((a, b) => a.getTime() - b.getTime());
+  // A time at or after the end of the course is not a dose: it is never due, missed or next
+  const slots = end ? every.filter((s) => s.getTime() < end.getTime()) : every;
   // The shortest gap between two neighbouring times is the least a prescriber meant between doses
-  const gaps = slots.slice(1).map((s, i) => s.getTime() - slots[i].getTime());
+  const gaps = every.slice(1).map((s, i) => s.getTime() - every[i].getTime());
   const earliest = lastGiven && new Date(lastGiven.getTime() + Math.max(Math.min(...gaps) - grace, REPEAT_GUARD_HOURS * HOUR));
-  const current = slots.filter((s) => s.getTime() - grace <= now.getTime() && s.getTime() >= start.getTime()).at(-1);
-  const next = slots.find((s) => s.getTime() - grace > now.getTime());
-  if (!current || (lastHandled && lastHandled.getTime() >= current.getTime() - grace)) return { state: "not-due", dueAt: next, earliest };
-  return { state: now.getTime() > current.getTime() + grace ? "overdue" : "due", dueAt: current, earliest };
+  const opened = slots.filter((s) => s.getTime() - grace <= now.getTime() && s.getTime() >= start.getTime());
+  const records = handled instanceof Date ? [{ at: handled }] : handled ?? [];
+  const closed = new Set(records.map((r) => (r.slot ?? opened.filter((s) => s.getTime() - grace <= r.at.getTime()).at(-1))?.getTime()));
+  const waiting = opened.filter((s) => !closed.has(s.getTime()));
+  const current = opened.at(-1);
+  const next = slots.find((s) => s.getTime() - grace > now.getTime() && !closed.has(s.getTime())); // a time already answered ahead of its window is not "next"
+  const older = waiting.filter((s) => s !== current && s.getTime() >= now.getTime() - MISSED_LOOKBACK_HOURS * HOUR);
+  if (current && waiting.includes(current)) return { state: now.getTime() > current.getTime() + grace ? "overdue" : "due", dueAt: current, earliest, missed: older.length ? older : undefined, next };
+  if (older.length) return { state: "overdue", dueAt: older.at(-1), earliest, missed: older.length > 1 ? older.slice(0, -1) : undefined, next };
+  return { state: "not-due", dueAt: next, earliest, next };
 }
 
 /** True when giving now would be earlier than the schedule allows after the last dose given. */

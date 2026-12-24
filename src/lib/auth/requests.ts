@@ -29,3 +29,26 @@ export async function applyAccountRequest(tx: Prisma.TransactionClient, r: Reque
   await tx.accountRequest.update({ where: { id: r.id }, data: { outcome: "CONFIRMED", openKey: null, decidedAt: now, decidedById: by.id, decidedByName: by.name, sealedHalf: null, passwordHash: null } });
   return half;
 }
+
+/** Did `creatorId` open this account alone, with nobody confirming or vouching for it since? Then the creator may hold its password. */
+async function openedAloneBy(tx: Prisma.TransactionClient, userId: string, creatorId: string) {
+  const u = await tx.user.findUnique({ where: { id: userId }, select: { createdById: true } });
+  return u?.createdById === creatorId && (await tx.accountRequest.count({ where: { userId, kind: "CREATE", outcome: "CONFIRMED" } })) === 0;
+}
+
+/**
+ * Are these two accounts two independent people? Not when either opened the other alone: one person may then be signed
+ * in as both, whichever of the two asks and whichever confirms.
+ */
+export async function independentOf(tx: Prisma.TransactionClient, approverId: string, requesterId: string) {
+  return !(await openedAloneBy(tx, approverId, requesterId)) && !(await openedAloneBy(tx, requesterId, approverId));
+}
+
+/** From the server console only: record that an account opened by one person belongs to a real, separate person. */
+export async function vouchFor(tx: Prisma.TransactionClient, userId: string, by: string) {
+  const u = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { createdById: true } });
+  // An account with a request of its own is decided on the Account requests page: vouching must not overrule one that is waiting or was refused
+  if (await tx.accountRequest.count({ where: { userId, kind: "CREATE" } })) return false;
+  await tx.accountRequest.create({ data: { userId, kind: "CREATE", requestedById: u.createdById ?? "unknown", requestedByName: "opened by one person", decidedByName: by, decidedAt: new Date(), outcome: "CONFIRMED" } });
+  return true;
+}

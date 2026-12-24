@@ -101,8 +101,9 @@ export async function createPatient(actor: Actor, raw: unknown) {
 export async function updatePatient(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "patients:write");
   const i = patientInput.parse(raw);
-  const existing = await db.patient.findFirst({ where: { id, deletedAt: null }, select: { id: true } });
+  const existing = await db.patient.findFirst({ where: { id, deletedAt: null }, select: { id: true, abhaId: true } });
   if (!existing) throw notFound("Patient not found.");
+  const abhaId = i.abhaId?.replace(/-/g, "") ?? null;
   await db.$transaction([
     db.patientTelecom.deleteMany({ where: { patientId: id } }),
     db.patientAddress.deleteMany({ where: { patientId: id } }),
@@ -110,7 +111,8 @@ export async function updatePatient(actor: Actor, id: string, raw: unknown) {
       where: { id },
       data: {
         firstName: i.firstName, lastName: i.lastName, dateOfBirth: i.dateOfBirth, gender: i.gender,
-        bloodGroup: i.bloodGroup ?? null, abhaId: i.abhaId?.replace(/-/g, "") ?? null, preferredLanguage: i.preferredLanguage,
+        bloodGroup: i.bloodGroup ?? null, abhaId, preferredLanguage: i.preferredLanguage,
+        ...(abhaId !== existing.abhaId ? { abhaVerifiedAt: null, abhaVerifiedVia: null, abhaCheckNote: null } : {}), // a check belongs to the number it was made for
         updatedById: actor.id,
         telecoms: { create: telecoms(i) },
         addresses: { create: address(i) },

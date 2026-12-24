@@ -166,6 +166,10 @@ model Patient {
 
   // National health ID (India ABHA). Government IDs such as SSN/Aadhaar are deliberately not stored.
   abhaId     String? @unique
+  // Set when the number was checked with ABDM by a code sent to the patient; cleared when the number changes.
+  abhaVerifiedAt  DateTime?
+  abhaVerifiedVia String? // "ABDM sandbox", or "practice" (no real check was made)
+  abhaCheckNote   String? // what differed from the registration at that check, in words; empty when nothing did
   bloodGroup String?
 
   // Name
@@ -1389,10 +1393,13 @@ model MedicationAdministration {
   reason      String? // why it was held, refused or given early
   secondCheck String? // high-alert medicines only: who checked, or why nobody could
 
+  dueAt       DateTime? // fixed times of day only: the scheduled time this record answers, so a time nobody recorded stays visible
+
   recordedAt     DateTime @default(now())
   recordedById   String?
   recordedByName String
 
+  @@unique([admissionId, medicationRequestId, dueAt]) // one record for one fixed time (records with no fixed time are not limited)
   @@index([admissionId, recordedAt])
   @@index([medicationRequestId, recordedAt])
 }

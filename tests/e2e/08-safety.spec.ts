@@ -173,6 +173,7 @@ test("a prescription written as fields reads back in plain words, follows its ti
   const sheet = doctor.getByRole("article");
   await expect(sheet).toContainText("1 tablet by mouth twice a day at 07:00 and 19:00 for 5 days");
   await expect(sheet.locator('p[lang="te"]')).toContainText("07:00, 19:00");
+  await expect(sheet.getByRole("heading", { level: 1 })).toContainText("Prescription · మందుల చీటీ");
   await expect(sheet).toContainText("have not yet been checked by a clinician who is a native speaker");
   await expect(sheet).toContainText("written in words and shown in English only");
   await doctor.emulateMedia({ media: "print" });

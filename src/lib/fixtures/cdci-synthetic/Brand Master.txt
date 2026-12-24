@@ -1,0 +1,9 @@
+Brand Code	Brand Name	Generic Code	Product Name Code	Supplier Code
+600001	Testocal 650 mg oral tablet	800001	500001	400001
+600002	Testocal 500 mg oral tablet	800005	500001	400001
+600003	Acetest-P oral tablet	800002	500002	400002
+600004	Glartest 100 unit/mL injection	800003	500003	400002
+600005	Clavtest 625 oral tablet	800004	500004	400001
+600006	Samename 650 mg oral tablet	800001	500005	400001
+600007	Samename 100 mg oral tablet	800002	500005	400002
+600008	Nowhere 5 mg tablet	800006	500006	400001

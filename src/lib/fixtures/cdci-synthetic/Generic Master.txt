@@ -1,0 +1,8 @@
+Generic Code	Generic Name	Substance Code	Drug Form Code
+800001	Paracetamol 650 mg oral tablet	900001	700001
+800002	Aceclofenac 100 mg and paracetamol 325 mg oral tablet	900002	700001
+800002	Aceclofenac 100 mg and paracetamol 325 mg oral tablet	900001	700001
+800003	Insulin glargine 100 unit/mL solution for injection	900003	700002
+800004	Amoxicillin 500 mg and clavulanic acid 125 mg oral tablet	900004|900005	700001
+800005	Paracetamol 500 mg oral tablet	900001	700001
+800006	Unmapped product	999999	700001

@@ -46,7 +46,19 @@ ICD-10 search for conditions, a local drug list for prescribing, and LOINC codes
 
 ## ABDM / ABHA (India)
 
-The ABHA health account number is stored on the patient and validated for format. **Nothing else of ABDM is built**: no ABHA creation or verification, no Health Information Provider or User role, no consent manager. That needs the clinic to register in the ABDM sandbox and obtain a client id and secret, then pass certification; the steps are in [ROADMAP.md](ROADMAP.md).
+The ABHA health account number is stored on the patient and validated for format.
+
+**Checking an ABHA number (since 1.6).** Under a patient's registration details, front-desk staff, nurses and physicians can send a code to the phone linked to the ABHA number and enter the code the patient reads out. The answer is compared with the registration and differences in name, date of birth and sex are listed in plain words; nothing on the record is overwritten. The check, and how it was made, is stored on the patient and audited; it is cleared when the number is changed. Five code requests a minute per person.
+
+| `ABDM_MODE` | What happens |
+| --- | --- |
+| `off` (default) | The check is not shown. |
+| `mock` | Practice mode. Nothing leaves the machine; the code is shown on screen; the record says "Practice check. No real verification has been made." |
+| `sandbox` | Calls the ABDM sandbox with `ABDM_CLIENT_ID` and `ABDM_CLIENT_SECRET` (the app refuses to start in this mode without them). |
+
+**Not verified:** the sandbox client has never been run against ABDM. Its request shapes (gateway session, public key, RSA-OAEP encryption of the number and the code, the version 3 sign-in paths) come from third-party descriptions and are tested against a stand-in only. The first real run needs the owner's credentials: see [OWNER-DECISIONS.md](OWNER-DECISIONS.md), item 4.
+
+**Not built:** creating an ABHA, the Health Information Provider and User roles, linking care contexts and the consent manager (milestones M2 and M3). Those need a public web address that ABDM can call back, and certification before production.
 
 ## How it was tested
 

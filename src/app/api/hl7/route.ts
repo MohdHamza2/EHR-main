@@ -1,5 +1,6 @@
 // POST /api/hl7: where an outside laboratory system delivers result messages (ORU^R01), one message per request.
 // Off unless HL7_API_KEY is set. The caller sends "Authorization: Bearer <key>" and gets an HL7 acknowledgement back.
+import { overLimit } from "@/lib/limit";
 import { ZodError } from "zod";
 import { BRAND } from "@/lib/brand";
 import { env } from "@/lib/env";
@@ -14,6 +15,7 @@ export async function POST(req: Request) {
   const key = env().HL7_API_KEY;
   if (!key) return new Response(null, { status: 404 });
   if (!bearerMatches(req, key)) return new Response("Unauthorized", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+  if (overLimit("hl7", env().INTERFACE_MAX_PER_MINUTE)) return new Response("Too many messages in a minute. Send again shortly.", { status: 429, headers: { "Retry-After": "60" } });
   const body = await readCapped(req, MAX_BYTES); // stops reading at the limit, whether or not a length was stated
   if (!body) return new Response("Message too large", { status: 413 });
   const message = new TextDecoder().decode(body);

@@ -156,6 +156,51 @@ describe("cultures and reports in words", () => {
   ].join("\r");
 
   const panelFor = (parent: string) => `OBR|9|||50545-3^Susceptibility panel^LN${"|".repeat(22)}11475-1&Organism identified&LN^${parent}`;
+  it("files a sensitivity panel under the culture its parent field names, not under the test that happens to come before it", () => {
+    const child = (status: string, own = "") => `OBR|3|${own}||50545-3^Susceptibility panel^LN${"|".repeat(21)}${status}|11475-1&Organism identified&LN^1^Escherichia coli|||ORD-A`;
+    const two = ["OBR|1|ORD-A||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F", "OBR|2|ORD-B||6462-6^Wound culture^LN", "OBX|1|ST|6462-6^Culture^LN||No growth||||||F"];
+    const r = parseOru([...head, ...two, child("P"), "OBX|1|NM|18864-9^Ampicillin^LN||4|ug/mL||S|||F", "OBX|2|SN|18928-2^Gentamicin^LN||<=^1|ug/mL||S|||F"].join("\r"));
+    expect(r.partialOrders, "the unfinished panel keeps culture A open, not culture B").toEqual(["ORD-A"]);
+    expect(r.reports.find((x) => x.order === "ORD-A")?.isolates[0].susceptibilities.length).toBeGreaterThan(0);
+    expect(r.reports.find((x) => x.order === "ORD-B")?.isolates).toEqual([]);
+    expect(r.notFiled.every((n) => n.order !== "ORD-B")).toBe(true);
+    // the laboratory's own number on the panel does not hide which order is unfinished
+    expect(parseOru([...head, ...two, child("P", "LAB-77"), "OBX|1|NM|18864-9^Ampicillin^LN||4|ug/mL||S|||F"].join("\r")).partialOrders).toEqual(["ORD-A"]);
+  });
+  it("puts a sensitivity panel's words in its own culture's report, and reads a parent number that carries a namespace", () => {
+    const two = ["OBR|1|ORD-A||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F", "OBR|2|ORD-B||6462-6^Wound culture^LN", "OBX|1|ST|6462-6^Culture^LN||No growth||||||F"];
+    const child = (parent: string) => `OBR|3|||50545-3^Susceptibility panel^LN${"|".repeat(21)}F|11475-1&Organism identified&LN^1^Escherichia coli|||${parent}`;
+    for (const parent of ["ORD-A", "ORD-A&HIS^LAB1&LAB"]) {
+      const r = parseOru([...head, ...two, child(parent), "OBX|1|ST|ESBL^ESBL screen^L||Positive||||||F", "OBX|2|NM|18864-9^Ampicillin^LN||32|ug/mL||R|||F"].join("\r"));
+      const [a, b] = ["ORD-A", "ORD-B"].map((o) => r.reports.find((x) => x.order === o)!);
+      expect(a.text, parent).toContain("ESBL screen: Positive");
+      expect(b.text, parent).not.toContain("ESBL");
+      expect(a.isolates[0].susceptibilities.map((x) => x.antibiotic), parent).toEqual(["Ampicillin"]);
+      expect(b.isolates, parent).toEqual([]);
+    }
+  });
+  it("with two cultures under one order number, a panel's words go to the culture that grew the organism it names", () => {
+    const r = parseOru([...head,
+      "OBR|1|ORD-A||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F",
+      "OBR|2|ORD-A||6462-6^Wound culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|SAU^Staphylococcus aureus^L|||A|||F",
+      `OBR|3|||50545-3^Susceptibility panel^LN${"|".repeat(21)}F|11475-1&Organism identified&LN^1^Staphylococcus aureus|||ORD-A`, "OBX|1|ST|MRSA^MRSA screen^L||Positive||||||F",
+    ].join("\r"));
+    expect(r.reports.find((x) => x.testName === "Wound culture")!.text).toContain("MRSA screen: Positive");
+    expect(r.reports.find((x) => x.testName === "Urine culture")!.text).not.toContain("MRSA");
+  });
+  it("says which order each result, report and unfiled result was sent under", () => {
+    const r = parseOru([...head,
+      "OBR|1|ORD-A||718-7^Haemoglobin^LN", "OBX|1|NM|718-7^Haemoglobin^LN||13.4|g/dL|13-17||||F",
+      "OBR|2|ORD-B||630-4^Urine culture^LN|||||||||||||||||||||P", "OBX|1|ST|630-4^Culture^LN||No growth so far||||||P", "OBX|2|SN|564-5^Colony count^LN||>^100000",
+      "OBR|3|||2951-2^Sodium^LN", "OBX|1|NM|2951-2^Sodium^LN||139|mmol/L|136-145||||F",
+    ].join("\r"));
+    expect(r.observations.map((o) => [o.name, o.order])).toEqual([["Haemoglobin", "ORD-A"], ["Sodium", undefined]]);
+    expect(r.reports.map((x) => [x.testName, x.order])).toEqual([["Urine culture", "ORD-B"]]);
+    expect(r.notFiled.map((n) => n.order)).toEqual(["ORD-B"]);
+    expect(r.partialOrders).toEqual(["ORD-B"]);
+    expect(r.placerOrder).toBe("ORD-A");
+    expect(r.orders).toEqual(["ORD-A", "ORD-B"]);
+  });
   it("keeps each test's specimen with that test when one message reports two", () => {
     const urine = ["OBR|1|U1||630-4^Urine culture^LN", "OBX|1|ST|630-4^Culture^LN||No growth||||||F"];
     const wound = ["OBR|2|W1||6462-6^Wound culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|SAU^Staphylococcus aureus^L|||A|||F"];

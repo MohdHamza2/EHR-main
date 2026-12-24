@@ -124,17 +124,21 @@ export async function importHl7(actor: Actor, raw: unknown) {
     if (c) return [{ ...o, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: [early, c.note].filter(Boolean).join(" ") }];
     const why = `reported in "${o.unit || "no unit"}", this record uses ${known.unit} and that unit is not converted; enter it by hand`;
     skipped.push(`${o.name}: ${why}`);
-    notFiled.push({ name: o.name, reason: why });
+    notFiled.push({ name: o.name, reason: why, order: o.order });
     return [];
   });
+  // One message can answer several orders. Each result goes to the order its own test line names; one sent with no number
+  // goes to the message's order only when the message names a single one, so it can never close somebody else's order.
+  const numbers = m.orders.slice(0, 100);
+  const orders = numbers.length ? await db.labOrder.findMany({ where: { id: { in: numbers }, patientId: patient.id, status: { in: ["ORDERED", "COLLECTED"] } } }) : [];
+  const orderFor = (number?: string) => orders.find((o) => o.id === (number ?? (numbers.length === 1 ? numbers[0] : undefined)))?.id;
   const reports = m.reports.map((r, position) => ({
-    patientId: patient.id, kind: kindOf(`${r.testName}\n${r.text}`, r.isolates.length > 0), testName: r.testName, specimen: r.specimen, status: r.status, text: r.text, isolates: r.isolates, flagged: r.flagged,
+    orderId: orderFor(r.order), patientId: patient.id, kind: kindOf(`${r.testName}\n${r.text}`, r.isolates.length > 0), testName: r.testName, specimen: r.specimen, status: r.status, text: r.text, isolates: r.isolates, flagged: r.flagged,
     collectedAt: r.at, performingLab: m.facility || undefined, sourceKey: `${m.controlId}|${m.facility}|${patient.id}|${position}`.slice(0, 400), recordedById: actor.id, recordedByName: actor.name,
   }));
-  const order = m.placerOrder ? await db.labOrder.findFirst({ where: { id: m.placerOrder, patientId: patient.id, status: { in: ["ORDERED", "COLLECTED"] } } }) : null;
   // What could not be filed goes on the clinicians' list, so a result is never missing without anyone knowing. A repeat of the message adds nothing.
   // The place in the message is part of the key: two results with one name (two organisms) are both kept, and the same message sent again adds nothing
-  const unfiled = notFiled.map((n, position) => ({ patientId: patient.id, orderId: order?.id, testName: n.name.slice(0, 120), reason: n.reason.slice(0, 400), messageId: m.controlId, facility: m.facility || "", position }));
+  const unfiled = notFiled.map((n, position) => ({ patientId: patient.id, orderId: orderFor(n.order), testName: n.name.slice(0, 120), reason: n.reason.slice(0, 400), messageId: m.controlId, facility: m.facility || "", position }));
   if (usable.length === 0 && reports.length === 0) {
     await db.unfiledResult.createMany({ data: unfiled, skipDuplicates: true });
     await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, outcome: "failure", detail: `message ${m.controlId.slice(0, 40)}: nothing filed, ${unfiled.length} put on the clinicians' list` });
@@ -145,16 +149,18 @@ export async function importHl7(actor: Actor, raw: unknown) {
   const rows = await db.$transaction(async (tx) => {
     await tx.inboundMessage.create({ data: { controlId: m.controlId, facility: m.facility || "" } });
     if (unfiled.length) await tx.unfiledResult.createMany({ data: unfiled, skipDuplicates: true }); // unique: a second copy of this message fails here and nothing of it is saved
-    if (reports.length) await tx.labReport.createMany({ data: reports.map((r) => ({ ...r, orderId: order?.id })) });
+    if (reports.length) await tx.labReport.createMany({ data: reports });
     const saved = await Promise.all(usable.map((o) => tx.labResult.create({
-      data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: order?.id, performingLab: m.facility || undefined, sourceMessageId: m.controlId, notes: o.notes }),
+      data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: orderFor(o.order), performingLab: m.facility || undefined, sourceMessageId: m.controlId, notes: o.notes }),
     })));
-    if (order) {
-      // The order closes only when every test it asked for has a result; a partial message leaves the rest on the bench queue.
+    for (const order of orders) {
+      // An order closes only when every test it asked for has a result; a partial message leaves the rest on the bench queue.
       const have = new Set([...(await tx.labResult.findMany({ where: { orderId: order.id }, select: { testName: true } })), ...(await tx.labReport.findMany({ where: { orderId: order.id, status: { not: "PRELIMINARY" } }, select: { testName: true } }))].map((x) => x.testName));
-      open = m.partial || !order.tests.every((t) => have.has(t)); // a test the laboratory marked unfinished keeps the order open
+      // A test the laboratory marked unfinished keeps its own order open; one sent under no number keeps every order in the message open
+      const stillOpen = m.partialOrders.includes(order.id) || m.partialOrders.includes("") || !order.tests.every((t) => have.has(t));
+      open ||= stillOpen;
       // Only an order still waiting is touched: one cancelled while this message was being read stays cancelled
-      await tx.labOrder.updateMany({ where: { id: order.id, status: { in: ["ORDERED", "COLLECTED"] } }, data: { collectedAt: order.collectedAt ?? saved[0]?.collectedAt ?? now, ...(open ? { status: "COLLECTED" } : { status: "RESULTED", resultedAt: now }) } });
+      await tx.labOrder.updateMany({ where: { id: order.id, status: { in: ["ORDERED", "COLLECTED"] } }, data: { collectedAt: order.collectedAt ?? saved.find((r) => r.orderId === order.id)?.collectedAt ?? now, ...(stillOpen ? { status: "COLLECTED" } : { status: "RESULTED", resultedAt: now }) } });
     }
     return saved;
   }).catch((e: { code?: string }) => {
@@ -162,7 +168,7 @@ export async function importHl7(actor: Actor, raw: unknown) {
     throw e;
   });
   await audit(actor, { type: "create", action: "lab.hl7.import", resourceType: "LabResult", patientId: patient.id, detail: `message ${m.controlId.slice(0, 40)}: ${rows.length} imported, ${reports.length} report(s) in words, ${skipped.length} skipped, ${rows.filter((r) => r.isCritical).length} critical` });
-  return { reports: reports.length, imported: rows.length, abnormal: rows.filter((r) => r.isAbnormal).length, critical: rows.filter((r) => r.isCritical).length, skipped, linkedToOrder: !!order, orderStillOpen: open };
+  return { reports: reports.length, imported: rows.length, abnormal: rows.filter((r) => r.isAbnormal).length, critical: rows.filter((r) => r.isCritical).length, skipped, linkedToOrder: orders.length > 0, orderStillOpen: open };
 }
 
 export const RESULTS_PAGE = 50;
