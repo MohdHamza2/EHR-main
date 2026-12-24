@@ -108,9 +108,16 @@ export function parseOru(text: string): Hl7Result {
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   // A specimen belongs to the test it is sent under (HL7 v2.5.1 ORU^R01: SPM follows that test's results), so two tests
   // in one message keep their own. One sent before any test covers the whole message.
-  let leadingSpm: string | undefined, groupSpm: string | undefined, seenObr = false;
+  // Under a sensitivity panel it is the specimen of the culture whose organism the panel names, never of whichever report was open.
+  let leadingSpm: string | undefined, groupSpm: string | undefined, panelSpm: string | undefined, seenObr = false;
+  const fromSpm = new Set<Draft>();
+  const giveToCulture = (sent: string) => {
+    const home = panel && drafts.find((d) => d.isolates.includes(panel!));
+    if (home && !fromSpm.has(home)) { home.specimen = sent; fromSpm.add(home); }
+  };
   const draftFor = (o: string[] | undefined): Draft => {
     const d: Draft = { testName: (comp(o?.[4], 2) || comp(o?.[4], 1) || "Laboratory report").slice(0, 120), specimen: (groupSpm || leadingSpm || comp(o?.[15], 2) || comp(o?.[15], 1) || undefined)?.slice(0, 120), status: "FINAL", text: "", isolates: [], flagged: false, at: hl7Date(o?.[7] ?? "") ?? obrTime, lines: [], subIds: new Map(), orderIds: [comp(o?.[2], 1), comp(o?.[3], 1)].filter(Boolean) };
+    if (groupSpm || leadingSpm) fromSpm.add(d);
     drafts.push(d);
     return d;
   };
@@ -143,13 +150,15 @@ export function parseOru(text: string): Hl7Result {
       if (["P", "A", "I", "S", "R", "O"].includes(obrStatus)) partial = true;
       current = isChild ? current : undefined; // a child panel adds to the reports already open; a new test starts its own on first use
       if (!isChild) { pendingObr = f; groupSpm = undefined; }
+      panelSpm = undefined;
       seenObr = true;
       continue;
     }
     if (f[0] === "SPM") {
       const sent = (comp(f[4], 2) || comp(f[4], 1) || undefined)?.slice(0, 120);
       if (!seenObr) leadingSpm ??= sent;
-      else if (sent && !groupSpm) { groupSpm = sent; if (current) current.specimen = sent; }
+      else if (sent && parent) { if (panel) giveToCulture(sent); else panelSpm ??= sent; }
+      else if (sent && !groupSpm) { groupSpm = sent; if (current) { current.specimen = sent; fromSpm.add(current); } }
       continue;
     }
     if (f[0] !== "OBX") continue;
@@ -165,6 +174,7 @@ export function parseOru(text: string): Hl7Result {
       const value = raw.split(cs).join(""); // a structured number (">^32") reads as the laboratory printed it
       const mic = value ? `${value} ${comp(obx[6], 1)}`.trim().slice(0, 40) : "";
       (panel ??= organismFor()).susceptibilities.push({ antibiotic: name.slice(0, 80), result: flag as "S" | "I" | "R" | "SDD" | "NS", mic: mic || undefined });
+      if (panelSpm) { giveToCulture(panelSpm); panelSpm = undefined; }
       continue;
     }
     if (/^-?\d+(?:\.\d+)?$/.test(raw)) {

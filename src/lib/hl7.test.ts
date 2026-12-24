@@ -170,6 +170,16 @@ describe("cultures and reports in words", () => {
     expect(specimens(["SPM|1|||BLD^Blood"], urine, wound)).toEqual(["Blood", "Blood"]);
     expect(specimens(urine, ["SPM|1|||UR^Urine"], wound, [panelFor("1^Staphylococcus aureus"), "OBX|1|NM|18961-3^Oxacillin^LN||4|ug/mL||R|||F", "SPM|2|||WND^Wound swab"])).toEqual(["Urine", "Wound swab"]);
   });
+  it("gives a specimen sent under a sensitivity panel to that panel's culture, not to the report last opened", () => {
+    const urine = ["OBR|1|U1||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F"];
+    const wound = ["OBR|2|W1||6462-6^Wound culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|SAU^Staphylococcus aureus^L|||A|||F"];
+    const sens = "OBX|1|NM|18864-9^Ampicillin^LN||4|ug/mL||S|||F", spm = "SPM|1|||UR^Urine";
+    const specimens = (...rest: string[]) => parseOru([...head, ...urine, ...wound, panelFor("1^Escherichia coli"), ...rest].join("\r")).reports.map((r) => r.specimen);
+    expect(specimens(sens, spm)).toEqual(["Urine", undefined]);
+    expect(specimens(spm, sens)).toEqual(["Urine", undefined]);
+    // the culture's own specimen is not replaced by one sent later under its panel
+    expect(parseOru([...head, ...urine, "SPM|1|||UR^Urine, mid-stream", panelFor("1^Escherichia coli"), sens, spm].join("\r")).reports[0].specimen).toBe("Urine, mid-stream");
+  });
   it("does not put one culture's sensitivities under another culture's organism when both number theirs 1", () => {
     const two = [...head,
       "OBR|1|U1||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F",
