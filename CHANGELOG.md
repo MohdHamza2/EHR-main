@@ -27,7 +27,7 @@ Lint and types clean; 367 unit tests; 69 of 69 database tests on a fresh databas
 
 ### Not verified
 
-Docker and the encrypted backup were not run again for this version. No nurse, pharmacist or accountant has reviewed the late-charting, purchasing or refund rules. A refund is a record only: nothing is sent to a bank.
+The encrypted backup was not run again for this version (Docker was, after the pull request was opened: 20 migrations on an empty database, healthy). Codex could not review: its usage limit was reached. No nurse, pharmacist or accountant has reviewed the late-charting, purchasing or refund rules. A refund is a record only: nothing is sent to a bank.
 
 ### Fixed
 

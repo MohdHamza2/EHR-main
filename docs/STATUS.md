@@ -79,11 +79,11 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | --- | --- |
 | `npm run check` (lint, types, unit tests) | clean, 367 tests passing |
 | `bash scripts/test-db.sh` | 69 of 69 on a freshly created, migrated and seeded database |
-| `npm run test:e2e` | 39 of 39 in Chrome against the production build, run locally before the last three small review fixes; GitHub's checks ran it on the final commit. Two earlier runs each had one failure, both faults in the new test itself (it expected a server message where the field's own limit stops the entry; it typed before the page had loaded), corrected |
+| `npm run test:e2e` | 39 of 39 in Chrome against the production build of the final 1.7.0 commit, locally and by GitHub's checks. Two earlier runs each had one failure, both faults in the new test itself (it expected a server message where the field's own limit stops the entry; it typed before the page had loaded), corrected |
 | `bash scripts/test-upgrade.sh 4` | the four 1.7 migrations applied together to a copy of the data on the 1.6 schema (1,387 rows, 8 accounts): no row lost or added, every prescription reads as before, nobody locked out |
 | `npm run build` | succeeds |
 | `scripts/smoke.mjs` | 105 of 105 |
-| Docker (last run for 1.6.0, not repeated for 1.7.0) | image built; all 16 migrations applied on an empty database; app and database healthy; first administrator created; a staff page without sign-in redirects; removed afterwards. Nobody signed in to the containerised app this time |
+| Docker | image built; all 20 migrations applied on an empty database; app and database healthy; first administrator created; a staff page without sign-in redirects; removed afterwards. Nobody signed in to the containerised app this time |
 | `scripts/backup.sh` (last run for 1.6.0, not repeated for 1.7.0) | encrypted backup restored cleanly (16 migrations, audit receipt beside it) |
 | AI handover draft | run once with qwen3:8b on a fictional stay: 35 seconds, situation-background-assessment-recommendation form, times on the clinic's clock, one unsupported statement removed by the evidence check. One run is not a measurement of quality. |
 | `npm audit` | 0 known vulnerabilities |
@@ -106,7 +106,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 - A screen reader used by a person; browsers other than Chrome; printing.
 - Phone usability by real staff (only that pages fit the screen).
 - An upgrade of a real installation. The four 1.7 migrations were applied to a copy of the development database on the 1.6 schema (1,387 rows, checked unchanged) and to empty databases; older versions were not.
-- Docker and the encrypted backup were not run again for 1.7.0 (20 migrations); the last run was 1.6.0 with 16.
+- The encrypted backup was not run again for 1.7.0 (20 migrations); the last run was 1.6.0 with 16. Docker was run for 1.7.0 after the pull request was opened.
 - Refunds: nothing is sent to a bank or payment provider; a refund is a record that the money went back. No accountant has reviewed the credit-note and refund rules.
 
 ## Known limitations
