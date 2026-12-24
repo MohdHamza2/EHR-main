@@ -229,6 +229,36 @@ The same reviewer traced the dose form against the server and found no case wher
 
 Codex, the automated reviewer used on earlier pull requests, had reached its usage limit on the previous pull request; whether it reviewed this one is stated on the pull request itself.
 
+### Eighth review, version 1.7.0
+
+One independent reviewer read the whole 1.7.0 change (late charting, credit notes and refunds, purchase orders) before it was pushed; a second read the fixes. Neither found a way for the wrong role to reach these functions, and both traced the money rules (a refund never exceeds what was paid; a paid bill never owes again; two desks at once take turns) and found them sound.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | A high-alert dose charted late could lean on a second check confirmed after the dose was given, and used up a check meant for the next dose | Fixed: only a check confirmed in the half hour before the stated time counts, and only checks asked for by then are spent. Database test. |
+| 2 | High | A time written in by hand could be filed under a different dose time (08:05 under the 14:00 dose) | Fixed: the time must fit the dose it is filed under. Database test. |
+| 3 | High | The supplier's price on a purchase order became the price charged to patients | Fixed: the order's cost never touches the shelf price; a new batch keeps the medicine's selling price and reorder level unless told otherwise. Database test. |
+| 4 | Medium | A dose could be dated before the medicine was prescribed | Fixed (the minute it was prescribed in is allowed). Database test. |
+| 5 | Medium | A dose given just before a course ended could not be charted afterwards | Fixed for courses without fixed times, on the server and on the round. Database test. |
+| 6 | Medium | The reason for a credit note or refund was copied into the audit detail administrators read | Fixed: the amount only; the reason stays on the invoice. Database test. |
+| 7 | Medium | Two credit notes could turn an unpaid bill into a "receipt" that could not be cancelled | Fixed: with nothing paid a credit cannot take all that is left, and such a bill can still be cancelled. Database test. |
+| 8 | Medium | A line could leave a purchase order while it was being sent | Fixed: removing a line and sending take the same lock as adding one. |
+| 9 | Medium | (second reviewer) The fix for 5 let an extra dose into an ended course that has fixed times | Fixed: the exception is only for courses without fixed times. Database test. |
+| 10 | Low | (second reviewer) An order line typed in another letter case started a second spelling of the medicine on the shelf, with no price | Fixed: it joins the spelling already kept. Database test. |
+| 11 | Low | (second reviewer) Two people removing the same order line at once: the second saw a general error | Fixed: it is told the line is already gone. |
+
+Left as they are, and why: reading the purchase-order pages writes no audit row (no patient data, the same as the stock page); one person can credit and refund alone (listed under known shortcuts in the roadmap).
+
+A third reader then read the fixes for 9 to 11, confirmed three of the five changes in that round, and found three more:
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 12 | High | The fix for 10 compared names with the database's case-blind match, which reads "%" and "_" as wildcards: a delivery of "Dextrose 5%" was filed under "Dextrose 50%", on the shelf and on an order | Fixed: names are compared letter for letter. A database test that failed before the fix. |
+| 13 | Low | The late-charting form was offered for a course that had ended before this admission, where no time could be accepted | Fixed: not offered. |
+| 14 | Low | A dose could be recorded as held or refused after a course had ended | Fixed: the same rule as for a dose given. |
+
+Nobody independent has read the fixes for findings 12 to 14. Whether Codex reviewed this pull request is stated on the pull request itself.
+
 ## Known limits
 
 Read these before using real data.

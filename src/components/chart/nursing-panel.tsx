@@ -45,7 +45,7 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
                   </div>
                 )}
                 {l.allergy && <Callout tone="red" title={l.allergy}>Do not give. Ask the prescriber to review this prescription and record the dose as held.</Callout>}
-                {chart.open && canGive && l.state !== "done" && (
+                {chart.open && canGive && (l.state !== "done" || l.lateOnly) && (
                   <ActionForm action={recordDoseAction.bind(null, stayId, l.id)} submit="Record dose" variant="outline" className="space-y-2">
                     {l.missed.length === 0 && !l.ahead && l.slot && <input type="hidden" name="slot" value={new Date(l.slot).toISOString()} />}
                     {(l.missed.length > 0 || l.ahead) && (
@@ -64,6 +64,7 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
                       </select>
                       <input name="reason" maxLength={300} aria-label={`Reason for ${l.drug}`} className="field" placeholder={l.early ? "This dose is early: give the reason" : "Reason (needed if held or refused)"} />
                     </div>
+                    <div><label className="label" htmlFor={`at-${l.id}`}>Charting {l.drug} late? <span className="font-normal">The time it was given, held or refused (empty means now).</span></label><input id={`at-${l.id}`} name="at" type="datetime-local" required={l.lateOnly} className="field sm:max-w-xs" />{l.lateOnly && <p className="hint">This course has ended. A dose given before it ended can still be charted: enter the time it was given.</p>}</div>
                     {l.highAlert && !(l.check?.checkedAt && !l.check.checkedByMe) && (
                       <div><label className="label" htmlFor={`solo-${l.id}`}>No second person available? <span className="font-normal">Only then: say why. It is recorded on the dose.</span></label><input id={`solo-${l.id}`} name="soloReason" maxLength={300} className="field" placeholder="Leave empty and ask for a second check whenever anyone can be reached" /></div>
                     )}
@@ -78,7 +79,7 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
             <summary className="cursor-pointer text-sm font-medium text-primary">Doses recorded during this stay ({history.length}{history.length === 25 ? ", newest" : ""})</summary>
             <ul className="mt-2 space-y-1 text-sm">
               {history.map((d) => (
-                <li key={d.id}>{formatDateTime(d.recordedAt)} · {d.drug} · <Pill tone={DOSE_TONE[d.status] ?? "slate"}>{DOSE_STATUS[d.status as keyof typeof DOSE_STATUS] ?? d.status}</Pill> · {d.recordedByName}{d.reason ? ` · ${d.reason}` : ""}{d.secondCheck ? <> · <span className={d.secondCheck.startsWith("NO ") ? "font-medium text-red-800" : undefined}>{d.secondCheck}</span></> : null}</li>
+                <li key={d.id}>{formatDateTime(d.recordedAt)}{new Date(d.chartedAt).getTime() - new Date(d.recordedAt).getTime() > 10 * 60_000 ? ` (charted ${formatDateTime(d.chartedAt)})` : ""} · {d.drug} · <Pill tone={DOSE_TONE[d.status] ?? "slate"}>{DOSE_STATUS[d.status as keyof typeof DOSE_STATUS] ?? d.status}</Pill> · {d.recordedByName}{d.reason ? ` · ${d.reason}` : ""}{d.secondCheck ? <> · <span className={d.secondCheck.startsWith("NO ") ? "font-medium text-red-800" : undefined}>{d.secondCheck}</span></> : null}</li>
               ))}
             </ul>
           </details>

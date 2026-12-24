@@ -1395,7 +1395,8 @@ model MedicationAdministration {
 
   dueAt       DateTime? // fixed times of day only: the scheduled time this record answers, so a time nobody recorded stays visible
 
-  recordedAt     DateTime @default(now())
+  recordedAt     DateTime @default(now()) // when it happened: the time given, held or refused
+  chartedAt      DateTime @default(now()) // when the record was written; later than recordedAt only for a dose charted late
   recordedById   String?
   recordedByName String
 
@@ -1495,6 +1496,8 @@ model Invoice {
   status     String  @default("DRAFT") // DRAFT | ISSUED | PAID | VOID
   totalPaise Int     @default(0)
   paidPaise  Int     @default(0)
+  creditedPaise Int  @default(0) // taken off the total by credit notes
+  refundedPaise Int  @default(0) // money handed back
   note       String?
 
   createdById   String?
@@ -1506,6 +1509,7 @@ model Invoice {
 
   lines    InvoiceLine[]
   payments Payment[]
+  adjustments InvoiceAdjustment[]
 
   @@index([patientId])
   @@index([status])
@@ -1534,6 +1538,27 @@ model Payment {
   reference      String?
   receivedByName String
   receivedAt     DateTime @default(now())
+
+  @@index([invoiceId])
+}
+
+// A credit note takes an amount off an issued invoice; a refund hands back money already paid. Neither changes the invoice's lines.
+model InvoiceAdjustment {
+  id  String @id @default(cuid())
+  seq Int    @unique @default(autoincrement()) // the printed number is built from this
+
+  invoiceId String
+  invoice   Invoice @relation(fields: [invoiceId], references: [id])
+
+  kind        String // CREDIT | REFUND
+  amountPaise Int
+  reason      String
+  method      String? // a refund: how the money went back
+  reference   String?
+
+  createdById   String?
+  createdByName String
+  createdAt     DateTime @default(now())
 
   @@index([invoiceId])
 }
@@ -1567,6 +1592,39 @@ model StockMovement {
   at          DateTime  @default(now())
 
   @@index([stockItemId])
+}
+
+// ─── Pharmacy purchasing ──────────────────────────────────
+model PurchaseOrder {
+  id  String @id @default(cuid())
+  seq Int    @unique @default(autoincrement()) // the printed number is built from this
+
+  supplier    String
+  status      String  @default("DRAFT") // DRAFT | SENT | RECEIVED (complete, or closed short) | CANCELLED
+  note        String?
+  closeReason String?
+
+  createdById   String?
+  createdByName String
+  createdAt     DateTime  @default(now())
+  sentAt        DateTime?
+  closedAt      DateTime?
+
+  lines PurchaseOrderLine[]
+
+  @@index([status])
+}
+
+model PurchaseOrderLine {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  name             String // medicine, strength and form, as it will be put on the shelf
+  quantity         Int
+  receivedQuantity Int    @default(0)
+  unitPricePaise   Int    @default(0)
+
+  @@index([purchaseOrderId])
 }
 
 // ─── Referrals ────────────────────────────────────────────────────────────────

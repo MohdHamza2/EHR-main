@@ -66,7 +66,7 @@ export async function ownDischargeSheet(actor: Actor, id: string) {
 async function bill(id: string, patientId?: string) {
   const inv = await db.invoice.findFirst({
     where: { id, patientId, status: { in: patientId ? ["ISSUED", "PAID"] : ["ISSUED", "PAID", "VOID"] }, patient: { deletedAt: null } },
-    include: { patient: { select: { firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true } }, lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } } },
+    include: { patient: { select: { firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true } }, lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } }, adjustments: { orderBy: { seq: "asc" } } },
   });
   if (!inv) throw notFound("No issued bill with this number. A draft is not a bill until it is issued.");
   return inv;

@@ -3,11 +3,11 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
 import { BRAND } from "@/lib/brand";
-import { invoiceNumber, rupees } from "@/lib/money";
+import { adjustmentNumber, invoiceBalance, invoiceNumber, rupees } from "@/lib/money";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, INVOICE_LABEL as STATUS_LABEL, INVOICE_TONE as STATUS_TONE, Pill } from "@/components/tone";
-import { addLineAction, addSuggestedLineAction, issueInvoiceAction, recordPaymentAction, removeLineAction, voidInvoiceAction } from "@/app/actions";
+import { addLineAction, addSuggestedLineAction, creditInvoiceAction, issueInvoiceAction, recordPaymentAction, refundInvoiceAction, removeLineAction, voidInvoiceAction } from "@/app/actions";
 import { getInvoice, METHODS, priceList } from "@/server/billing";
 
 export const metadata = { title: "Invoice" };
@@ -19,7 +19,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
     if (e instanceof AppError && e.status === 404) notFound();
     throw e;
   });
-  const draft = inv.status === "DRAFT", owed = inv.totalPaise - inv.paidPaise;
+  const draft = inv.status === "DRAFT", { net, owed, refundable } = invoiceBalance(inv), final = inv.status === "ISSUED" || inv.status === "PAID";
   const prices = draft ? (await priceList(actor)).filter((c) => c.isActive) : [];
   const p = inv.patient;
   return (
@@ -46,7 +46,10 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
               </tbody>
               <tfoot className="border-t font-semibold">
                 <tr><td colSpan={3} className="py-2 pr-3 text-right">Total</td><td className="pr-3 text-right tabular-nums">{rupees(inv.totalPaise)}</td>{draft && <td />}</tr>
+                {inv.creditedPaise > 0 && <tr><td colSpan={3} className="pr-3 text-right font-normal">Credit notes</td><td className="pr-3 text-right font-normal tabular-nums">−{rupees(inv.creditedPaise)}</td></tr>}
                 {!draft && <tr><td colSpan={3} className="pr-3 text-right font-normal">Paid</td><td className="pr-3 text-right font-normal tabular-nums">{rupees(inv.paidPaise)}</td></tr>}
+                {inv.refundedPaise > 0 && <tr><td colSpan={3} className="pr-3 text-right font-normal">Refunded</td><td className="pr-3 text-right font-normal tabular-nums">−{rupees(inv.refundedPaise)}</td></tr>}
+                {refundable > 0 && <tr><td colSpan={3} className="py-1 pr-3 text-right">To refund</td><td className="pr-3 text-right tabular-nums">{rupees(refundable)}</td></tr>}
                 {inv.status === "ISSUED" && <tr><td colSpan={3} className="py-1 pr-3 text-right">Owed</td><td className="pr-3 text-right tabular-nums">{rupees(owed)}</td></tr>}
               </tfoot>
             </table>
@@ -56,6 +59,12 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           <div>
             <h2 className="mb-1 text-sm">Payments</h2>
             <ul className="space-y-1 text-sm">{inv.payments.map((x) => <li key={x.id}>{formatDateTime(x.receivedAt)} · {rupees(x.amountPaise)} by {METHODS[x.method as keyof typeof METHODS] ?? x.method}{x.reference ? ` (${x.reference})` : ""} · received by {x.receivedByName}</li>)}</ul>
+          </div>
+        )}
+        {inv.adjustments.length > 0 && (
+          <div>
+            <h2 className="mb-1 text-sm">Credit notes and refunds</h2>
+            <ul className="space-y-1 text-sm">{inv.adjustments.map((x) => <li key={x.id}>{adjustmentNumber(x.kind, x.seq)} · {formatDateTime(x.createdAt)} · {x.kind === "REFUND" ? `${rupees(x.amountPaise)} refunded by ${METHODS[x.method as keyof typeof METHODS] ?? x.method}${x.reference ? ` (${x.reference})` : ""}` : `${rupees(x.amountPaise)} credited`} · {x.reason} · {x.createdByName}</li>)}</ul>
           </div>
         )}
       </article>
@@ -103,6 +112,34 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
               <div><label className="label" htmlFor="amount">Amount (₹)</label><input id="amount" name="amount" required inputMode="decimal" defaultValue={(owed / 100).toFixed(2)} className="field" /></div>
               <div><label className="label" htmlFor="method">Paid by</label><select id="method" name="method" className="field">{Object.entries(METHODS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
               <div><label className="label" htmlFor="reference">Reference <span className="hint">(optional)</span></label><input id="reference" name="reference" maxLength={80} className="field" placeholder="UPI or card slip number" /></div>
+            </div>
+          </ActionForm>
+        </section>
+      )}
+
+      {final && net > 0 && (
+        <details className="no-print panel">
+          <summary className="cursor-pointer text-sm font-medium text-primary">Write a credit note</summary>
+          <p className="hint mt-2">For a service that was not given or was charged wrongly. It takes the amount off this invoice; the lines stay as issued. Up to {rupees(net)} can be credited.</p>
+          <ActionForm action={creditInvoiceAction.bind(null, inv.id)} submit="Write credit note" variant="outline" className="mt-3">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div><label className="label" htmlFor="credit-amount">Amount to take off (₹)</label><input id="credit-amount" name="amount" required inputMode="decimal" className="field" /></div>
+              <div className="sm:col-span-2"><label className="label" htmlFor="credit-reason">Reason for the credit note</label><input id="credit-reason" name="reason" required minLength={5} maxLength={300} className="field" placeholder="For example: X-ray cancelled before it was taken" /></div>
+            </div>
+          </ActionForm>
+        </details>
+      )}
+
+      {final && refundable > 0 && (
+        <section className="no-print panel space-y-3" aria-labelledby="refund">
+          <h2 id="refund">Refund {rupees(refundable)}</h2>
+          <p className="hint">More has been paid on this invoice than is now due. Record the refund when the money has gone back.</p>
+          <ActionForm action={refundInvoiceAction.bind(null, inv.id)} submit="Record refund">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div><label className="label" htmlFor="refund-amount">Amount returned (₹)</label><input id="refund-amount" name="amount" required inputMode="decimal" defaultValue={(refundable / 100).toFixed(2)} className="field" /></div>
+              <div><label className="label" htmlFor="refund-method">Returned by</label><select id="refund-method" name="method" className="field">{Object.entries(METHODS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+              <div><label className="label" htmlFor="refund-reference">Refund reference <span className="hint">(optional)</span></label><input id="refund-reference" name="reference" maxLength={80} className="field" /></div>
+              <div className="sm:col-span-3"><label className="label" htmlFor="refund-reason">Reason for the refund</label><input id="refund-reason" name="reason" required minLength={5} maxLength={300} className="field" /></div>
             </div>
           </ActionForm>
         </section>

@@ -1,12 +1,13 @@
 // Billing: a price list, invoices and payments. The billing desk sees who was charged for what; it does not open charts.
 // An invoice is editable while it is a draft, final once issued, and every amount is whole paise.
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, forbidden, notFound } from "@/lib/errors";
 import { stayDays } from "@/lib/clinical/scores";
-import { rupees, toPaise } from "@/lib/money";
+import { invoiceBalance, rupees, toPaise } from "@/lib/money";
 
 export const CATEGORIES = { CONSULTATION: "Consultation", LAB: "Laboratory", IMAGING: "Imaging", BED: "Bed and ward", PHARMACY: "Pharmacy", PROCEDURE: "Procedure", OTHER: "Other" } as const;
 export const METHODS = { CASH: "Cash", CARD: "Card", UPI: "UPI", INSURANCE: "Insurance", OTHER: "Other" } as const;
@@ -51,9 +52,10 @@ export async function listInvoices(actor: Actor, status?: string) {
   const wanted = z.enum(["DRAFT", "ISSUED", "PAID", "VOID"]).optional().catch(undefined).parse(status);
   const [invoices, owed] = await Promise.all([
     db.invoice.findMany({ where: { status: wanted, patient: { deletedAt: null } }, orderBy: { seq: "desc" }, take: 100, include: { patient: patientCard } }),
-    db.invoice.aggregate({ where: { status: "ISSUED" }, _sum: { totalPaise: true, paidPaise: true }, _count: true }),
+    db.invoice.aggregate({ where: { status: "ISSUED" }, _sum: { totalPaise: true, paidPaise: true, creditedPaise: true, refundedPaise: true }, _count: true }),
   ]);
-  return { invoices, owedPaise: (owed._sum.totalPaise ?? 0) - (owed._sum.paidPaise ?? 0), unpaid: owed._count };
+  // An issued invoice never holds more than is due (a credit that pays it off marks it paid), so the sums can be netted
+  return { invoices, owedPaise: (owed._sum.totalPaise ?? 0) - (owed._sum.creditedPaise ?? 0) - (owed._sum.paidPaise ?? 0) + (owed._sum.refundedPaise ?? 0), unpaid: owed._count };
 }
 
 export async function createInvoice(actor: Actor, patientId: string) {
@@ -96,7 +98,7 @@ async function unbilled(patientId: string) {
 
 export async function getInvoice(actor: Actor, id: string) {
   authorize(actor, "billing:manage");
-  const inv = await db.invoice.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { ...patientCard.select, dateOfBirth: true } }, lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } } } });
+  const inv = await db.invoice.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { ...patientCard.select, dateOfBirth: true } }, lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } }, adjustments: { orderBy: { seq: "asc" } } } });
   if (!inv) throw notFound("Invoice not found.");
   await audit(actor, { type: "read", action: "billing.invoice.view", resourceType: "Invoice", resourceId: id, patientId: inv.patientId });
   return { ...inv, suggestions: inv.status === "DRAFT" ? await unbilled(inv.patientId) : { ready: [], unpriced: [] } };
@@ -165,7 +167,7 @@ export async function recordPayment(actor: Actor, id: string, raw: unknown) {
     const inv = await tx.invoice.findUnique({ where: { id } });
     if (!inv) throw notFound("Invoice not found.");
     if (inv.status !== "ISSUED") throw new AppError(inv.status === "PAID" ? "This invoice is already paid in full." : "Payments can only be taken against an issued invoice.", 409);
-    const owed = inv.totalPaise - inv.paidPaise;
+    const { owed } = invoiceBalance(inv);
     if (i.amount > owed) throw new AppError(`Only ${rupees(owed)} is owed on this invoice.`, 400);
     await tx.payment.create({ data: { invoiceId: id, amountPaise: i.amount, method: i.method, reference: i.reference, receivedByName: actor.name } });
     await tx.invoice.update({ where: { id }, data: { paidPaise: { increment: i.amount }, ...(i.amount === owed ? { status: "PAID" } : {}) } });
@@ -184,14 +186,65 @@ export async function voidInvoice(actor: Actor, id: string, raw: unknown) {
     if (done.count) await tx.invoiceLine.updateMany({ where: { invoiceId: id }, data: { sourceRef: null } });
     return done.count;
   });
-  if (!count) throw new AppError("An invoice with a payment against it cannot be cancelled here.", 409);
+  if (!count) throw new AppError("An invoice with a payment against it cannot be cancelled. Write a credit note for what should not have been charged, then refund what was overpaid.", 409);
   const inv = await db.invoice.findUniqueOrThrow({ where: { id }, select: { patientId: true } });
   await audit(actor, { type: "update", action: "billing.invoice.void", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: reason });
+}
+
+const creditInput = z.object({ amount, reason: z.string().trim().min(5, "Say why, in a few words").max(300) });
+const refundInput = creditInput.extend({ method: z.enum(keys(METHODS)), reference: optional(80) });
+
+/** The invoice, locked so that two desks changing its money take turns, and checked to be one that money can still move on. */
+async function lockedInvoice(tx: Prisma.TransactionClient, id: string, what: string) {
+  await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${id} FOR UPDATE`;
+  const inv = await tx.invoice.findUnique({ where: { id } });
+  if (!inv) throw notFound("Invoice not found.");
+  if (inv.status !== "ISSUED" && inv.status !== "PAID") throw new AppError(`${what} can only be written against an issued invoice. A draft is changed or cancelled instead.`, 409);
+  return inv;
+}
+
+/**
+ * A credit note: takes an amount off an issued invoice, for a service not given or charged wrongly. The lines stay as
+ * issued. If more has been paid than is then due, the difference becomes refundable.
+ */
+// shortcut: one person at the billing desk can credit and refund alone, and it is on the audit log; add a second person's approval above an amount once a clinic has more than one clerk
+export async function creditInvoice(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "billing:manage");
+  const i = creditInput.parse(raw);
+  const r = await db.$transaction(async (tx) => {
+    const inv = await lockedInvoice(tx, id, "A credit note");
+    const b = invoiceBalance(inv);
+    if (i.amount > b.net) throw new AppError(b.net ? `Only ${rupees(b.net)} of this invoice is left to credit.` : "This invoice has already been credited in full.", 400);
+    // With nothing paid, a credit never takes the whole of what is left: that would turn an unpaid bill into a receipt and leave its services unbillable
+    if (i.amount === b.net && inv.paidPaise === 0) throw new AppError("Nothing has been paid on this invoice, so cancel it instead: that also makes its services billable again.", 409);
+    const note = await tx.invoiceAdjustment.create({ data: { invoiceId: id, kind: "CREDIT", amountPaise: i.amount, reason: i.reason, createdById: actor.id, createdByName: actor.name } });
+    const after = invoiceBalance({ ...inv, creditedPaise: inv.creditedPaise + i.amount });
+    await tx.invoice.update({ where: { id }, data: { creditedPaise: { increment: i.amount }, ...(after.owed === 0 ? { status: "PAID" } : {}) } });
+    return { patientId: inv.patientId, seq: note.seq, refundable: after.refundable };
+  });
+  await audit(actor, { type: "create", action: "billing.credit", resourceType: "Invoice", resourceId: id, patientId: r.patientId, detail: rupees(i.amount) }); // the reason stays on the invoice: administrators read these details
+  return r;
+}
+
+/** A refund: hands back money the clinic holds beyond what is due. So a credit note comes first, and no more can go back than was paid. */
+export async function refundInvoice(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "billing:manage");
+  const i = refundInput.parse(raw);
+  const r = await db.$transaction(async (tx) => {
+    const inv = await lockedInvoice(tx, id, "A refund");
+    const { refundable } = invoiceBalance(inv);
+    if (i.amount > refundable) throw new AppError(refundable ? `Only ${rupees(refundable)} can be refunded on this invoice.` : "Nothing can be refunded on this invoice: no more has been paid than is due. Write a credit note first.", 400);
+    const note = await tx.invoiceAdjustment.create({ data: { invoiceId: id, kind: "REFUND", amountPaise: i.amount, reason: i.reason, method: i.method, reference: i.reference, createdById: actor.id, createdByName: actor.name } });
+    await tx.invoice.update({ where: { id }, data: { refundedPaise: { increment: i.amount } } });
+    return { patientId: inv.patientId, seq: note.seq, left: refundable - i.amount };
+  });
+  await audit(actor, { type: "create", action: "billing.refund", resourceType: "Invoice", resourceId: id, patientId: r.patientId, detail: `${rupees(i.amount)} by ${i.method.toLowerCase()}` });
+  return r;
 }
 
 /** A patient's own bills: issued and paid ones only, never drafts. */
 export async function ownInvoices(actor: Actor) {
   const patientId = ownPatientId(actor);
   await audit(actor, { type: "read", action: "portal.bills.view", resourceType: "Invoice", patientId });
-  return db.invoice.findMany({ where: { patientId, status: { in: ["ISSUED", "PAID"] } }, orderBy: { seq: "desc" }, take: 50, include: { lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } } } });
+  return db.invoice.findMany({ where: { patientId, status: { in: ["ISSUED", "PAID"] } }, orderBy: { seq: "desc" }, take: 50, include: { lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } }, adjustments: { orderBy: { seq: "asc" } } } });
 }

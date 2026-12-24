@@ -164,6 +164,8 @@ check("front desk runs billing", (await desk.text("/billing")).body.includes("In
 check("administrator sees prices but no invoices", ((b) => b.includes("Price list") && !b.includes('id="inv"'))((await admin.text("/billing")).body));
 check("nurse and pharmacist cannot open billing", !(await nurse.text("/billing")).body.includes('id="inv"') && !(await pharm.text("/billing")).body.includes('id="inv"'));
 check("pharmacist manages stock", (await pharm.text("/pharmacy/stock")).body.includes("PC1120"));
+check("pharmacist opens purchase orders", (await pharm.text("/pharmacy/orders")).body.includes("Start an order"));
+check("nurse, physician and front desk cannot open purchase orders", !(await nurse.text("/pharmacy/orders")).body.includes("Start an order") && !(await doc.text("/pharmacy/orders")).body.includes("Start an order") && !(await desk.text("/pharmacy/orders")).body.includes("Start an order"));
 check("nurse and laboratory cannot open pharmacy stock", !(await nurse.text("/pharmacy/stock")).body.includes("PC1120") && !(await tech.text("/pharmacy/stock")).body.includes("PC1120"));
 check("physician and administrator read AI quality", (await doc.text("/ai")).body.includes("AI quality") && (await admin.text("/ai")).body.includes("AI quality"));
 check("nurse cannot read AI quality", !(await nurse.text("/ai")).body.includes("Dictation (speech to text)"));

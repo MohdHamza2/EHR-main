@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { can, requireUser } from "@/lib/auth/session";
-import { invoiceNumber, rupees } from "@/lib/money";
+import { invoiceBalance, invoiceNumber, rupees } from "@/lib/money";
 import { cn, formatDate } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Empty, INVOICE_LABEL as STATUS_LABEL, INVOICE_TONE as STATUS_TONE, Pill } from "@/components/tone";
@@ -62,7 +62,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
                         <td className="pr-3">{i.patient.lastName}, {i.patient.firstName} <span className="hint">· {i.patient.mrn}</span></td>
                         <td className="pr-3">{formatDate(i.issuedAt ?? i.createdAt)}</td>
                         <td className="pr-3 text-right tabular-nums">{rupees(i.totalPaise)}</td>
-                        <td className="pr-3 text-right tabular-nums">{i.status === "ISSUED" ? rupees(i.totalPaise - i.paidPaise) : "—"}</td>
+                        <td className="pr-3 text-right tabular-nums">{i.status === "ISSUED" ? rupees(invoiceBalance(i).owed) : "—"}</td>
                         <td><Pill tone={STATUS_TONE[i.status]}>{STATUS_LABEL[i.status]}</Pill></td>
                       </tr>
                     ))}

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { BRAND } from "@/lib/brand";
 import { env } from "@/lib/env";
-import { invoiceNumber, rupees } from "@/lib/money";
+import { adjustmentNumber, invoiceBalance, invoiceNumber, rupees } from "@/lib/money";
 import { calculateAge, cn, formatDate } from "@/lib/utils";
 import { SHEET_LANGUAGES, sigOf, sigTextIn, type SheetLanguage } from "@/lib/clinical/sig";
 import { sheetWord } from "@/lib/sheetWords";
@@ -165,7 +165,7 @@ const METHOD: Record<string, string> = { CASH: "cash", UPI: "UPI", CARD: "card",
 
 /** An issued bill and what has been paid against it. */
 export function BillSheet({ inv, lang, path }: { inv: Awaited<ReturnType<typeof billSheet>>; lang?: SheetLanguage; path: string }) {
-  const owed = inv.totalPaise - inv.paidPaise, cancelled = inv.status === "VOID";
+  const { owed, refundable } = invoiceBalance(inv), cancelled = inv.status === "VOID";
   return (
     <PrintSheet lang={lang} tools={<LanguageLinks path={path} lang={lang} />} title={cancelled ? "Bill (cancelled)" : inv.status === "PAID" ? "Receipt" : "Bill"} number={invoiceNumber(inv.seq)} patient={inv.patient}
       foot={<p>Prepared by {inv.createdByName}. Amounts are in Indian rupees.</p>}>
@@ -178,10 +178,18 @@ export function BillSheet({ inv, lang, path }: { inv: Awaited<ReturnType<typeof 
         </tbody>
         <tfoot className="border-t-2 border-foreground/60">
           <tr className="font-semibold"><td colSpan={3} className="py-1.5 pr-3 text-right"><Bi lang={lang}>Total</Bi></td><td className="text-right tabular-nums">{rupees(inv.totalPaise)}</td></tr>
+          {inv.creditedPaise > 0 && <tr><td colSpan={3} className="pr-3 text-right"><Bi lang={lang}>Credit notes</Bi></td><td className="text-right tabular-nums">−{rupees(inv.creditedPaise)}</td></tr>}
           <tr><td colSpan={3} className="pr-3 text-right"><Bi lang={lang}>Paid</Bi></td><td className="text-right tabular-nums">{rupees(inv.paidPaise)}</td></tr>
+          {inv.refundedPaise > 0 && <tr><td colSpan={3} className="pr-3 text-right"><Bi lang={lang}>Refunded</Bi></td><td className="text-right tabular-nums">−{rupees(inv.refundedPaise)}</td></tr>}
+          {!cancelled && refundable > 0 && <tr className="font-semibold"><td colSpan={3} className="py-1.5 pr-3 text-right"><Bi lang={lang}>To be refunded</Bi></td><td className="text-right tabular-nums">{rupees(refundable)}</td></tr>}
           {!cancelled && <tr className="font-semibold"><td colSpan={3} className="py-1.5 pr-3 text-right"><Bi lang={lang}>{owed > 0 ? "Still to pay" : "Balance"}</Bi></td><td className="text-right tabular-nums">{rupees(Math.max(owed, 0))}</td></tr>}
         </tfoot>
       </table>
+      {inv.adjustments.length > 0 && (
+        <SheetSection lang={lang} title="Credit notes and refunds">
+          <ul className="list-disc pl-5">{inv.adjustments.map((x) => <li key={x.id}>{adjustmentNumber(x.kind, x.seq)} · {formatDate(x.createdAt, DAY)} · {rupees(x.amountPaise)} {x.kind === "REFUND" ? `refunded by ${METHOD[x.method ?? ""] ?? (x.method ?? "").toLowerCase()}` : "credited"} · {x.reason}</li>)}</ul>
+        </SheetSection>
+      )}
       {inv.payments.length > 0 && (
         <SheetSection lang={lang} title="Payments received">
           <ul className="list-disc pl-5">{inv.payments.map((x) => <li key={x.id}>{formatDate(x.receivedAt, DAY)} · {rupees(x.amountPaise)} by {METHOD[x.method] ?? x.method.toLowerCase()}{x.reference ? ` (reference ${x.reference})` : ""}</li>)}</ul>

@@ -68,6 +68,18 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   await expect(receipt.getByRole("columnheader", { name: /Amount/ })).toContainText("राशि");
   await expect(receipt).toContainText("a native speaker has not yet checked");
   await desk.screenshot({ path: "test-results/evidence/receipt-hindi.png", fullPage: true });
+  // a credit note for the consultation that did not take place, then the refund of what was overpaid
+  await desk.goto(desk.url().replace(/\/print.*$/, ""));
+  await desk.getByText("Write a credit note").click();
+  await desk.getByLabel("Amount to take off (₹)").fill("500");
+  await desk.getByLabel("Reason for the credit note").fill("Consultation did not take place");
+  await desk.getByRole("button", { name: "Write credit note" }).click();
+  await expect(desk.getByRole("heading", { name: "Refund ₹500.00" })).toBeVisible();
+  await desk.getByLabel("Reason for the refund").fill("Consultation did not take place");
+  await desk.getByRole("button", { name: "Record refund" }).click();
+  await expect(desk.getByRole("row", { name: /Refunded/ })).toContainText("₹500.00");
+  await expect(desk.getByRole("heading", { name: /^Refund ₹/ })).toHaveCount(0);
+  await desk.screenshot({ path: "test-results/evidence/invoice-refund.png", fullPage: true });
   // the billing desk has no way into the chart
   await desk.goto("/patients?q=Verma");
   await desk.getByRole("link", { name: /^Verma,/ }).click();

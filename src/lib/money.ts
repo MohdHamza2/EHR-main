@@ -11,3 +11,14 @@ export function toPaise(input: unknown): number | null {
 }
 
 export const invoiceNumber = (seq: number) => `INV-${String(seq).padStart(6, "0")}`;
+export const orderNumber = (seq: number) => `PO-${String(seq).padStart(6, "0")}`;
+export const adjustmentNumber = (kind: string, seq: number) => `${kind === "REFUND" ? "RF" : "CN"}-${String(seq).padStart(6, "0")}`;
+
+/**
+ * Where an invoice stands. `net` is the total less credit notes; `held` is what was paid less what was handed back.
+ * `owed` is what the patient still has to pay; `refundable` is what the clinic holds beyond what is due. One of the two is always zero.
+ */
+export function invoiceBalance(i: { totalPaise: number; paidPaise: number; creditedPaise: number; refundedPaise: number }) {
+  const net = i.totalPaise - i.creditedPaise, held = i.paidPaise - i.refundedPaise;
+  return { net, held, owed: Math.max(net - held, 0), refundable: Math.max(held - net, 0) };
+}
