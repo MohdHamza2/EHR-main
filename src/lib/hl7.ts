@@ -165,7 +165,10 @@ export function parseOru(text: string): Hl7Result {
       if (orderNow) named.add(orderNow);
       if (["P", "A", "I", "S", "R", "O"].includes(obrStatus)) unfinished();
       // A child panel adds its words to the report of the culture its parent field names; only when that cannot be found, to the report already open. A new test starts its own on first use
-      current = isChild ? drafts.find((d) => d.orderIds.some((id) => parent!.order.includes(id))) ?? current : undefined;
+      // Several tests can share one order number: among them the report that holds the organism the panel names, else the one already open
+      const kin = isChild ? drafts.filter((d) => d.orderIds.some((id) => parent!.order.includes(id))) : [];
+      const holds = (d: Draft) => (parent!.name ? d.isolates.some((x) => same(x.organism, parent!.name)) : !!parent!.subId && d.subIds.has(parent!.subId));
+      current = isChild ? kin.find(holds) ?? (current && kin.includes(current) ? current : kin[0]) ?? current : undefined;
       if (!isChild) { pendingObr = f; groupSpm = undefined; }
       panelSpm = undefined;
       seenObr = true;

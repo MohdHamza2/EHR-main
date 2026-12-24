@@ -217,7 +217,15 @@ A third reviewer then read the fixes themselves (the code as it was first pushed
 | 16 | Medium | With last night's dose unrecorded, tonight's dose given a little ahead of time could only be filed as last night's, and the screen showed the time without the day | Fixed: the next time is offered beside the old one; days are shown. Database test. |
 | 17 | Low | A page loaded while nothing was due sent no dose time; if a time had fallen due since, the record was filed against it unasked | Fixed: such a record is refused and the nurse is asked to reload. Database test. |
 
-Nobody independent has read the fixes for findings 11 to 17 themselves; the automated tests are what stand behind them.
+A fourth reviewer read the fixes for findings 11 to 17 and found three more, fixed with a test each:
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 18 | Medium | The fix for finding 12 took the first report under the parent's order number; when two cultures share one order number the panel's words could go to the wrong one | Fixed: among reports under that number, the one holding the organism the panel names, else the one already open. Unit test. |
+| 19 | Low | The fix for finding 14 asked for a reason even when the last dose of a course was recorded on time, just after the course's end | Fixed: a reason is asked only once that dose's own window has closed. Database test. |
+| 20 | Low | With every dose of a course recorded and the course not quite ended, one more dose was accepted without a reason | Fixed: it needs a reason. Database test. |
+
+The same reviewer traced the dose form against the server and found no case where a dose that is due cannot be recorded, and found the medicine-list change safe for names the clinic entered. Nobody independent has read the fixes for findings 18 to 20; their tests are what stand behind them.
 
 Codex, the automated reviewer used on earlier pull requests, had reached its usage limit on the previous pull request; whether it reviewed this one is stated on the pull request itself.
 

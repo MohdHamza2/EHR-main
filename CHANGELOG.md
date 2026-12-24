@@ -37,6 +37,10 @@ Branch `feat/safer-results-speech-abdm`, on top of 1.5.0. Nothing from 1.5.0 was
   - A time left unrecorded when a course ended needs a reason when it is finally recorded.
   - A sensitivity panel's words go into its own culture's report, and its parent number is read when it carries a namespace (`ORD-A&HIS`).
   - A later release of the same medicine list (same words before the comma in its label) now really takes out the names it no longer has, and relabels the ones it keeps.
+- **Found by a fourth reviewer, who read those fixes**, and fixed:
+  - With two cultures under one order number, a sensitivity panel's words go to the culture that grew the organism the panel names.
+  - The last dose of a course, recorded on time just after the course's end, no longer asks for a reason.
+  - When every dose of a course has its record and the course has not quite ended, one more dose needs a reason.
 - Smaller: the sheet-language choice reads only known languages; "On leaving" is printed in both languages; the speech measure ignores joiner characters and does not score a failed clip.
 
 ### Database
@@ -45,7 +49,7 @@ Three migrations: a due time on each dose record, the ABHA check fields on the p
 
 ### Checked
 
-Lint and types clean; 364 unit tests; 65 database tests on a fresh database; 39 browser tests on the production build; 103 access checks; the upgrade (1,338 rows, none lost); Docker (16 migrations on an empty database, healthy); encrypted backup and restore; `npm audit` 0. One real recording sent from Chrome through the app to the local Whisper server gave the right words in 11 seconds.
+Lint and types clean; 365 unit tests; 65 database tests on a fresh database; 39 browser tests on the production build; 103 access checks; the upgrade (1,338 rows, none lost); Docker (16 migrations on an empty database, healthy); encrypted backup and restore; `npm audit` 0. One real recording sent from Chrome through the app to the local Whisper server gave the right words in 11 seconds.
 
 ### Known limit added
 

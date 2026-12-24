@@ -414,6 +414,20 @@ describe("a high-alert medicine", () => {
     expect((await nursing.recordDose(nurse(), stayId, bd.id, { status: "GIVEN", slot: tonight.toISOString() })).dueAt, "tonight's dose is filed as tonight's, with no reason asked").toEqual(tonight);
     expect(await evening(), "last night's time still waits; tonight's will not come due again").toMatchObject({ state: "overdue", dueAt: lastNight, ahead: undefined });
     await db.medicationRequest.update({ where: { id: bd.id }, data: { status: "STOPPED" } });
+
+    // a course whose end fell inside its last dose's window: that dose is on time, so no reason is asked
+    const lastDose = minute(3600_000);
+    const short = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "ondansetron", medicationDisplay: "Ondansetron 4 mg tablet", dosageInstruction: `4 mg by mouth once a day at ${hhmm(lastDose)} for 1 day`, doseAmount: 4, doseUnit: "mg", route: "ORAL", frequency: "OD", scheduledTimes: [hhmm(lastDose)], durationDays: 1, authoredOn: new Date(Date.now() - 24.5 * 3600_000) } });
+    expect((await nursing.recordDose(nurse(), stayId, short.id, { status: "GIVEN", slot: lastDose.toISOString() })).dueAt).toEqual(lastDose);
+    await db.medicationRequest.update({ where: { id: short.id }, data: { status: "STOPPED" } });
+
+    // both doses of a two-day course have their record and the course ends in an hour: one more dose needs a reason
+    const second = minute(22.5 * 3600_000);
+    const full = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "prednisolone", medicationDisplay: "Prednisolone 5 mg tablet", dosageInstruction: `5 mg by mouth once a day at ${hhmm(second)} for 2 days`, doseAmount: 5, doseUnit: "mg", route: "ORAL", frequency: "OD", scheduledTimes: [hhmm(second)], durationDays: 2, authoredOn: new Date(Date.now() - 47 * 3600_000) } });
+    await db.medicationAdministration.create({ data: { admissionId: stayId, patientId: farhan.id, medicationRequestId: full.id, drug: full.medicationDisplay, status: "GIVEN", dueAt: second, recordedAt: new Date(second.getTime() + 5 * 60_000), recordedById: who["nurse.priya"].id, recordedByName: "Priya Nair" } });
+    expect((await nursing.nursingChart(nurse(), stayId)).lines.find((l) => l.id === full.id)).toMatchObject({ state: "not-due", slot: undefined });
+    await expect(nursing.recordDose(nurse(), stayId, full.id, { status: "GIVEN" })).rejects.toThrow(/Every dose of this course/);
+    await db.medicationRequest.update({ where: { id: full.id }, data: { status: "STOPPED" } });
     await db.admission.update({ where: { id: stayId }, data: { admittedAt: admitted } });
   });
 });

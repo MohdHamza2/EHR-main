@@ -179,6 +179,15 @@ describe("cultures and reports in words", () => {
       expect(b.isolates, parent).toEqual([]);
     }
   });
+  it("with two cultures under one order number, a panel's words go to the culture that grew the organism it names", () => {
+    const r = parseOru([...head,
+      "OBR|1|ORD-A||630-4^Urine culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|ECO^Escherichia coli^L|||A|||F",
+      "OBR|2|ORD-A||6462-6^Wound culture^LN", "OBX|1|CE|11475-1^Organism identified^LN|1|SAU^Staphylococcus aureus^L|||A|||F",
+      `OBR|3|||50545-3^Susceptibility panel^LN${"|".repeat(21)}F|11475-1&Organism identified&LN^1^Staphylococcus aureus|||ORD-A`, "OBX|1|ST|MRSA^MRSA screen^L||Positive||||||F",
+    ].join("\r"));
+    expect(r.reports.find((x) => x.testName === "Wound culture")!.text).toContain("MRSA screen: Positive");
+    expect(r.reports.find((x) => x.testName === "Urine culture")!.text).not.toContain("MRSA");
+  });
   it("says which order each result, report and unfiled result was sent under", () => {
     const r = parseOru([...head,
       "OBR|1|ORD-A||718-7^Haemoglobin^LN", "OBX|1|NM|718-7^Haemoglobin^LN||13.4|g/dL|13-17||||F",
