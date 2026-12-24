@@ -186,6 +186,27 @@ The browser tests found one more, in the new work itself: after the second perso
 
 The reviewer judged these correct as written: once a real second person exists, no one administrator can create or take over an account alone (confirming your own request or a change to your own account, signing in to an unconfirmed account, a lapsed request, two decisions at once, and the halves of the password in lists, the audit log and server logs were each checked); the results lists hide what a restricted record's result says, and marking a report read asks for access to it; laboratory input is size-limited, the key is compared in constant time, and nothing is rendered as markup; a patient reaches only their own printed papers, the clinician's note sections are never selected for a handout, drafts and void bills never reach the portal, and the discharge sheet returns nothing before the access check.
 
+### Seventh review, version 1.6.0
+
+Two independent reviewers read the whole 1.6.0 change, one for security and one for correctness. Neither found a critical fault.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | The two-person rule held in one direction: an administrator could confirm requests made by an approver account they had opened alone | Fixed: neither of such a pair counts as the other's second person until someone else has confirmed the account. Database test in both directions. |
+| 2 | Medium | The medicine-list importer cut a long ingredient list short, so an ingredient could be missing from allergy and high-alert checks | Fixed: a list that does not fit is skipped and counted; a name with any unreadable brand is not loaded. Unit test. |
+| 3 | Medium | Refused calls counted against the interface limit, so a sender that kept retrying was never let back in | Fixed: only accepted calls count. Unit test. |
+| 4 | Medium | A recording of a few minutes became too large once the browser turned it into plain WAV | Fixed: the browser falls back to the original file; the limit is one shared number. |
+| 5 | Medium | A small packed scan could unpack to a very large image | Fixed: at most 8 MB unpacked. Unit test with a hand-written file. |
+| 6 | Low | The ABHA check could be written against a number changed in the meantime; wrong codes were not on the audit log | Fixed: written only if the number is unchanged (409 otherwise); failures audited; ten attempts a minute for each user. Database test. |
+| 7 | Low | Names in Indian scripts and initials were dropped before comparing with ABDM's answer | Fixed. Unit test. |
+| 8 | Low | A missed dose could be charted without a reason when a later dose was on hold | Fixed: a dose time older than one that already has a record needs a stated reason, the same as a time the round lists as missed. Database test. |
+| 9 | Low | Vouching at the server overruled a request that was waiting or had been refused | Fixed: vouching does nothing when any creation request exists for the account. |
+| 10 | Low | The sheet-language choice accepted a built-in property name | Fixed: only the listed languages. |
+
+The correctness reviewer confirmed the first finding and added: a sensitivity panel filed under the wrong order (fixed, unit test); missed and current doses labelled alike (fixed, the day is shown); a page left open could answer a different dose (fixed: the form sends the time it showed, and the database allows one record per time); a course that ended hid a time nobody recorded (fixed); what differed in an ABHA check was not kept (fixed). **One finding stays open and is documented**: a dose charted late is timed at the moment of recording, because there is no "time actually given" field yet. The decoder for packed scans was read line by line and no fault was found.
+
+Codex, the automated reviewer used on earlier pull requests, had reached its usage limit on the previous pull request; whether it reviewed this one is stated on the pull request itself.
+
 ## Known limits
 
 Read these before using real data.

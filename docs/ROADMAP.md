@@ -46,6 +46,8 @@ Digital twin, genomics, "agent swarm", predictive timeline, WhatsApp sync. They 
 
 Search for `// shortcut:`.
 
+- **A dose charted late is timed at the moment it is recorded.** There is no "time actually given" field, so a dose given at 08:00 and charted at 11:00 shows 11:00 as when it was last given, and the next interval counts from there. Upgrade: a "given at" time on the dose record, limited to the current shift.
+
 - Appointment times use the server time zone (`TZ`).
 - The results lists page by position, not by a fixed marker: when someone else deals with an item while you are paging, the rest move up one. Reload before treating a page as complete; change to keyset paging if a list reaches thousands.
 - Sign-in rate limit lives in process memory, and so do the per-minute limits on the machine interfaces and on ABHA code requests (`src/lib/limit.ts`).

@@ -77,14 +77,14 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 
 | Check | Result |
 | --- | --- |
-| `npm run check` (lint, types, unit tests) | clean, 335 tests passing |
-| `bash scripts/test-db.sh` | 59 of 59 on a freshly created, migrated and seeded database |
-| `npm run test:e2e` | 38 of 38 in Chrome against the production build (the AI draft test ran with the local model). The first run had 3 failures: one real fault (the second half of a one-time password left the page with its request), one wrong expectation in a new test, and one time limit; all fixed and the whole suite run again |
-| `bash scripts/test-upgrade.sh` | the 1.5 migration applied to a copy of the 1.4 data (1,027 rows, 8 accounts): no row lost or added, every prescription reads as before, nobody locked out |
+| `npm run check` (lint, types, unit tests) | clean, 361 tests passing |
+| `bash scripts/test-db.sh` | 65 of 65 on a freshly created, migrated and seeded database |
+| `npm run test:e2e` | 39 of 39 in Chrome against the production build, run again after the review fixes |
+| `bash scripts/test-upgrade.sh 3` | the three 1.6 migrations applied together to a copy of the data on the 1.5 schema (1,338 rows, 8 accounts): no row lost or added, every prescription reads as before, nobody locked out |
 | `npm run build` | succeeds |
 | `scripts/smoke.mjs` | 103 of 103 |
-| Docker (app and database only) | image built; all 13 migrations applied on an empty database; healthy; first administrator created once and still one after a restart; two-step sign-in required by default; sign-in guard and laboratory key enforced; an unmatched culture refused; removed afterwards |
-| `scripts/backup.sh` | encrypted backup restored cleanly (13 migrations, audit receipt beside it) |
+| Docker | image built; all 16 migrations applied on an empty database; app and database healthy; first administrator created; a staff page without sign-in redirects; removed afterwards. Nobody signed in to the containerised app this time |
+| `scripts/backup.sh` | encrypted backup restored cleanly (16 migrations, audit receipt beside it) |
 | AI handover draft | run once with qwen3:8b on a fictional stay: 35 seconds, situation-background-assessment-recommendation form, times on the clinic's clock, one unsupported statement removed by the evidence check. One run is not a measurement of quality. |
 | `npm audit` | 0 known vulnerabilities |
 | Page timings in the browser test | main screens answered in 17 to 41 ms and loaded in under 100 ms, one user, local machine |
@@ -93,6 +93,9 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | Security review of the 1.3.0 code | 11 findings, none critical: 9 fixed, 1 partly, 1 accepted; 1 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | Security review of the 1.4.0 code | 13 findings, none critical: 11 fixed, 2 partly; 1 more found on the pull request and fixed; see [SECURITY.md](SECURITY.md) |
 | Security review of the 1.5.0 code | 16 findings, none critical: 13 fixed, 1 partly, 2 open and documented; one more found by the browser tests and fixed; see [SECURITY.md](SECURITY.md) |
+| Review of the 1.6.0 code | two independent reviewers. Security: 10 findings (1 high, 4 medium, 5 low), all fixed. Correctness: findings fixed except one documented limit (a dose charted late is timed at the moment of recording); see [SECURITY.md](SECURITY.md) |
+| Dictation with the real model | one recording sent from Chrome through the app to the local Whisper server: the right words in the note box in 11 seconds |
+| Real scans | `scripts/check-dicom-samples.ts`: 22 de-identified scans and 4 library files read; 5 files in forms the viewer does not read refused with the reason |
 | GitHub checks | run on the pull request; read the result there |
 
 ## Not checked
@@ -101,7 +104,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 - Load: more than one user at a time, or a large database.
 - A screen reader used by a person; browsers other than Chrome; printing.
 - Phone usability by real staff (only that pages fit the screen).
-- An upgrade of a real installation. The 1.5 migration was applied to a copy of the development database as it stood at 1.4 (1,027 rows, checked unchanged) and to empty databases; older versions were not.
+- An upgrade of a real installation. The three 1.6 migrations were applied to a copy of the development database on the 1.5 schema (1,338 rows, checked unchanged) and to empty databases; older versions were not.
 
 ## Known limitations
 
@@ -139,8 +142,8 @@ Details and order in [ROADMAP.md](ROADMAP.md).
 
 The exact steps, sources, costs and implications of the first five are in [OWNER-DECISIONS.md](OWNER-DECISIONS.md).
 
-- Approve the download of a speech-to-text model (name, source and size will be stated first) so dictation can be measured.
-- Approve the download of licensed sample radiology images, so the viewer can be tried on real anatomy.
+- Speech: the model is downloaded and measured in English. To measure Hindi and Telugu, approve the download of a few recordings with known words (for example Google FLEURS, CC BY 4.0), or record some yourself.
+- Sample scans: done (TCIA de-identified set and pydicom test files, kept outside the repository). A radiologist has not looked at them in the viewer.
 - Accept the licence terms of any medical model yourself before it is downloaded (for example MedGemma).
 - Register for the ABDM sandbox to obtain a client id and secret.
 - Optional: register with NRCeS and accept the SNOMED CT Affiliate Licence to obtain the Common Drug Codes for India, so Indian brand names are recognised without typing each one.

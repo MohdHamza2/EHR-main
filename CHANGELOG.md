@@ -20,6 +20,30 @@ Branch `feat/safer-results-speech-abdm`, on top of 1.5.0. Nothing from 1.5.0 was
 - **An importer for the Common Drug Codes for India files** (`scripts/import-cdci.ts`): dry run by default, never overwrites names the clinic entered, leaves the high-alert decision to the rules. Tested on made-up files only.
 - **Tests for the image-draft adapter** against a stand-in model, and that it stays off when no model is named. No medical image model was downloaded or used.
 
+### Found by two independent reviews of this version, and fixed in it
+
+- **The two-person rule held in one direction only.** The account an administrator opened alone could not confirm that administrator's requests, but the administrator could confirm the other account's. Now neither counts as the other's second person until someone else has confirmed the account. Vouching never overrules a request that is waiting or was refused.
+- **A sensitivity panel is filed under the culture its parent field names**, not under the order that happened to come before it in the message.
+- **One record per dose time, enforced by the database.** The round shows the day of a missed dose; the form always sends the time it showed, so a page left open cannot answer a different dose; a dose given a little ahead closes the next time; a course that has ended still shows a time nobody recorded.
+- **The ABHA check**: the result is written only if the number has not changed meanwhile; wrong codes are audited and limited to ten a minute for each user; names in Indian scripts and initials are compared; what differed is kept with the check and shown.
+- **The medicine-list importer** never shortens an ingredient list, leaves out a name when any of its brands cannot be read, and removes names a later list no longer gives.
+- **A packed scan may unpack to at most 8 MB**, so a small file cannot fill the server's memory.
+- **Refused calls no longer count against the interface limit**, so a machine that is being refused recovers after a minute.
+- **A long recording** falls back to the original file when the plain WAV would be over the 12 MB limit, and a failed upload shows an error.
+- Smaller: the sheet-language choice reads only known languages; "On leaving" is printed in both languages; the speech measure ignores joiner characters and does not score a failed clip.
+
+### Database
+
+Three migrations: a due time on each dose record, the ABHA check fields on the patient, and one record per dose time with the note of what differed. `bash scripts/test-upgrade.sh 3` applies all three together to a copy of the 1.5 data.
+
+### Checked
+
+Lint and types clean; 361 unit tests; 65 database tests on a fresh database; 39 browser tests on the production build; 103 access checks; the upgrade (1,338 rows, none lost); Docker (16 migrations on an empty database, healthy); encrypted backup and restore; `npm audit` 0. One real recording sent from Chrome through the app to the local Whisper server gave the right words in 11 seconds.
+
+### Known limit added
+
+- A dose charted late is timed at the moment it is recorded; there is no "time actually given" field yet ([docs/ROADMAP.md](docs/ROADMAP.md)).
+
 ### Downloaded for testing (kept outside the repository)
 
 - `whisper.cpp` release b5907 for Windows (9.2 MB) and `ggml-large-v3-turbo-q5_0.bin` (574 MB), both MIT.

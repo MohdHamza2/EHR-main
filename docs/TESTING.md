@@ -4,9 +4,9 @@ Five layers, each with one command. All of them run in CI on every pull request.
 
 | Layer | Command | What it proves |
 | --- | --- | --- |
-| Lint, types, unit tests (335) | `npm run check` | Clinical rules, scores, dose timing, fluid balance, unit conversion, HL7, DICOM, multipart, money, sign-in logic. Pure code, no database. |
-| Database tests (59) | `bash scripts/test-db.sh` | Wards, stays, the medicines round, fluid chart, handover, prescription sheet, unit conversion, billing, stock, referrals, restricted records, imaging uploads and machine-sent studies against a real PostgreSQL, including races and "only once" rules. |
-| Browser tests (38) | `npm run test:e2e` | The seven everyday workflows, every role's access, phone, tablet and desktop layouts, accessibility and keyboard use, in Chrome against the production build. |
+| Lint, types, unit tests (361) | `npm run check` | Clinical rules, scores, dose timing, fluid balance, unit conversion, HL7, DICOM, multipart, money, sign-in logic. Pure code, no database. |
+| Database tests (65) | `bash scripts/test-db.sh` | Wards, stays, the medicines round, fluid chart, handover, prescription sheet, unit conversion, billing, stock, referrals, restricted records, imaging uploads and machine-sent studies against a real PostgreSQL, including races and "only once" rules. |
+| Browser tests (39) | `npm run test:e2e` | The seven everyday workflows, every role's access, phone, tablet and desktop layouts, accessibility and keyboard use, in Chrome against the production build. |
 | Access test (103 checks) | `node --env-file=.env scripts/smoke.mjs` | Every role over plain HTTP against a running server: what each can and cannot reach, security headers, sign-in rate limit. With `--two-step-required`, against a server started as installed, it checks only that staff without two-step sign-in are held at their account page; CI runs that first. |
 | AI evaluation | `npx tsx --env-file=.env scripts/eval-ai.ts` | Triage, note drafts and the reference library on a small fictional set, with the local model. Not part of CI: it needs a model. |
 
@@ -41,7 +41,7 @@ Screenshots of the main screens are written to `test-results/evidence/`, and a f
 
 ## The upgrade test
 
-`bash scripts/test-upgrade.sh` answers one question: does the newest migration apply to a database that already holds the previous version's data? It builds a throwaway database with every migration except the newest, copies the rows of the development database into it (only the columns the older schema has), applies the newest migration the way a real upgrade does, and checks that no row was lost or added, that every prescription reads exactly as before, that no prescription written in words was given invented fields, and that nobody is locked out. The development database is only read. It is not part of CI, because CI has no earlier data to upgrade.
+`bash scripts/test-upgrade.sh [n]` answers one question: do the newest migrations (one by default; `3` for a release that added three) apply to a database that already holds the previous version's data? It builds a throwaway database with every migration except the newest, copies the rows of the development database into it (only the columns the older schema has), applies the newest migration the way a real upgrade does, and checks that no row was lost or added, that every prescription reads exactly as before, that no prescription written in words was given invented fields, and that nobody is locked out. The development database is only read. It is not part of CI, because CI has no earlier data to upgrade.
 
 ## What the tests do not cover
 

@@ -62,7 +62,7 @@ Search combines keyword ranking (BM25) with meaning (embeddings) by reciprocal r
 
 ### Dictation
 
-Not measured, because no speech model is installed. The pipeline was tested end to end with a stand-in speech service (the recording reaches the service and its text lands in the note box; a file that is not a recording is refused), and with unit tests of the request it sends. **How well any speech model hears clinical conversation in Indian languages is unknown here** and must be measured on the clinic's own recordings before dictation is relied on; BENCHMARK.md lists the candidates. The transcript is only ever a starting text that the clinician reads and corrects before drafting.
+Measured in English only. Whisper large-v3-turbo (q5_0, 574 MB, MIT) ran on this PC under `whisper.cpp`. Six clinical sentences spoken by Windows' built-in voices: every word recognised; the raw word error rate was 23%, all of it numbers written as digits and "mg" for "milligrams"; about 14 seconds a clip on 16 processor threads, no graphics card. One recording was also sent from Chrome through the app: the right words in the note box in 11 seconds. **Hindi and Telugu were not measured** (no recordings with known words), and no human voice was used. `scripts/eval-speech.ts <folder>` repeats the measure on any folder of recordings with a `reference.tsv`. The browser tests still use a stand-in speech service, so CI needs no model.
 
 ### Discharge summaries, referral letters and shift handovers
 

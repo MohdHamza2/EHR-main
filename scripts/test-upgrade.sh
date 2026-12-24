@@ -3,7 +3,8 @@
 # Creates a throwaway database with every migration except the newest, copies the rows of the development database
 # into it (only the columns the older schema has), applies the newest migration the way a real upgrade does, and
 # checks that no row was lost or changed. The development database is only read.
-#   bash scripts/test-upgrade.sh        (needs DATABASE_URL, from the environment or .env, and psql)
+#   bash scripts/test-upgrade.sh [n]    (needs DATABASE_URL, from the environment or .env, and psql)
+# n = how many of the newest migrations to hold back and then apply together (default 1); a release that added three uses 3.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 URL=${DATABASE_URL:-$(grep '^DATABASE_URL=' .env | cut -d= -f2- | tr -d '"')}
@@ -16,12 +17,12 @@ trap '"$PSQL" "$ADMIN" -q -c "DROP DATABASE IF EXISTS \"$NAME\" WITH (FORCE)" >/
 "$PSQL" "$ADMIN" -q -c "CREATE DATABASE \"$NAME\""
 
 mapfile -t MIGRATIONS < <(ls -d prisma/migrations/*/ | sort)
-NEWEST=$(basename "${MIGRATIONS[-1]}")
-for dir in "${MIGRATIONS[@]:0:${#MIGRATIONS[@]}-1}"; do
+NEWEST=$(basename "${MIGRATIONS[-1]}"); HOLD=${1:-1}
+for dir in "${MIGRATIONS[@]:0:${#MIGRATIONS[@]}-HOLD}"; do
   "$PSQL" "$DST" -q -v ON_ERROR_STOP=1 -f "${dir}migration.sql" >/dev/null
   npx prisma migrate resolve --applied "$(basename "$dir")" >/dev/null
 done
-echo "older schema ready: $(( ${#MIGRATIONS[@]} - 1 )) migrations; the upgrade under test is $NEWEST"
+echo "older schema ready: $(( ${#MIGRATIONS[@]} - HOLD )) migrations; the upgrade under test is the newest $HOLD, ending with $NEWEST"
 
 q() { "$PSQL" "$DST" -Atc "$1" | tr -d '\r'; }
 count() { q "select coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I', tablename), false, true, '')))[1]::text::int), 0) from pg_tables where schemaname = 'public' and tablename <> '_prisma_migrations'"; }

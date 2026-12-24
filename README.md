@@ -81,22 +81,24 @@ To run it for real use (production build, Docker, first administrator, backups),
 
 ## How it was checked
 
-| Check | Result on 24 Dec 2026 (version 1.5.0) |
+| Check | Result on 24 Dec 2026 (version 1.6.0) |
 | --- | --- |
 | `npm audit` | 0 known vulnerabilities |
 | Lint and type-check | clean |
-| Unit tests (`npm test`) | 335 passing: prescription fields and how they read, a table of prescription wordings, the high-alert list, medicine names, scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking, HL7 building and parsing including cultures, DICOM reading and windowing |
-| Database tests (`bash scripts/test-db.sh`) | 59 passing on a freshly created, migrated and seeded database: two-person account changes, structured prescribing, unknown names, culture reports, paged results lists, printed papers, unfiled results, the second check, the audit receipt, stays, beds, billing, stock, referrals, restricted records, imaging |
-| Browser tests (`npm run test:e2e`) | 38 passing in Chrome against the production build: the everyday workflows, every role, phone, tablet and desktop, accessibility (axe, WCAG 2.1 A and AA), keyboard use, page timings |
+| Unit tests (`npm test`) | 361 passing: HL7 building and parsing including several orders in one message and cultures, dose times and missed doses, prescription fields and wordings, the high-alert list, medicine names and the Common Drug Codes importer, ABHA numbers and name comparison, DICOM reading including RLE-packed files, the speech word-error measure, printed-sheet words, scores and risk equations, drug safety, care gaps, triage, evidence check, search ranking |
+| Database tests (`bash scripts/test-db.sh`) | 65 passing on a freshly created, migrated and seeded database: results filed under their own order, one record per dose time, the ABHA practice check, vouching for an account, the interface limit, the medicine-list loader, the image model staying off, and everything from earlier versions (two-person account changes, structured prescribing, culture reports, printed papers, the second check, the audit receipt, stays, beds, billing, stock, referrals, restricted records) |
+| Browser tests (`npm run test:e2e`) | 39 passing in Chrome against the production build: the everyday workflows, every role, phone, tablet and desktop, accessibility (axe, WCAG 2.1 A and AA), keyboard use, page timings |
 | Production build | succeeds |
 | `scripts/smoke.mjs` | 103 access checks pass across all eight roles against the running production build |
-| Upgrade (`bash scripts/test-upgrade.sh`) | the 1.5 migration applied to a copy of the 1.4 data: 1,027 rows, none lost or changed, every prescription reads as before |
-| Docker (repeated for 1.5.0 on 24 Dec) | image builds; app and database start; all 13 migrations apply; health check passes; a new install creates its first administrator once; two-step sign-in is on by default |
-| Backup | `scripts/backup.sh` wrote an encrypted backup and restored it into a throwaway database with matching counts and all 13 migrations |
+| Upgrade (`bash scripts/test-upgrade.sh 3`) | the three 1.6 migrations applied together to a copy of the data on the 1.5 schema: 1,338 rows, none lost or changed, every prescription reads as before, nobody locked out |
+| Docker (repeated for 1.6.0 on 24 Dec) | image builds; app and database start; all 16 migrations apply on an empty database; health check passes; a new install creates its first administrator; a staff page without sign-in redirects. Nobody signed in to the containerised app this time |
+| Backup | `scripts/backup.sh` wrote an encrypted backup and restored it into a throwaway database with matching counts and all 16 migrations |
 | `scripts/eval-ai.ts` with qwen3:8b | re-run, unchanged; see [docs/AI.md](docs/AI.md) |
-| Independent security review | six rounds. The sixth read the 1.5.0 code: no critical findings, 4 high, 4 medium, 8 low; 13 fixed, 1 partly, 2 open, explained in [docs/SECURITY.md](docs/SECURITY.md) |
+| Independent review | seven rounds. The seventh was two reviewers on the 1.6.0 code, one for security (10 findings: 1 high, 4 medium, 5 low, all fixed) and one for correctness (its findings fixed except one documented limit); see [docs/SECURITY.md](docs/SECURITY.md) |
+| Dictation with a real model | one recording sent from Chrome through the app to a local Whisper server (large-v3-turbo q5_0): the right words in the note box in 11 seconds. English only; six sentences measured, see [docs/AI.md](docs/AI.md) |
+| Real scans | 22 de-identified scans (X-ray, CT, MR) and 4 library test files read by `scripts/check-dicom-samples.ts`; 5 files in forms the viewer does not read were refused with the reason |
 
-Not checked: any real clinical data; the imaging AI draft and the DICOM viewer on real studies (synthetic images only); dictation with a real speech model (a stand-in service only); HL7 against a real laboratory system; the imaging interface against a real scanner, gateway or PACS; the analyser bridge against a real analyser; the dose-timing rules on a real ward's prescriptions; anything printed on paper; the Hindi and Telugu dosing phrases by a native-speaking clinician; culture reports from a real laboratory; the account-recovery process with real staff; ABDM (not built); the Ollama container and a TLS proxy in the Docker stack; load with many users; a screen reader used by a person; browsers other than Chrome. The full list is in [docs/STATUS.md](docs/STATUS.md).
+Not checked: any real clinical data; the imaging AI draft and the DICOM viewer on real studies (synthetic images only); dictation in Hindi or Telugu, or with a human voice (English synthetic voices only); the real scans by a radiologist; HL7 against a real laboratory system; the imaging interface against a real scanner, gateway or PACS; the analyser bridge against a real analyser; the dose-timing rules on a real ward's prescriptions; anything printed on paper; the Hindi and Telugu dosing phrases by a native-speaking clinician; culture reports from a real laboratory; the account-recovery process with real staff; the ABDM sandbox (practice mode only; no credentials); the medicine-list importer on the real files; the Ollama container and a TLS proxy in the Docker stack; load with many users; a screen reader used by a person; browsers other than Chrome. The full list is in [docs/STATUS.md](docs/STATUS.md).
 
 ## Documentation
 
