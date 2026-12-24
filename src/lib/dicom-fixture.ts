@@ -35,6 +35,30 @@ export interface SyntheticDicom {
   slope?: number; intercept?: number; windowCenter?: number; windowWidth?: number; transferSyntax?: string; samplesPerPixel?: number;
 }
 
+/** PackBits, as DICOM RLE uses it: runs of three or more equal bytes are folded, the rest is copied. */
+function packBits(b: Uint8Array): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < b.length;) {
+    let run = 1;
+    while (i + run < b.length && run < 128 && b[i + run] === b[i]) run++;
+    if (run >= 3) { out.push(257 - run, b[i]); i += run; continue; }
+    const from = i;
+    while (i < b.length && i - from < 128 && !(i + 2 < b.length && b[i] === b[i + 1] && b[i] === b[i + 2])) i++;
+    out.push(i - from - 1, ...b.subarray(from, i));
+  }
+  if (out.length % 2) out.push(0); // segments have even length
+  return out;
+}
+/** The pixel data element of an RLE Lossless file: an empty offset table, then one frame of two segments (high bytes, low bytes). */
+function rleElement(bytes: Uint8Array): Uint8Array {
+  const plane = (k: number) => packBits(bytes.filter((_, i) => i % 2 === k));
+  const high = plane(1), low = plane(0), head = new DataView(new ArrayBuffer(64));
+  head.setUint32(0, 2, true); head.setUint32(4, 64, true); head.setUint32(8, 64 + high.length, true);
+  const frame = Uint8Array.from([...new Uint8Array(head.buffer), ...high, ...low]);
+  const item = (body: Uint8Array) => { const h = new DataView(new ArrayBuffer(8)); h.setUint16(0, 0xfffe, true); h.setUint16(2, 0xe000, true); h.setUint32(4, body.length, true); return join([new Uint8Array(h.buffer), body]); };
+  return join([Uint8Array.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]), item(new Uint8Array(0)), item(frame), Uint8Array.from([0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0])]);
+}
+
 export function writeDicom(s: SyntheticDicom): Uint8Array {
   const sopClass = "1.2.840.10008.5.1.4.1.1.7"; // Secondary Capture: the honest class for an image no scanner made
   const meta = join(([
@@ -42,7 +66,8 @@ export function writeDicom(s: SyntheticDicom): Uint8Array {
     [0x00020010, "UI", s.transferSyntax ?? "1.2.840.10008.1.2.1"], [0x00020012, "UI", "2.25.329800735698586629295641978511506172918"],
   ] as Element[]).map(element));
   const optional = (tag: number, vr: string, v: string | number | undefined): Element[] => (v === undefined ? [] : [[tag, vr, String(v)]]);
-  const data = join(([
+  const pixelBytes = new Uint8Array(s.pixels.buffer, s.pixels.byteOffset, s.pixels.byteLength);
+  const data = join([...([
     [0x00080016, "UI", sopClass], [0x00080018, "UI", s.sopUid], [0x00080020, "DA", s.studyDate ?? "20260115"], ...optional(0x00080050, "SH", s.accession),
     [0x00080060, "CS", s.modality ?? "CT"], ...optional(0x00081030, "LO", s.description),
     [0x00100010, "PN", s.patientName ?? "SYNTHETIC^PHANTOM"], [0x00100020, "LO", s.patientId], ...optional(0x00100030, "DA", s.birthDate), ...optional(0x00180015, "CS", s.bodyPart),
@@ -50,8 +75,7 @@ export function writeDicom(s: SyntheticDicom): Uint8Array {
     [0x00280002, "US", s.samplesPerPixel ?? 1], [0x00280004, "CS", s.inverted ? "MONOCHROME1" : "MONOCHROME2"], [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
     [0x00280030, "DS", "0.7\\0.7"], [0x00280100, "US", 16], [0x00280101, "US", 16], [0x00280102, "US", 15], [0x00280103, "US", s.signed ? 1 : 0],
     ...optional(0x00281050, "DS", s.windowCenter), ...optional(0x00281051, "DS", s.windowWidth), [0x00281052, "DS", String(s.intercept ?? 0)], [0x00281053, "DS", String(s.slope ?? 1)],
-    [0x7fe00010, "OW", new Uint8Array(s.pixels.buffer, s.pixels.byteOffset, s.pixels.byteLength)],
-  ] as Element[]).map(element));
+  ] as Element[]).map(element), s.transferSyntax === "1.2.840.10008.1.2.5" ? rleElement(pixelBytes) : element([0x7fe00010, "OW", pixelBytes])]);
   const preamble = new Uint8Array(132);
   preamble.set([0x44, 0x49, 0x43, 0x4d], 128);
   return join([preamble, element([0x00020000, "UL", meta.length]), meta, data]);
