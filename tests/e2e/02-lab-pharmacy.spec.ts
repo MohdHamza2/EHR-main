@@ -86,6 +86,7 @@ test("a prescription is checked, handed over from stock, and the shelf count fal
 
   // a purchase order: written, sent, part received onto the shelf, the rest closed as not coming
   await pharmacy.getByRole("link", { name: "Purchase orders" }).click();
+  await expect(pharmacy.getByRole("heading", { name: "Start an order" })).toBeVisible(); // the stock page has a "Supplier" field too
   await pharmacy.getByLabel("Supplier").fill("E2E Pharma Distributors");
   await pharmacy.getByRole("button", { name: "Start order" }).click();
   await expect(pharmacy.getByRole("heading", { name: /Purchase order PO-/ })).toBeVisible();

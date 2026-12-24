@@ -53,10 +53,15 @@ describe("the medicines round", () => {
     // not before the medicine was prescribed
     const newer = await db.medicationRequest.create({ data: { patientId: stay.patientId, medicationCode: "cetirizine", medicationDisplay: "Cetirizine 10 mg tablet", dosageInstruction: "1 tablet at night", authoredOn: ago(2) } });
     await expect(nursing.recordDose(nurse, stayId, newer.id, { status: "GIVEN", at: ago(3).toISOString() })).rejects.toThrow(/was prescribed at/);
-    await db.medicationRequest.update({ where: { id: newer.id }, data: { status: "STOPPED" } });
+    // ...but the minute it was prescribed in is fine: the form gives whole minutes
+    const justNow = await db.medicationRequest.create({ data: { patientId: stay.patientId, medicationCode: "cetirizine", medicationDisplay: "Cetirizine 10 mg tablet", dosageInstruction: "1 tablet at night", authoredOn: new Date(ago(2).getTime() + 30_000) } });
+    await nursing.recordDose(nurse, stayId, justNow.id, { status: "GIVEN", at: ago(2).toISOString() });
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: justNow.id } });
+    await db.medicationRequest.updateMany({ where: { id: { in: [newer.id, justNow.id] } }, data: { status: "STOPPED" } });
     // a one-day course that ended an hour ago: a dose given before the end can still be charted, with its time; one "now" cannot
     const course = await db.medicationRequest.create({ data: { patientId: stay.patientId, medicationCode: "metoprolol", medicationDisplay: "Metoprolol 25 mg tablet", dosageInstruction: "25 mg by mouth twice a day for 1 day", doseAmount: 25, doseUnit: "mg", route: "ORAL", frequency: "BD", durationDays: 1, authoredOn: ago(25) } });
     await expect(nursing.recordDose(nurse, stayId, course.id, { status: "GIVEN" })).rejects.toThrow(/ended on/);
+    expect((await nursing.nursingChart(nurse, stayId)).lines.find((l) => l.id === course.id), "the round still offers the form, for a dose given before the end").toMatchObject({ state: "done", lateOnly: true });
     const before = ago(2);
     expect((await nursing.recordDose(nurse, stayId, course.id, { status: "GIVEN", at: before.toISOString() })).recordedAt).toEqual(before);
     await db.medicationAdministration.deleteMany({ where: { medicationRequestId: course.id } });

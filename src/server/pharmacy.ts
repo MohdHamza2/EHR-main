@@ -109,13 +109,15 @@ const receiveInput = z.object({
  */
 export async function putOnShelf(tx: Prisma.TransactionClient, byName: string, i: { name: string; batchNumber: string; expiresOn: Date; quantity: number; reorderLevel?: number; unitPrice?: number; supplier?: string }) {
   const day = (d: Date) => d.toISOString().slice(0, 10);
-  const on = await tx.stockItem.findUnique({ where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } }, select: { expiresOn: true } });
+  // One spelling per medicine on the shelf: a name typed in another case joins the batches already kept under it
+  const same = await tx.stockItem.findMany({ where: { name: { equals: i.name, mode: "insensitive" } }, orderBy: { expiresOn: "desc" }, select: { name: true, reorderLevel: true, unitPricePaise: true } });
+  const kept = same.find((s) => s.name === i.name) ?? same[0], name = kept?.name ?? i.name;
+  const on = await tx.stockItem.findUnique({ where: { name_batchNumber: { name, batchNumber: i.batchNumber } }, select: { expiresOn: true } });
   if (on && day(on.expiresOn) !== day(i.expiresOn)) throw new AppError(`This batch is already on the shelf with expiry ${day(on.expiresOn)}. Check the pack: one batch number has one expiry date.`, 409);
   // a new batch of a medicine already kept starts with that medicine's selling price and reorder level, unless told otherwise
-  const kept = on || (i.reorderLevel !== undefined && i.unitPrice !== undefined) ? null : await tx.stockItem.findFirst({ where: { name: i.name }, orderBy: { expiresOn: "desc" }, select: { reorderLevel: true, unitPricePaise: true } });
   const row = await tx.stockItem.upsert({
-    where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } },
-    create: { name: i.name, batchNumber: i.batchNumber, expiresOn: i.expiresOn, quantity: i.quantity, reorderLevel: i.reorderLevel ?? kept?.reorderLevel ?? 0, unitPricePaise: i.unitPrice ?? kept?.unitPricePaise ?? 0, supplier: i.supplier },
+    where: { name_batchNumber: { name, batchNumber: i.batchNumber } },
+    create: { name, batchNumber: i.batchNumber, expiresOn: i.expiresOn, quantity: i.quantity, reorderLevel: i.reorderLevel ?? kept?.reorderLevel ?? 0, unitPricePaise: i.unitPrice ?? kept?.unitPricePaise ?? 0, supplier: i.supplier },
     update: { quantity: { increment: i.quantity }, ...(i.reorderLevel === undefined ? {} : { reorderLevel: i.reorderLevel }), ...(i.unitPrice === undefined ? {} : { unitPricePaise: i.unitPrice }), supplier: i.supplier },
   });
   await tx.stockMovement.create({ data: { stockItemId: row.id, change: i.quantity, reason: "RECEIVED", note: i.supplier, byName } });

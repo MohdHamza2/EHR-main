@@ -95,10 +95,12 @@ export async function nursingChart(actor: Actor, stayId: string) {
     const mine = doses.filter((d) => d.medicationRequestId === m.id);
     const given = mine.filter((d) => d.status === "GIVEN");
     // A dose given during an earlier stay still counts as given: a single dose is not due again because the patient came back
-    const { status, readAs, structured, ended, plain, ahead } = reading(m, stay.admittedAt, mine, given[0]?.recordedAt ?? earlier.find((d) => d.medicationRequestId === m.id)?.recordedAt, now);
+    const { status, readAs, structured, ended, plain, ahead, timed, single } = reading(m, stay.admittedAt, mine, given[0]?.recordedAt ?? earlier.find((d) => d.medicationRequestId === m.id)?.recordedAt, now);
     const check = checks.find((c) => c.medicationRequestId === m.id);
     return {
       id: m.id, drug: m.medicationDisplay, instruction: m.dosageInstruction, state: status.state, dueAt: status.dueAt, slot: plain, ahead, missed: status.missed ?? [], early: tooEarly(status, now),
+      // a course without fixed times that ended a short while ago: a dose given before the end can still be charted, with its time
+      lateOnly: !!ended && !timed && !single && now.getTime() - ended.getTime() < LATE_CHART_HOURS * 3_600_000,
       readAs, structured, ended, highAlert: classes[k] && alertWords(classes[k]!), unrecognised: classes[k] === UNRECOGNISED, basis: m.highAlertBasis,
       check: check && { id: check.id, askedBy: check.requestedByName, askedAt: check.requestedAt, askedByMe: check.requestedById === actor.id, checkedBy: check.checkedByName, checkedAt: check.checkedAt, checkedByMe: check.checkedById === actor.id },
       lastGiven: given[0] && { at: given[0].recordedAt, by: given[0].recordedByName }, givenIn24h: given.filter((d) => d.recordedAt.getTime() > now.getTime() - DAY).length,
@@ -154,7 +156,7 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
       tx.medicationAdministration.findMany({ where: { admissionId: stay.id, medicationRequestId }, orderBy: { recordedAt: "desc" }, take: 60, select: { recordedAt: true, dueAt: true } }),
       tx.medicationAdministration.findFirst({ where: { medicationRequestId, status: "GIVEN" }, orderBy: { recordedAt: "desc" }, select: { recordedAt: true, recordedByName: true } }), // in any stay
     ]);
-    if (i.at && when < med.authoredOn) throw new AppError(`This was prescribed at ${clock(med.authoredOn)}, so a dose cannot have been given before then. Correct the time.`, 400);
+    if (i.at && when.getTime() + 60_000 <= med.authoredOn.getTime()) throw new AppError(`This was prescribed at ${clock(med.authoredOn)}, so a dose cannot have been given before then. Correct the time.`, 400);
     const { status, ended, timed, plain, ahead, grace, complete, single } = reading(med, stay.admittedAt, records, lastGiven?.recordedAt);
     // With fixed times of day a record answers one time: the one the round shows for a plain record, or an earlier one nobody recorded.
     // The screen always names the time it showed, so a page left open cannot file against a time that opened since.
@@ -180,7 +182,7 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
       if (allergy && !i.reason) throw new AppError(`${allergy.title}. The prescriber overrode this alert when prescribing. To record the dose as given, write the reason, for example that you confirmed it with the prescriber.`, 409);
       if (single) throw new AppError(`This single dose was already given by ${lastGiven!.recordedByName}.`, 409);
       // a dose given before the course ended can still be charted afterwards, with the time it was given
-      if (ended && !(slot && slot < ended) && !(i.at && when < ended)) throw new AppError(`This course of ${med.durationDays} day(s) ended on ${ended.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}. If it should continue, ask the prescriber to prescribe it again.`, 409);
+      if (ended && !(slot && slot < ended) && !(!timed && i.at && when < ended)) throw new AppError(`This course of ${med.durationDays} day(s) ended on ${ended.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}. If it should continue, ask the prescriber to prescribe it again.`, 409);
       if (complete && !slot && !i.reason) throw new AppError(`Every dose of this course of ${med.durationDays} day(s) has its record. If the prescriber asked for one more, give the reason.`, 409);
       if (tooEarly(status, when) && !i.reason) throw new AppError(`The last dose was given at ${lastGiven!.recordedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} by ${lastGiven!.recordedByName}, so this one is early. If the prescriber asked for it, give the reason.`, 409);
       const [klass] = await alertClasses(tx, [med]);

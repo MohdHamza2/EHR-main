@@ -306,7 +306,7 @@ describe("pharmacy stock", () => {
     await expect(purchasing.receiveOrderLine(who.pharmacy, capsules.id, { batchNumber: "C1", expiresOn: next, quantity: 30 })).rejects.toEqual(status(409));
     // an order received in full closes itself; one with nothing received is cancelled
     const small = await purchasing.createPurchaseOrder(who.pharmacy, { supplier: "Test Pharma Distributors" });
-    await purchasing.addOrderLine(who.pharmacy, small.id, { name: "Testolol 50 mg tablet", quantity: 5 });
+    await purchasing.addOrderLine(who.pharmacy, small.id, { name: "TESTOLOL 50 mg tablet", quantity: 5 }); // another case: it joins the shelf's spelling
     await purchasing.sendPurchaseOrder(who.pharmacy, small.id);
     const line = (await purchasing.purchaseOrder(who.pharmacy, small.id)).lines[0];
     expect((await purchasing.receiveOrderLine(who.pharmacy, line.id, { batchNumber: "T1", expiresOn: next, quantity: 5 })).complete).toBe(true);
@@ -315,6 +315,7 @@ describe("pharmacy stock", () => {
     await purchasing.closePurchaseOrder(who.pharmacy, never.id, { reason: "Ordered by mistake" });
     expect((await purchasing.purchaseOrder(who.pharmacy, never.id)).status).toBe("CANCELLED");
     expect(await db.stockMovement.count({ where: { stockItem: { name: "Testolol 50 mg tablet" }, reason: "RECEIVED" } })).toBe(5);
+    expect(await db.stockItem.count({ where: { name: { equals: "testolol 50 mg tablet", mode: "insensitive" }, NOT: { name: "Testolol 50 mg tablet" } } }), "no second spelling on the shelf").toBe(0);
     expect((await db.stockItem.findUnique({ where: { name_batchNumber: { name: "Testolol 50 mg tablet", batchNumber: "T1" } } }))?.unitPricePaise, "a later receipt with no price keeps the batch's").toBe(400);
     await db.stockMovement.deleteMany({ where: { stockItem: { name: "Testolol 50 mg tablet" } } });
     await db.stockItem.deleteMany({ where: { name: "Testolol 50 mg tablet" } }); // later tests count the shelf

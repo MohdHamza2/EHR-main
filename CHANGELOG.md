@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (1.7.0, branch `feat/given-time-refunds-purchasing`)
+## 1.7.0 (24 December 2026): the time a dose was really given, credit notes and refunds, pharmacy purchase orders
 
 ### Added
 
@@ -10,12 +10,24 @@
 
 ### Review
 
-An independent reviewer read the whole change before it was pushed and found eight faults, all fixed with a test each:
+An independent reviewer read the whole change before it was pushed and found eight faults, all fixed with a test each. A second reviewer then read those fixes and found five more (the round never offered the late-charting form for an ended course; the same fix let an extra dose into an ended course with fixed times; an order line in another letter case started a second spelling on the shelf; the minute a medicine was prescribed in was refused; two people removing one order line), all fixed. Nobody independent has read that last round.
 
 - **A late-charted high-alert dose could lean on a second check made after it was given,** and used up a check meant for the next dose. A check now counts only if it was confirmed shortly before the time the dose was given.
 - **A time written in by hand could be filed under the wrong dose** (an 08:05 time under the 14:00 dose). The time must now fit the dose it is filed under.
 - **The supplier's price on a purchase order became the price charged to patients.** The order's cost no longer touches the shelf price; a new batch keeps the medicine's selling price and reorder level unless told otherwise.
 - A dose could be dated before the medicine was prescribed; a dose given just before a course ended could not be charted afterwards; two credit notes could turn an unpaid bill into a "receipt"; the reason for a credit note or refund was copied into the audit log that administrators read; a line could leave a purchase order while it was being sent.
+
+### Database
+
+Four migrations (17 to 20): `chartedAt` on a dose record; credit and refund totals on an invoice and the `InvoiceAdjustment` table; the dose-time index renamed; `PurchaseOrder` and `PurchaseOrderLine`. No existing row is changed except that `chartedAt` is filled from `recordedAt`.
+
+### Checked
+
+Lint and types clean; 367 unit tests; 69 of 69 database tests on a fresh database; a fresh production build; 39 of 39 browser tests; 105 of 105 access checks; the four migrations applied together to a copy of the 1.6 data (1,387 rows, none lost or changed); `npm audit` 0. Looked at: the invoice with a credit note and refund, a purchase order part received, the medicines round with the late-charting field.
+
+### Not verified
+
+Docker and the encrypted backup were not run again for this version. No nurse, pharmacist or accountant has reviewed the late-charting, purchasing or refund rules. A refund is a record only: nothing is sent to a bank.
 
 ### Fixed
 

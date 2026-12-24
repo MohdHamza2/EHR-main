@@ -67,7 +67,8 @@ export async function removeOrderLine(actor: Actor, lineId: string) {
     // the order is locked, as it is for adding a line and for sending, so a line cannot leave an order while it is being sent
     const locked = line ? await tx.$queryRaw<{ status: string }[]>`SELECT status FROM "PurchaseOrder" WHERE id = ${line.purchaseOrderId} FOR UPDATE` : [];
     if (locked[0]?.status !== "DRAFT") throw new AppError("Only a line on a draft order can be removed.", 409);
-    await tx.purchaseOrderLine.delete({ where: { id: lineId } });
+    const { count } = await tx.purchaseOrderLine.deleteMany({ where: { id: lineId } });
+    if (!count) throw new AppError("That line has already been removed.", 409);
   });
   await audit(actor, { type: "update", action: "purchase.line.remove", resourceType: "PurchaseOrderLine", resourceId: lineId });
 }

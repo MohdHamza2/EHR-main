@@ -436,6 +436,7 @@ describe("a high-alert medicine", () => {
     const lastDose = minute(3600_000);
     const short = await db.medicationRequest.create({ data: { patientId: farhan.id, medicationCode: "ondansetron", medicationDisplay: "Ondansetron 4 mg tablet", dosageInstruction: `4 mg by mouth once a day at ${hhmm(lastDose)} for 1 day`, doseAmount: 4, doseUnit: "mg", route: "ORAL", frequency: "OD", scheduledTimes: [hhmm(lastDose)], durationDays: 1, authoredOn: new Date(Date.now() - 24.5 * 3600_000) } });
     expect((await nursing.recordDose(nurse(), stayId, short.id, { status: "GIVEN", slot: lastDose.toISOString() })).dueAt).toEqual(lastDose);
+    await expect(nursing.recordDose(nurse(), stayId, short.id, { status: "GIVEN", at: new Date(Date.now() - 45 * 60_000).toISOString() }), "a hand-entered time does not add a dose to an ended course with fixed times").rejects.toThrow(/ended on/);
     await db.medicationRequest.update({ where: { id: short.id }, data: { status: "STOPPED" } });
 
     // both doses of a two-day course have their record and the course ends in an hour: one more dose needs a reason
