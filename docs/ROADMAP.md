@@ -31,7 +31,7 @@ Things deliberately **not** built yet. Nothing here is half-present in the produ
 6. **More unit conversions for outside results.** A published list of pairs is converted since 1.3; units outside it are still refused.
 7. **Sending orders and ADT messages automatically** instead of as downloads. A bridge for analysers that speak MLLP exists since 1.3; it has not been tried with a real analyser.
 8. **Insurance claims and tax invoices** (GST). Billing covers price list, invoices, payments and, since 1.7, credit notes and refunds. A refund is a record that the money went back; nothing is sent to a bank or payment provider.
-9. **Supplier returns and supplier invoices** for the pharmacy. Since 1.7 purchase orders are written, sent and received against, onto the shelf; returning stock to a supplier and matching the supplier's invoice to the order are not built.
+9. **Supplier invoices and credits** for the pharmacy. Since 1.7 purchase orders are written, sent and received against, onto the shelf; a return to a supplier is recorded against the batch and listed (unreleased, next version). Matching the supplier's invoice to the order and tracking the supplier's credit for a return are not built.
 10. **Operating theatre lists and nursing care plans.** Since 1.5 the medicines round follows the times of day of a prescription written as fields; one written in words is still read from its words. Converting old free-text prescriptions to fields is a prescriber's job, one at a time.
 11. **Care-team access** (only the treating team opens a chart) beyond role-wide access plus restricted records.
 12. **Multi-clinic** (tenant) support. One clinic per installation today.

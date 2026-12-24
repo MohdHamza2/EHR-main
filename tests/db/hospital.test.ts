@@ -268,6 +268,13 @@ describe("pharmacy stock", () => {
     await pharmacy.adjustStock(who.pharmacy, item.id, { change: -20, reason: "ADJUSTED", note: "Damaged strip" });
     expect((await pharmacy.stockList(who.pharmacy)).find((s) => s.id === item.id)).toMatchObject({ quantity: 40, low: true });
     expect(await db.stockMovement.count({ where: { stockItemId: item.id } })).toBe(3);
+    // units sent back to the supplier leave the shelf and are listed; a return cannot add units, and only stock managers see the list
+    await expect(pharmacy.adjustStock(who.pharmacy, item.id, { change: 5, reason: "RETURNED", note: "Wrong sign" })).rejects.toThrow(/minus number/);
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Short-dated, return note RN-1" });
+    expect((await pharmacy.stockList(who.pharmacy)).find((s) => s.id === item.id)!.quantity).toBe(35);
+    expect((await pharmacy.supplierReturns(who.pharmacy))[0]).toMatchObject({ change: -5, note: "Short-dated, return note RN-1", stockItem: { batchNumber: "CT-TEST" } });
+    await expect(pharmacy.supplierReturns(who["dr.rao"])).rejects.toEqual(status(403));
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: 5, reason: "ADJUSTED", note: "Test: back to 40" });
   });
 
   it("orders from a supplier, receives part then the rest onto the shelf, and never more than was ordered", async () => {

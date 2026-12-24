@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { can, requireUser } from "@/lib/auth/session";
 import { rupees } from "@/lib/money";
-import { formatDate } from "@/lib/utils";
+import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill } from "@/components/tone";
 import { adjustStockAction, receiveStockAction } from "@/app/actions";
-import { EXPIRY_WARNING_DAYS, stockList } from "@/server/pharmacy";
+import { EXPIRY_WARNING_DAYS, stockList, supplierReturns } from "@/server/pharmacy";
 
 export const metadata = { title: "Pharmacy stock" };
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
@@ -14,6 +14,7 @@ export default async function StockPage() {
   const actor = await requireUser();
   const items = await stockList(actor);
   const manage = can(actor, "stock:manage");
+  const returns = manage ? await supplierReturns(actor) : [];
   const expired = items.filter((i) => i.expired && i.quantity > 0), soon = items.filter((i) => i.expiringSoon && i.quantity > 0), low = [...new Set(items.filter((i) => i.low).map((i) => i.name))];
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -38,11 +39,11 @@ export default async function StockPage() {
                 </div>
                 {manage && (
                   <details>
-                    <summary className="cursor-pointer text-xs font-medium text-primary">Correct the count or write off</summary>
+                    <summary className="cursor-pointer text-xs font-medium text-primary">Correct the count, write off or return to the supplier</summary>
                     <ActionForm action={adjustStockAction.bind(null, i.id)} submit="Update count" variant="outline" className="mt-2">
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div><label className="label" htmlFor={`c-${i.id}`}>Change <span className="hint">(for example -10 or 5)</span></label><input id={`c-${i.id}`} name="change" type="number" required className="field" /></div>
-                        <div><label className="label" htmlFor={`r-${i.id}`}>Why</label><select id={`r-${i.id}`} name="reason" className="field"><option value="ADJUSTED">Stock-take correction or damage</option><option value="EXPIRED">Expired, removed from the shelf</option></select></div>
+                        <div><label className="label" htmlFor={`r-${i.id}`}>Why</label><select id={`r-${i.id}`} name="reason" className="field"><option value="ADJUSTED">Stock-take correction or damage</option><option value="EXPIRED">Expired, removed from the shelf</option><option value="RETURNED">Returned to the supplier</option></select></div>
                         <div><label className="label" htmlFor={`n-${i.id}`}>Note</label><input id={`n-${i.id}`} name="note" required minLength={3} maxLength={200} className="field" /></div>
                       </div>
                     </ActionForm>
@@ -53,6 +54,16 @@ export default async function StockPage() {
           </ul>
         )}
       </section>
+
+      {returns.length > 0 && (
+        <section className="panel space-y-3" aria-labelledby="returns">
+          <h2 id="returns">Returned to suppliers</h2>
+          <p className="hint">The last {returns.length === 50 ? "50 returns" : "returns"}, newest first. The supplier&apos;s credit for them is not tracked here.</p>
+          <ul className="divide-y divide-border text-sm">
+            {returns.map((r) => <li key={r.id} className="py-2">{-r.change} × <span className="font-medium">{r.stockItem.name}</span> · batch {r.stockItem.batchNumber}{r.stockItem.supplier ? ` · to ${r.stockItem.supplier}` : ""} · {r.note} <span className="text-muted-foreground">({r.byName}, {formatDateTime(r.at)})</span></li>)}
+          </ul>
+        </section>
+      )}
 
       {manage && (
         <section className="panel space-y-3" aria-labelledby="receive">

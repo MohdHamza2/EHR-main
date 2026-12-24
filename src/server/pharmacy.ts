@@ -133,9 +133,16 @@ export async function receiveStock(actor: Actor, raw: unknown) {
   await audit(actor, { type: "create", action: "stock.receive", resourceType: "StockItem", resourceId: item.id, detail: `${i.name}, batch ${i.batchNumber}: +${i.quantity}` });
 }
 
-const adjustInput = z.object({ change: z.coerce.number().int().refine((n) => n !== 0, "Enter how many units to add or remove"), reason: z.enum(["ADJUSTED", "EXPIRED"]), note: z.string().trim().min(3, "Say why the count is being changed").max(200) });
+const adjustInput = z.object({ change: z.coerce.number().int().refine((n) => n !== 0, "Enter how many units to add or remove"), reason: z.enum(["ADJUSTED", "EXPIRED", "RETURNED"]), note: z.string().trim().min(3, "Say why the count is being changed").max(200) })
+  .refine((i) => i.reason !== "RETURNED" || i.change < 0, { path: ["change"], message: "A return to the supplier takes units off the shelf: enter a minus number such as -10" });
 
-/** Correct a count after a stock-take, or write off damaged or expired units. The shelf cannot go below zero. */
+/** What went back to suppliers, newest first: the pharmacy's record when the supplier's credit is chased. */
+export async function supplierReturns(actor: Actor) {
+  authorize(actor, "stock:manage");
+  return db.stockMovement.findMany({ where: { reason: "RETURNED" }, orderBy: { at: "desc" }, take: 50, include: { stockItem: { select: { name: true, batchNumber: true, supplier: true } } } });
+}
+
+/** Correct a count after a stock-take, write off damaged or expired units, or send units back to the supplier. The shelf cannot go below zero. */
 export async function adjustStock(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "stock:manage");
   const i = adjustInput.parse(raw);

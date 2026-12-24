@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (branch `feat/supplier-returns`)
+
+### Added
+
+- **Stock returned to a supplier.** On a batch, the count form has a third reason, "Returned to the supplier". It takes the units off the shelf (a return must be a minus number and cannot take the shelf below zero) and the stock page lists the last 50 returns with batch, supplier, note, who and when. The supplier's credit for a return is not tracked. Database and browser tests; no database change.
+
 ## 1.8.0 (24 December 2026): reminder calls for tomorrow's appointments
 
 ### Added
