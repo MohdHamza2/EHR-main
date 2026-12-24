@@ -6,6 +6,8 @@
 
 - **Credit notes and refunds on bills.** A credit note takes an amount off an issued or paid invoice (a service not given, a wrong charge); the lines stay as issued. What was then overpaid can be refunded, never more than the clinic holds. Both are numbered (CN-, RF-), need a reason, are on the audit log, and show on the invoice, the printed bill and the patient's own bills. An invoice with nothing paid is still cancelled, not credited.
 
+- **Pharmacy purchase orders.** The pharmacist writes an order to a supplier, prints it, marks it sent, and receives each delivery against it: the batch goes on the shelf and the order's "arrived" count goes up together. No more than was ordered is taken against an order; an order closes itself when everything has arrived, or is closed short with a reason. The orders page lists medicines at or below their reorder level that are on no open order.
+
 ### Fixed
 
 - **The one-record-per-dose-time index of 1.6 has the name Prisma expects.** PostgreSQL had cut the name short; it worked, but the schema check reported a difference.

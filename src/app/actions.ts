@@ -18,6 +18,7 @@ import * as portal from "@/server/portal";
 import * as knowledge from "@/server/knowledge";
 import * as lab from "@/server/lab";
 import * as pharmacy from "@/server/pharmacy";
+import * as purchasing from "@/server/purchasing";
 import * as imaging from "@/server/imaging";
 import type { ImagingDraft } from "@/components/chart/ImagingReport";
 import type { LetterOutcome } from "@/components/chart/letter-editor";
@@ -210,6 +211,20 @@ export async function creditInvoiceAction(id: string, _: S, fd: FormData): Promi
 export const refundInvoiceAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.refundInvoice(a, id, fields(fd)), { revalidate: bill(id), message: "Refund recorded." });
 export const voidInvoiceAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.voidInvoice(a, id, fields(fd)), { revalidate: bill(id), message: "Invoice cancelled." });
 export const receiveStockAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.receiveStock(a, fields(fd)), { revalidate: "/pharmacy", message: "Stock added to the shelf." });
+export async function createPurchaseOrderAction(_: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => purchasing.createPurchaseOrder(a, fields(fd)), { revalidate: "/pharmacy/orders" });
+  if (r.ok && r.data) redirect(`/pharmacy/orders/${r.data.id}`);
+  return { error: r.error };
+}
+const po = (id: string) => `/pharmacy/orders/${id}`;
+export const addOrderLineAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => purchasing.addOrderLine(a, id, fields(fd)), { revalidate: po(id) });
+export const removeOrderLineAction = async (id: string, lineId: string): Promise<S> => attempt((a) => purchasing.removeOrderLine(a, lineId), { revalidate: po(id) });
+export const sendPurchaseOrderAction = async (id: string): Promise<S> => attempt((a) => purchasing.sendPurchaseOrder(a, id), { revalidate: po(id) });
+export async function receiveOrderLineAction(id: string, lineId: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => purchasing.receiveOrderLine(a, lineId, fields(fd)), { revalidate: "/pharmacy" });
+  return r.ok && r.data ? { ok: true, message: r.data.complete ? "On the shelf. Everything on this order has now arrived." : "On the shelf." } : { error: r.error };
+}
+export const closePurchaseOrderAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => purchasing.closePurchaseOrder(a, id, fields(fd)), { revalidate: po(id), message: "Order closed." });
 export const adjustStockAction = async (itemId: string, _: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.adjustStock(a, itemId, fields(fd)), { revalidate: "/pharmacy", message: "Count updated." });
 
 // ─── Reference library ────────────────────────────────────────────────────────

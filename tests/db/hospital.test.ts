@@ -261,6 +261,51 @@ describe("pharmacy stock", () => {
     expect(await db.stockMovement.count({ where: { stockItemId: item.id } })).toBe(3);
   });
 
+  it("orders from a supplier, receives part then the rest onto the shelf, and never more than was ordered", async () => {
+    const purchasing = await import("@/server/purchasing");
+    const next = new Date(Date.now() + 400 * 86_400_000).toISOString().slice(0, 10), shelf = async (batch: string) => (await db.stockItem.findUnique({ where: { name_batchNumber: { name: "Testolol 50 mg tablet", batchNumber: batch } } }))?.quantity;
+    for (const actor of [who.frontdesk, who.admin, who["dr.rao"]]) await expect(purchasing.createPurchaseOrder(actor, { supplier: "Test Pharma Distributors" })).rejects.toEqual(status(403));
+    const order = await purchasing.createPurchaseOrder(who.pharmacy, { supplier: "Test Pharma Distributors" });
+    await expect(purchasing.sendPurchaseOrder(who.pharmacy, order.id), "an order with no lines is not sent").rejects.toEqual(status(409));
+    await purchasing.addOrderLine(who.pharmacy, order.id, { name: "Testolol 50 mg tablet", quantity: 60, unitPrice: "2.50" });
+    await purchasing.addOrderLine(who.pharmacy, order.id, { name: "testolol 50 mg tablet", quantity: 40 }); // the same medicine again adds to its line
+    await purchasing.addOrderLine(who.pharmacy, order.id, { name: "Samplicillin 250 mg capsule", quantity: 30 });
+    let o = await purchasing.purchaseOrder(who.pharmacy, order.id);
+    expect(o.lines.map((l) => [l.name, l.quantity, l.unitPricePaise])).toEqual([["Testolol 50 mg tablet", 100, 250], ["Samplicillin 250 mg capsule", 30, 0]]);
+    const [tablets, capsules] = o.lines;
+    await expect(purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T1", expiresOn: next, quantity: 10 }), "not before it is sent").rejects.toEqual(status(409));
+    await purchasing.sendPurchaseOrder(who.pharmacy, order.id);
+    await expect(purchasing.addOrderLine(who.pharmacy, order.id, { name: "Late addition 5 mg", quantity: 1 })).rejects.toEqual(status(409));
+    await expect(purchasing.removeOrderLine(who.pharmacy, capsules.id)).rejects.toEqual(status(409));
+    await expect(purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T1", expiresOn: next, quantity: 101 })).rejects.toEqual(status(400));
+    await expect(purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T1", expiresOn: "2020-01-01", quantity: 10 }), "an expired batch is not put on the shelf").rejects.toThrow();
+    // two people receive the same 60 at the same moment, with 100 ordered: both fit; a third lot of 60 does not
+    await Promise.all(["T1", "T2"].map((b) => purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: b, expiresOn: next, quantity: 40 })));
+    await expect(purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T3", expiresOn: next, quantity: 60 })).rejects.toThrow(/Only 20 more/);
+    expect([await shelf("T1"), await shelf("T2"), await shelf("T3")]).toEqual([40, 40, undefined]);
+    expect((await purchasing.receiveOrderLine(who.pharmacy, tablets.id, { batchNumber: "T2", expiresOn: next, quantity: 20 })).complete).toBe(false);
+    expect(await shelf("T2")).toBe(60);
+    expect(await db.stockItem.findUnique({ where: { name_batchNumber: { name: "Testolol 50 mg tablet", batchNumber: "T2" } } })).toMatchObject({ unitPricePaise: 250, supplier: "Test Pharma Distributors" });
+    // the capsules never come: the order is closed short, and nothing more can be received against it
+    await purchasing.closePurchaseOrder(who.pharmacy, order.id, { reason: "Supplier has stopped the capsules" });
+    o = await purchasing.purchaseOrder(who.pharmacy, order.id);
+    expect([o.status, o.closeReason]).toEqual(["RECEIVED", "Supplier has stopped the capsules"]);
+    await expect(purchasing.receiveOrderLine(who.pharmacy, capsules.id, { batchNumber: "C1", expiresOn: next, quantity: 30 })).rejects.toEqual(status(409));
+    // an order received in full closes itself; one with nothing received is cancelled
+    const small = await purchasing.createPurchaseOrder(who.pharmacy, { supplier: "Test Pharma Distributors" });
+    await purchasing.addOrderLine(who.pharmacy, small.id, { name: "Testolol 50 mg tablet", quantity: 5 });
+    await purchasing.sendPurchaseOrder(who.pharmacy, small.id);
+    const line = (await purchasing.purchaseOrder(who.pharmacy, small.id)).lines[0];
+    expect((await purchasing.receiveOrderLine(who.pharmacy, line.id, { batchNumber: "T1", expiresOn: next, quantity: 5 })).complete).toBe(true);
+    expect((await purchasing.purchaseOrder(who.pharmacy, small.id)).status).toBe("RECEIVED");
+    const never = await purchasing.createPurchaseOrder(who.pharmacy, { supplier: "Test Pharma Distributors" });
+    await purchasing.closePurchaseOrder(who.pharmacy, never.id, { reason: "Ordered by mistake" });
+    expect((await purchasing.purchaseOrder(who.pharmacy, never.id)).status).toBe("CANCELLED");
+    expect(await db.stockMovement.count({ where: { stockItem: { name: "Testolol 50 mg tablet" }, reason: "RECEIVED" } })).toBe(4);
+    await db.stockMovement.deleteMany({ where: { stockItem: { name: "Testolol 50 mg tablet" } } });
+    await db.stockItem.deleteMany({ where: { name: "Testolol 50 mg tablet" } }); // later tests count the shelf
+  });
+
   it("takes a handed-over prescription off the right batch, and never an expired or wrong one", async () => {
     expect((await prescribe(who["dr.rao"], pt.arjun, { drug: "Cetirizine 10 mg tablet", instructions: "1 tablet at night", duration: "10 days" })).ok).toBe(true);
     const order = (await pharmacy.dispenseQueue(who.pharmacy)).find((o) => o.patientId === pt.arjun && o.medicationDisplay.startsWith("Cetirizine"))!;

@@ -1,6 +1,7 @@
 // Pharmacy counter: prescriptions waiting to be handed over. The pharmacist sees the order, the patient's
 // allergies and current medicines (what a safe hand-over needs) and nothing else of the chart.
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
@@ -102,22 +103,28 @@ const receiveInput = z.object({
   supplier: z.string().trim().max(120).optional().transform((v) => v || undefined),
 });
 
+/**
+ * One batch onto the shelf, inside the caller's transaction: a second delivery of the same batch adds to it. A reorder
+ * level or price left out keeps what the shelf already has. Used by a plain delivery and by one received against an order.
+ */
+export async function putOnShelf(tx: Prisma.TransactionClient, byName: string, i: { name: string; batchNumber: string; expiresOn: Date; quantity: number; reorderLevel?: number; unitPrice?: number; supplier?: string }) {
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  const on = await tx.stockItem.findUnique({ where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } }, select: { expiresOn: true } });
+  if (on && day(on.expiresOn) !== day(i.expiresOn)) throw new AppError(`This batch is already on the shelf with expiry ${day(on.expiresOn)}. Check the pack: one batch number has one expiry date.`, 409);
+  const row = await tx.stockItem.upsert({
+    where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } },
+    create: { name: i.name, batchNumber: i.batchNumber, expiresOn: i.expiresOn, quantity: i.quantity, reorderLevel: i.reorderLevel ?? 0, unitPricePaise: i.unitPrice ?? 0, supplier: i.supplier },
+    update: { quantity: { increment: i.quantity }, ...(i.reorderLevel === undefined ? {} : { reorderLevel: i.reorderLevel }), ...(i.unitPrice === undefined ? {} : { unitPricePaise: i.unitPrice }), supplier: i.supplier },
+  });
+  await tx.stockMovement.create({ data: { stockItemId: row.id, change: i.quantity, reason: "RECEIVED", note: i.supplier, byName } });
+  return row;
+}
+
 /** Put a delivery on the shelf. A second delivery of the same batch adds to it. */
 export async function receiveStock(actor: Actor, raw: unknown) {
   authorize(actor, "stock:manage");
   const i = receiveInput.parse(raw);
-  const day = (d: Date) => d.toISOString().slice(0, 10);
-  const item = await db.$transaction(async (tx) => {
-    const on = await tx.stockItem.findUnique({ where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } }, select: { expiresOn: true } });
-    if (on && day(on.expiresOn) !== day(i.expiresOn)) throw new AppError(`This batch is already on the shelf with expiry ${day(on.expiresOn)}. Check the pack: one batch number has one expiry date.`, 409);
-    const row = await tx.stockItem.upsert({
-      where: { name_batchNumber: { name: i.name, batchNumber: i.batchNumber } },
-      create: { name: i.name, batchNumber: i.batchNumber, expiresOn: i.expiresOn, quantity: i.quantity, reorderLevel: i.reorderLevel, unitPricePaise: i.unitPrice, supplier: i.supplier },
-      update: { quantity: { increment: i.quantity }, reorderLevel: i.reorderLevel, unitPricePaise: i.unitPrice, supplier: i.supplier },
-    });
-    await tx.stockMovement.create({ data: { stockItemId: row.id, change: i.quantity, reason: "RECEIVED", note: i.supplier, byName: actor.name } });
-    return row;
-  });
+  const item = await db.$transaction((tx) => putOnShelf(tx, actor.name, i));
   await audit(actor, { type: "create", action: "stock.receive", resourceType: "StockItem", resourceId: item.id, detail: `${i.name}, batch ${i.batchNumber}: +${i.quantity}` });
 }
 

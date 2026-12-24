@@ -83,6 +83,34 @@ test("a prescription is checked, handed over from stock, and the shelf count fal
   await batch.getByLabel("Note").fill("Typing mistake in the test");
   await batch.getByRole("button", { name: "Update count" }).click();
   await expect(batch.getByRole("alert")).toContainText("below zero");
+
+  // a purchase order: written, sent, part received onto the shelf, the rest closed as not coming
+  await pharmacy.getByRole("link", { name: "Purchase orders" }).click();
+  await pharmacy.getByLabel("Supplier").fill("E2E Pharma Distributors");
+  await pharmacy.getByRole("button", { name: "Start order" }).click();
+  await expect(pharmacy.getByRole("heading", { name: /Purchase order PO-/ })).toBeVisible();
+  await pharmacy.getByLabel("Medicine, strength and form").fill("Cetirizine 10 mg tablet");
+  await pharmacy.getByLabel("Units to order").fill("200");
+  await pharmacy.getByLabel(/Price per unit/).fill("1.50");
+  await pharmacy.getByRole("button", { name: "Add line" }).click();
+  await expect(pharmacy.getByRole("row", { name: /Order value/ })).toContainText("₹300.00");
+  await pharmacy.getByRole("button", { name: "Mark as sent" }).click();
+  await expect(pharmacy.getByText("sent to the supplier")).toBeVisible();
+  await pharmacy.getByLabel(/Batch number of/).fill("CTZ-E2E");
+  await pharmacy.getByLabel(/Expiry date of/).fill("2029-06-30");
+  await pharmacy.getByLabel(/Units of .* received/).fill("999");
+  await pharmacy.getByRole("button", { name: "Put on the shelf" }).click();
+  await expect(pharmacy.getByRole("alert").filter({ hasText: "Only 200 more" })).toBeVisible();
+  await pharmacy.getByLabel(/Units of .* received/).fill("120");
+  await pharmacy.getByRole("button", { name: "Put on the shelf" }).click();
+  await expect(pharmacy.getByText("80 still expected")).toBeVisible();
+  await pharmacy.screenshot({ path: "test-results/evidence/purchase-order.png", fullPage: true });
+  await pharmacy.getByText("Close this order: the rest will not arrive").click();
+  await pharmacy.getByLabel("Reason").fill("Supplier is out of stock");
+  await pharmacy.getByRole("button", { name: "Close order" }).click();
+  await expect(pharmacy.getByText("closed", { exact: true })).toBeVisible();
+  await pharmacy.goto("/pharmacy/stock");
+  await expect(pharmacy.getByRole("listitem").filter({ hasText: "CTZ-E2E" })).toContainText("120 left");
   await doctor.context().close();
   await pharmacy.context().close();
 });

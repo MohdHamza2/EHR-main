@@ -1594,6 +1594,39 @@ model StockMovement {
   @@index([stockItemId])
 }
 
+// ─── Pharmacy purchasing ──────────────────────────────────
+model PurchaseOrder {
+  id  String @id @default(cuid())
+  seq Int    @unique @default(autoincrement()) // the printed number is built from this
+
+  supplier    String
+  status      String  @default("DRAFT") // DRAFT | SENT | RECEIVED (complete, or closed short) | CANCELLED
+  note        String?
+  closeReason String?
+
+  createdById   String?
+  createdByName String
+  createdAt     DateTime  @default(now())
+  sentAt        DateTime?
+  closedAt      DateTime?
+
+  lines PurchaseOrderLine[]
+
+  @@index([status])
+}
+
+model PurchaseOrderLine {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  name             String // medicine, strength and form, as it will be put on the shelf
+  quantity         Int
+  receivedQuantity Int    @default(0)
+  unitPricePaise   Int    @default(0)
+
+  @@index([purchaseOrderId])
+}
+
 // ─── Referrals ────────────────────────────────────────────────────────────────
 model Referral {
   id String @id @default(cuid())

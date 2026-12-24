@@ -11,6 +11,7 @@ export function toPaise(input: unknown): number | null {
 }
 
 export const invoiceNumber = (seq: number) => `INV-${String(seq).padStart(6, "0")}`;
+export const orderNumber = (seq: number) => `PO-${String(seq).padStart(6, "0")}`;
 export const adjustmentNumber = (kind: string, seq: number) => `${kind === "REFUND" ? "RF" : "CN"}-${String(seq).padStart(6, "0")}`;
 
 /**

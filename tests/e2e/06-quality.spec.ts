@@ -3,7 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { auth, type Role } from "./helpers";
 
-const SCREENS: [Role | null, string][] = [[null, "/login"], ["doctor", "/"], ["doctor", "/patients"], ["doctor", "/wards"], ["doctor", "/knowledge"], ["frontdesk", "/billing"], ["frontdesk", "/schedule"], ["lab", "/lab"], ["pharmacist", "/pharmacy/stock"], ["admin", "/admin"], ["admin", "/ai"], ["asha", "/portal"], ["asha", "/portal/bills"]];
+const SCREENS: [Role | null, string][] = [[null, "/login"], ["doctor", "/"], ["doctor", "/patients"], ["doctor", "/wards"], ["doctor", "/knowledge"], ["frontdesk", "/billing"], ["frontdesk", "/schedule"], ["lab", "/lab"], ["pharmacist", "/pharmacy/stock"], ["pharmacist", "/pharmacy/orders"], ["admin", "/admin"], ["admin", "/ai"], ["asha", "/portal"], ["asha", "/portal/bills"]];
 const SIZES = { phone: { width: 375, height: 812 }, tablet: { width: 768, height: 1024 }, desktop: { width: 1440, height: 900 } };
 
 for (const [size, viewport] of Object.entries(SIZES)) {

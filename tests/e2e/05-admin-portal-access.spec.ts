@@ -118,10 +118,10 @@ test("each role reaches its own work and is refused everyone else's", async ({ b
 
   const reach: Record<string, { ok: string[]; no: string[] }> = {
     doctor: { ok: ["/patients", "/wards", "/results", "/inbox", "/knowledge", "/ai"], no: ["/lab", "/pharmacy", "/admin"] },
-    nurse: { ok: ["/patients", "/wards", "/inbox"], no: ["/lab", "/pharmacy", "/admin", "/ai", "/billing"] },
+    nurse: { ok: ["/patients", "/wards", "/inbox"], no: ["/lab", "/pharmacy", "/pharmacy/orders", "/admin", "/ai", "/billing"] },
     frontdesk: { ok: ["/patients", "/schedule", "/billing"], no: ["/wards", "/lab", "/pharmacy", "/admin", "/results"] },
     lab: { ok: ["/lab"], no: ["/patients", "/wards", "/pharmacy", "/billing", "/admin"] },
-    pharmacist: { ok: ["/pharmacy", "/pharmacy/stock"], no: ["/patients", "/wards", "/lab", "/billing", "/admin"] },
+    pharmacist: { ok: ["/pharmacy", "/pharmacy/stock", "/pharmacy/orders"], no: ["/patients", "/wards", "/lab", "/billing", "/admin"] },
   };
   for (const [role, { ok, no }] of Object.entries(reach)) {
     const ctx = await browser.newContext({ storageState: auth(role as keyof typeof USERS) });

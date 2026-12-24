@@ -30,8 +30,8 @@ Things deliberately **not** built yet. Nothing here is half-present in the produ
 5. **Speech measured in Hindi and Telugu, and on a graphics card.** A local Whisper model works since 1.6 and is measured only in English. If Telugu is weak, try AI4Bharat IndicConformer. Long recordings are slow without a graphics card (about 7 seconds for each 30 seconds of speech on a 20-core laptop).
 6. **More unit conversions for outside results.** A published list of pairs is converted since 1.3; units outside it are still refused.
 7. **Sending orders and ADT messages automatically** instead of as downloads. A bridge for analysers that speak MLLP exists since 1.3; it has not been tried with a real analyser.
-8. **Insurance claims and tax invoices** (GST), refunds and credit notes. Billing covers price list, invoices and payments.
-9. **Purchase orders and supplier returns** for the pharmacy; stock covers batches, expiry and reorder levels.
+8. **Insurance claims and tax invoices** (GST). Billing covers price list, invoices, payments and, since 1.7, credit notes and refunds. A refund is a record that the money went back; nothing is sent to a bank or payment provider.
+9. **Supplier returns and supplier invoices** for the pharmacy. Since 1.7 purchase orders are written, sent and received against, onto the shelf; returning stock to a supplier and matching the supplier's invoice to the order are not built.
 10. **Operating theatre lists and nursing care plans.** Since 1.5 the medicines round follows the times of day of a prescription written as fields; one written in words is still read from its words. Converting old free-text prescriptions to fields is a prescriber's job, one at a time.
 11. **Care-team access** (only the treating team opens a chart) beyond role-wide access plus restricted records.
 12. **Multi-clinic** (tenant) support. One clinic per installation today.
@@ -48,6 +48,7 @@ Search for `// shortcut:`.
 
 
 - Appointment times use the server time zone (`TZ`).
+- One person at the billing desk can write a credit note and record a refund alone; both are on the audit log. Add a second person's approval above an amount once a clinic has more than one clerk (`src/server/billing.ts`).
 - The results lists page by position, not by a fixed marker: when someone else deals with an item while you are paging, the rest move up one. Reload before treating a page as complete; change to keyset paging if a list reaches thousands.
 - Sign-in rate limit lives in process memory, and so do the per-minute limits on the machine interfaces and on ABHA code requests (`src/lib/limit.ts`).
 - The ABDM sandbox client follows third-party descriptions and has never been run against ABDM (`src/lib/abdm.ts`).
