@@ -73,6 +73,10 @@ export function Dictate({ transcribe, onText }: { transcribe: (fd: FormData) => 
           {Object.entries(LANGUAGES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
         </select>
       </label>
+      {/* measured on 25 Dec 2026 with Whisper large-v3-turbo on 10 Hindi and 10 Telugu FLEURS recordings: docs/AI.md */}
+      {language === "" && <p className="hint">Choose the language when it is not English: left to guess, the measured model wrote some Hindi in Urdu script and all Telugu in Tamil script.</p>}
+      {language === "te" && <p role="note" className="text-sm text-amber-800">Telugu is poorly recognised by the speech model that was measured (about 9 words in 10 wrong on test recordings). Expect to retype most of it.</p>}
+      {language === "hi" && <p className="hint">Hindi: about 3 words in 10 were wrong on test recordings, mostly spellings. Read the text before saving.</p>}
       {note.ok && <p role="status" className="hint">{note.ok}</p>}
       {note.error && <p role="alert" className="text-sm text-red-700">{note.error}</p>}
     </div>

@@ -1603,7 +1603,7 @@ model StockMovement {
   stockItemId String
   stockItem   StockItem @relation(fields: [stockItemId], references: [id])
   change      Int // positive in, negative out
-  reason      String // RECEIVED | DISPENSED | ADJUSTED | EXPIRED
+  reason      String // RECEIVED | DISPENSED | ADJUSTED | EXPIRED | RETURNED (to the supplier)
   note        String?
   byName      String
   at          DateTime  @default(now())

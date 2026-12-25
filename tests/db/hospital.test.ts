@@ -268,6 +268,24 @@ describe("pharmacy stock", () => {
     await pharmacy.adjustStock(who.pharmacy, item.id, { change: -20, reason: "ADJUSTED", note: "Damaged strip" });
     expect((await pharmacy.stockList(who.pharmacy)).find((s) => s.id === item.id)).toMatchObject({ quantity: 40, low: true });
     expect(await db.stockMovement.count({ where: { stockItemId: item.id } })).toBe(3);
+    // units sent back to the supplier leave the shelf and are listed; a return cannot add units, and only stock managers see the list
+    await expect(pharmacy.adjustStock(who.pharmacy, item.id, { change: 5, reason: "RETURNED", note: "Wrong sign" })).rejects.toThrow(/minus number/);
+    await expect(pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Nobody named" }), "the batch has no supplier and none was given").rejects.toThrow(/which supplier/);
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Short-dated, return note RN-1", returnedTo: "Gamma Medical" });
+    expect((await pharmacy.stockList(who.pharmacy)).find((s) => s.id === item.id)!.quantity).toBe(35);
+    expect((await pharmacy.supplierReturns(who.pharmacy))[0]).toMatchObject({ change: -5, note: "Short-dated, return note RN-1 (to Gamma Medical)", stockItem: { batchNumber: "CT-TEST" } });
+    await expect(pharmacy.supplierReturns(who["dr.rao"])).rejects.toEqual(status(403));
+    // The same batch arrives from two suppliers. A return says which one it went back to, the batch's own supplier is
+    // only the default, and a return already recorded is not relabelled by a later delivery.
+    await pharmacy.receiveStock(who.pharmacy, { ...delivery, quantity: 5, supplier: "Alpha Pharma" });
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Recall RN-2" });
+    await pharmacy.receiveStock(who.pharmacy, { ...delivery, quantity: 5, supplier: "Beta Distributors" });
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Recall RN-3", returnedTo: "Alpha Pharma" });
+    expect((await pharmacy.supplierReturns(who.pharmacy)).slice(0, 2).map((r) => r.note)).toEqual(["Recall RN-3 (to Alpha Pharma)", "Recall RN-2 (to Alpha Pharma)"]);
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: -1, reason: "EXPIRED", note: "Not a return", returnedTo: "Alpha Pharma" });
+    expect((await db.stockMovement.findFirstOrThrow({ where: { stockItemId: item.id }, orderBy: { at: "desc" } })).note, "the supplier is kept for returns only").toBe("Not a return");
+    await db.stockItem.update({ where: { id: item.id }, data: { supplier: null } });
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: 6, reason: "ADJUSTED", note: "Test: back to 40" });
   });
 
   it("orders from a supplier, receives part then the rest onto the shelf, and never more than was ordered", async () => {

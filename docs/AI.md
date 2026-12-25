@@ -62,7 +62,18 @@ Search combines keyword ranking (BM25) with meaning (embeddings) by reciprocal r
 
 ### Dictation
 
-Measured in English only. Whisper large-v3-turbo (q5_0, 574 MB, MIT) ran on this PC under `whisper.cpp`. Six clinical sentences spoken by Windows' built-in voices: every word recognised; the raw word error rate was 23%, all of it numbers written as digits and "mg" for "milligrams"; about 14 seconds a clip on 16 processor threads, no graphics card. One recording was also sent from Chrome through the app: the right words in the note box in 11 seconds. **Hindi and Telugu were not measured** (no recordings with known words), and no human voice was used. `scripts/eval-speech.ts <folder>` repeats the measure on any folder of recordings with a `reference.tsv`. The browser tests still use a stand-in speech service, so CI needs no model.
+Whisper large-v3-turbo (q5_0, 574 MB, MIT) ran on this PC under `whisper.cpp`. Six clinical sentences spoken by Windows' built-in voices: every word recognised; the raw word error rate was 23%, all of it numbers written as digits and "mg" for "milligrams"; about 14 seconds a clip on 16 processor threads, no graphics card. One recording was also sent from Chrome through the app: the right words in the note box in 11 seconds. No human voice was used for English.
+
+**Hindi and Telugu, measured on 25 December 2026.** Ten Hindi and ten Telugu recordings from Google's FLEURS set (CC BY 4.0; the first ten rows of each validation split, not chosen; people reading Wikipedia sentences aloud, 4 to 21 seconds each), through the same code dictation uses, about 15 seconds a clip:
+
+| | Words wrong | Characters wrong | Written in the right script |
+| --- | --- | --- | --- |
+| Hindi, language chosen | 30% | 14% | 10 of 10 |
+| Hindi, model left to guess | 43% | 30% | 8 of 10 (2 came out in Urdu script) |
+| Telugu, language chosen | 90% | 68% | 9 of 10 |
+| Telugu, model left to guess | 101% | 107% | 0 of 10 (all came out in Tamil script) |
+
+**Read these honestly.** Twenty recordings is a small sample and none is clinical speech, so the figures are a direction, not a rate to quote. The direction is clear: with the language chosen, Hindi is readable and most errors are spellings (a short vowel for a long one), so it needs reading before saving; **Telugu is not usable with this model**, and the dictation control says so when Telugu is chosen. Letting the model guess the language is worse for both, and the control now says to choose it. The next step for Telugu is a model trained for Indian languages (AI4Bharat's IndicConformer is the candidate); its licence terms and download need the owner's approval first. `scripts/eval-speech.ts <folder>` repeats the measure, printing word and character error rates, on any folder of recordings with a `reference.tsv`. The browser tests still use a stand-in speech service, so CI needs no model.
 
 ### Discharge summaries, referral letters and shift handovers
 

@@ -75,14 +75,24 @@ test("a prescription is checked, handed over from stock, and the shelf count fal
   await pharmacy.getByLabel("Batch number").fill("AMX-E2E");
   await pharmacy.getByLabel("Expiry date").fill("2029-06-30");
   await pharmacy.getByLabel("Units received").fill("100");
+  await pharmacy.getByLabel(/^Supplier/).fill("Medline Traders");
   await pharmacy.getByRole("button", { name: "Add to the shelf" }).click();
   await done(pharmacy, "Stock added to the shelf.");
   const batch = pharmacy.getByRole("listitem").filter({ hasText: "AMX-E2E" });
-  await batch.getByText("Correct the count or write off").click();
+  await batch.getByText("Correct the count, write off or return to the supplier").click();
   await batch.getByLabel(/Change/).fill("-500");
   await batch.getByLabel("Note").fill("Typing mistake in the test");
   await batch.getByRole("button", { name: "Update count" }).click();
   await expect(batch.getByRole("alert")).toContainText("below zero");
+  // ten units go back to the supplier: off the shelf, and on the list of returns
+  await batch.getByLabel(/Change/).fill("-10");
+  await batch.getByLabel("Why").selectOption("RETURNED");
+  await batch.getByLabel("Note").fill("Damaged carton, return note RN-7");
+  await batch.getByRole("button", { name: "Update count" }).click();
+  await expect(pharmacy.getByRole("region", { name: "Returned to suppliers" }).getByText(/10 × Amoxicillin.*batch AMX-E2E.*Damaged carton, return note RN-7 \(to Medline Traders\)/)).toBeVisible();
+  await expect(pharmacy.getByRole("listitem").filter({ hasText: "AMX-E2E" }).first()).toContainText("90 left");
+  await pharmacy.getByRole("region", { name: "Returned to suppliers" }).scrollIntoViewIfNeeded();
+  await pharmacy.screenshot({ path: "test-results/evidence/supplier-return.png" });
 
   // a purchase order: written, sent, part received onto the shelf, the rest closed as not coming
   await pharmacy.getByRole("link", { name: "Purchase orders" }).click();
