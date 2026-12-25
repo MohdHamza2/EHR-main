@@ -4,7 +4,7 @@ import { rupees } from "@/lib/money";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill } from "@/components/tone";
-import { adjustStockAction, receiveStockAction } from "@/app/actions";
+import { adjustStockAction, receiveStockAction, recordSupplierCreditAction } from "@/app/actions";
 import { EXPIRY_WARNING_DAYS, stockList, supplierReturns } from "@/server/pharmacy";
 
 export const metadata = { title: "Pharmacy stock" };
@@ -59,9 +59,28 @@ export default async function StockPage() {
       {returns.length > 0 && (
         <section className="panel space-y-3" aria-labelledby="returns">
           <h2 id="returns">Returned to suppliers</h2>
-          <p className="hint">{returns.length === 50 ? "The last 50 returns" : "Every return"}, newest first. The supplier&apos;s credit for them is not tracked here.</p>
+          <p className="hint">Every return still waiting for a credit note and the latest 50 credited, newest first. Record the supplier&apos;s credit note against a return when it arrives.</p>
           <ul className="divide-y divide-border text-sm">
-            {returns.map((r) => <li key={r.id} className="py-2">{-r.change} × <span className="font-medium">{r.stockItem.name}</span> · batch {r.stockItem.batchNumber} · {r.note} <span className="text-muted-foreground">({r.byName}, {formatDateTime(r.at)})</span></li>)}
+            {returns.map((r) => (
+              <li key={r.id} className="space-y-1 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{-r.change} × <span className="font-medium">{r.stockItem.name}</span> · batch {r.stockItem.batchNumber}{r.returnedTo ? ` · to ${r.returnedTo}` : ""} · {r.note} <span className="text-muted-foreground">({r.byName}, {formatDateTime(r.at)})</span></span>
+                  {r.credit ? <Pill tone="green">credit {r.credit.number}: {rupees(r.credit.amountPaise)}, {formatDate(r.credit.receivedOn)}</Pill> : <Pill tone="amber">credit awaited</Pill>}
+                </div>
+                {!r.credit && (
+                  <details>
+                    <summary className="cursor-pointer text-xs font-medium text-primary">Record the supplier&apos;s credit note</summary>
+                    <ActionForm action={recordSupplierCreditAction.bind(null, r.id)} submit="Record credit note" variant="outline" className="mt-2">
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div><label className="label" htmlFor={`cn-${r.id}`}>Credit note number</label><input id={`cn-${r.id}`} name="number" required maxLength={60} className="field" /></div>
+                        <div><label className="label" htmlFor={`ca-${r.id}`}>Amount credited (₹)</label><input id={`ca-${r.id}`} name="amount" inputMode="decimal" required className="field" /></div>
+                        <div><label className="label" htmlFor={`cd-${r.id}`}>Date on the credit note</label><input id={`cd-${r.id}`} name="receivedOn" type="date" defaultValue={isoDay(new Date())} max={isoDay(new Date())} required className="field" /></div>
+                      </div>
+                    </ActionForm>
+                  </details>
+                )}
+              </li>
+            ))}
           </ul>
         </section>
       )}

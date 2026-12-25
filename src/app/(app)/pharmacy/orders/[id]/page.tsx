@@ -3,11 +3,11 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
 import { BRAND } from "@/lib/brand";
-import { orderNumber, rupees } from "@/lib/money";
+import { invoiceMatch, orderNumber, rupees } from "@/lib/money";
 import { formatDate } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
-import { Empty, Pill } from "@/components/tone";
-import { addOrderLineAction, closePurchaseOrderAction, receiveOrderLineAction, removeOrderLineAction, sendPurchaseOrderAction } from "@/app/actions";
+import { Callout, Empty, Pill } from "@/components/tone";
+import { addOrderLineAction, closePurchaseOrderAction, paySupplierInvoiceAction, receiveOrderLineAction, recordSupplierInvoiceAction, removeOrderLineAction, removeSupplierInvoiceAction, sendPurchaseOrderAction } from "@/app/actions";
 import { ORDER_STATUS, purchaseOrder } from "@/server/purchasing";
 
 export const metadata = { title: "Purchase order" };
@@ -21,6 +21,7 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
   });
   const draft = o.status === "DRAFT", sent = o.status === "SENT";
   const total = o.lines.reduce((n, l) => n + l.quantity * l.unitPricePaise, 0);
+  const billable = sent || o.status === "RECEIVED", m = invoiceMatch(o.lines, o.invoices), today = isoDay(new Date());
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <Link href="/pharmacy/orders" className="no-print text-sm font-medium text-primary hover:underline">← Purchase orders</Link>
@@ -88,6 +89,62 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
               </ActionForm>
             </div>
           ))}
+        </section>
+      )}
+
+      {(billable || o.invoices.length > 0) && (
+        <section className="no-print panel space-y-3" aria-labelledby="bills">
+          <h2 id="bills">Supplier&apos;s invoices</h2>
+          <p className="text-sm">What arrived, at this order&apos;s costs: <span className="font-semibold tabular-nums">{rupees(m.expected)}</span> · billed so far: <span className="font-semibold tabular-nums">{rupees(m.billed)}</span>{" "}
+            {m.unpriced > 0 ? <Pill tone="amber">{m.unpriced} line{m.unpriced === 1 ? "" : "s"} that arrived {m.unpriced === 1 ? "has" : "have"} no cost: cannot be checked</Pill>
+              : o.invoices.length === 0 ? <Pill tone="slate">no invoice recorded</Pill>
+              : m.difference === 0 ? <Pill tone="green">matches what arrived</Pill>
+              : m.difference > 0 ? <Pill tone="red">billed {rupees(m.difference)} more than arrived</Pill>
+              : <Pill tone="amber">{rupees(-m.difference)} of what arrived is not billed yet</Pill>}
+          </p>
+          <p className="hint">Compare like with like: if the costs on this order are before tax, enter the invoice amount before tax. Marking an invoice paid is a record; no money is sent from here.</p>
+          {m.unpriced === 0 && m.difference > 0 && <Callout tone="red" title="Billed for more than arrived">Check the delivery notes before paying. An invoice on this order can be marked paid only with a note saying why.</Callout>}
+          {o.invoices.length > 0 && (
+            <ul className="divide-y text-sm">
+              {o.invoices.map((v) => (
+                <li key={v.id} className="space-y-1 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span><span className="font-medium">Invoice {v.number}</span> · {formatDate(v.invoiceDate)} · <span className="tabular-nums">{rupees(v.amountPaise)}</span>{v.note ? ` · ${v.note}` : ""} <span className="text-muted-foreground">(recorded by {v.byName})</span></span>
+                    {v.paidOn ? <Pill tone="green">paid {formatDate(v.paidOn)}, {v.paidReference}</Pill> : <Pill tone="amber">not paid</Pill>}
+                  </div>
+                  {v.paidOn && v.paidNote && <p className="hint">Paid by {v.paidByName}: {v.paidNote}</p>}
+                  {!v.paidOn && (
+                    <details>
+                      <summary className="cursor-pointer text-xs font-medium text-primary">Record that invoice {v.number} was paid</summary>
+                      <ActionForm action={paySupplierInvoiceAction.bind(null, o.id, v.id)} submit="Record as paid" variant="outline" className="mt-2">
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <div><label className="label" htmlFor={`pd-${v.id}`}>Date {v.number} was paid</label><input id={`pd-${v.id}`} name="paidOn" type="date" defaultValue={today} max={today} required className="field" /></div>
+                          <div><label className="label" htmlFor={`pr-${v.id}`}>Payment reference for {v.number}</label><input id={`pr-${v.id}`} name="reference" required minLength={2} maxLength={80} className="field" placeholder="Cheque, UTR or receipt number" /></div>
+                          <div><label className="label" htmlFor={`pn-${v.id}`}>Note for {v.number} <span className="hint">(needed when the bill does not match)</span></label><input id={`pn-${v.id}`} name="note" maxLength={300} className="field" /></div>
+                        </div>
+                      </ActionForm>
+                    </details>
+                  )}
+                  {!v.paidOn && (
+                    <details>
+                      <summary className="cursor-pointer text-xs font-medium text-primary">Invoice {v.number} was entered by mistake</summary>
+                      <ActionForm action={removeSupplierInvoiceAction.bind(null, o.id, v.id)} submit="Remove invoice" variant="destructive" className="mt-2">
+                        <div><label className="label" htmlFor={`rr-${v.id}`}>Why {v.number} is being removed</label><input id={`rr-${v.id}`} name="reason" required minLength={5} maxLength={200} className="field" /></div>
+                      </ActionForm>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {billable && <ActionForm action={recordSupplierInvoiceAction.bind(null, o.id)} submit="Record invoice" variant="outline">
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div><label className="label" htmlFor="si-number">Supplier&apos;s invoice number</label><input id="si-number" name="number" required maxLength={60} className="field" /></div>
+              <div><label className="label" htmlFor="si-date">Date on the invoice</label><input id="si-date" name="invoiceDate" type="date" defaultValue={today} max={today} required className="field" /></div>
+              <div><label className="label" htmlFor="si-amount">Invoice amount (₹)</label><input id="si-amount" name="amount" inputMode="decimal" required className="field" /></div>
+              <div><label className="label" htmlFor="si-note">Note <span className="hint">(optional)</span></label><input id="si-note" name="note" maxLength={300} className="field" /></div>
+            </div>
+          </ActionForm>}
         </section>
       )}
 

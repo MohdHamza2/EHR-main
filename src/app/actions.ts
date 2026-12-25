@@ -225,6 +225,10 @@ export async function receiveOrderLineAction(id: string, lineId: string, _: S, f
   return r.ok && r.data ? { ok: true, message: r.data.complete ? "On the shelf. Everything on this order has now arrived." : "On the shelf." } : { error: r.error };
 }
 export const closePurchaseOrderAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => purchasing.closePurchaseOrder(a, id, fields(fd)), { revalidate: po(id), message: "Order closed." });
+export const recordSupplierInvoiceAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => purchasing.recordSupplierInvoice(a, id, fields(fd)), { revalidate: po(id), message: "Invoice recorded." });
+export const paySupplierInvoiceAction = async (id: string, invoiceId: string, _: S, fd: FormData): Promise<S> => attempt((a) => purchasing.paySupplierInvoice(a, invoiceId, fields(fd)), { revalidate: po(id), message: "Recorded as paid." });
+export const removeSupplierInvoiceAction = async (id: string, invoiceId: string, _: S, fd: FormData): Promise<S> => attempt((a) => purchasing.removeSupplierInvoice(a, invoiceId, fields(fd)), { revalidate: po(id), message: "Invoice removed." });
+export const recordSupplierCreditAction = async (movementId: string, _: S, fd: FormData): Promise<S> => attempt((a) => purchasing.recordSupplierCredit(a, movementId, fields(fd)), { revalidate: "/pharmacy", message: "Credit note recorded." });
 export const adjustStockAction = async (itemId: string, _: S, fd: FormData): Promise<S> => attempt((a) => pharmacy.adjustStock(a, itemId, fields(fd)), { revalidate: "/pharmacy", message: "Count updated." });
 
 // ─── Reference library ────────────────────────────────────────────────────────

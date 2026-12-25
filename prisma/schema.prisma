@@ -1605,6 +1605,8 @@ model StockMovement {
   change      Int // positive in, negative out
   reason      String // RECEIVED | DISPENSED | ADJUSTED | EXPIRED | RETURNED (to the supplier)
   note        String?
+  returnedTo  String? // RETURNED only: the supplier the units went back to
+  credit      SupplierCredit?
   byName      String
   at          DateTime  @default(now())
 
@@ -1627,7 +1629,8 @@ model PurchaseOrder {
   sentAt        DateTime?
   closedAt      DateTime?
 
-  lines PurchaseOrderLine[]
+  lines    PurchaseOrderLine[]
+  invoices SupplierInvoice[]
 
   @@index([status])
 }
@@ -1642,6 +1645,38 @@ model PurchaseOrderLine {
   unitPricePaise   Int    @default(0)
 
   @@index([purchaseOrderId])
+}
+
+// What a supplier billed for an order. It is compared with what arrived (received units at the order's cost); "paid" is
+// a record that the clinic paid, nothing is sent to a bank.
+model SupplierInvoice {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  number          String // as printed on the supplier's invoice
+  invoiceDate     DateTime
+  amountPaise     Int
+  note            String?
+  byName          String
+  createdAt       DateTime      @default(now())
+  paidOn          DateTime?
+  paidReference   String?
+  paidNote        String? // required when it was paid although it did not match what arrived
+  paidByName      String?
+
+  @@unique([purchaseOrderId, number])
+}
+
+// The supplier's credit note for stock that was returned (a StockMovement with reason RETURNED).
+model SupplierCredit {
+  id              String        @id @default(cuid())
+  stockMovementId String        @unique
+  stockMovement   StockMovement @relation(fields: [stockMovementId], references: [id])
+  number          String
+  amountPaise     Int
+  receivedOn      DateTime
+  byName          String
+  at              DateTime      @default(now())
 }
 
 // ─── Referrals ────────────────────────────────────────────────────────────────
