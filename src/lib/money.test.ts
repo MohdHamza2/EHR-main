@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { invoiceNumber, rupees, toPaise, adjustmentNumber, invoiceBalance } from "./money";
+import { invoiceNumber, rupees, toPaise, adjustmentNumber, invoiceBalance, invoiceMatch } from "./money";
 
 describe("money", () => {
   it("reads amounts exactly", () => {
@@ -31,5 +31,17 @@ describe("where an invoice stands after credit notes and refunds", () => {
   });
   it("numbers credit notes and refunds apart", () => {
     expect([adjustmentNumber("CREDIT", 7), adjustmentNumber("REFUND", 12)]).toEqual(["CN-000007", "RF-000012"]);
+  });
+});
+
+describe("a supplier's invoices against what arrived", () => {
+  const lines = [{ receivedQuantity: 6, unitPricePaise: 2000 }, { receivedQuantity: 0, unitPricePaise: 0 }]; // 4 of the first line and all of the second have not arrived
+  it("expects received units at the order's cost, not what was ordered", () => {
+    expect(invoiceMatch(lines, [])).toEqual({ expected: 12_000, billed: 0, difference: -12_000, unpriced: 0 });
+    expect(invoiceMatch(lines, [{ amountPaise: 12_000 }])).toMatchObject({ difference: 0 });
+    expect(invoiceMatch(lines, [{ amountPaise: 7_000 }, { amountPaise: 10_000 }]), "two invoices add up").toMatchObject({ billed: 17_000, difference: 5_000 });
+  });
+  it("counts lines that arrived with no cost, which cannot be checked", () => {
+    expect(invoiceMatch([...lines, { receivedQuantity: 3, unitPricePaise: 0 }], [{ amountPaise: 12_000 }])).toMatchObject({ difference: 0, unpriced: 1 });
   });
 });

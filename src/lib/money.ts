@@ -22,3 +22,13 @@ export function invoiceBalance(i: { totalPaise: number; paidPaise: number; credi
   const net = i.totalPaise - i.creditedPaise, held = i.paidPaise - i.refundedPaise;
   return { net, held, owed: Math.max(net - held, 0), refundable: Math.max(held - net, 0) };
 }
+
+/**
+ * A supplier's invoices for an order against what actually arrived: `expected` is the received units at the order's
+ * cost, `difference` is billed minus expected (more than zero: billed for more than arrived). `unpriced` counts
+ * received lines with no cost on the order, which cannot be checked.
+ */
+export function invoiceMatch(lines: { receivedQuantity: number; unitPricePaise: number }[], invoices: { amountPaise: number }[]) {
+  const expected = lines.reduce((n, l) => n + l.receivedQuantity * l.unitPricePaise, 0), billed = invoices.reduce((n, i) => n + i.amountPaise, 0);
+  return { expected, billed, difference: billed - expected, unpriced: lines.filter((l) => l.receivedQuantity > 0 && !l.unitPricePaise).length };
+}

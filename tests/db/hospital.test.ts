@@ -273,7 +273,7 @@ describe("pharmacy stock", () => {
     await expect(pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Nobody named" }), "the batch has no supplier and none was given").rejects.toThrow(/which supplier/);
     await pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Short-dated, return note RN-1", returnedTo: "Gamma Medical" });
     expect((await pharmacy.stockList(who.pharmacy)).find((s) => s.id === item.id)!.quantity).toBe(35);
-    expect((await pharmacy.supplierReturns(who.pharmacy))[0]).toMatchObject({ change: -5, note: "Short-dated, return note RN-1 (to Gamma Medical)", stockItem: { batchNumber: "CT-TEST" } });
+    expect((await pharmacy.supplierReturns(who.pharmacy))[0]).toMatchObject({ change: -5, note: "Short-dated, return note RN-1", returnedTo: "Gamma Medical", stockItem: { batchNumber: "CT-TEST" } });
     await expect(pharmacy.supplierReturns(who["dr.rao"])).rejects.toEqual(status(403));
     // The same batch arrives from two suppliers. A return says which one it went back to, the batch's own supplier is
     // only the default, and a return already recorded is not relabelled by a later delivery.
@@ -281,9 +281,9 @@ describe("pharmacy stock", () => {
     await pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Recall RN-2" });
     await pharmacy.receiveStock(who.pharmacy, { ...delivery, quantity: 5, supplier: "Beta Distributors" });
     await pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Recall RN-3", returnedTo: "Alpha Pharma" });
-    expect((await pharmacy.supplierReturns(who.pharmacy)).slice(0, 2).map((r) => r.note)).toEqual(["Recall RN-3 (to Alpha Pharma)", "Recall RN-2 (to Alpha Pharma)"]);
+    expect((await pharmacy.supplierReturns(who.pharmacy)).slice(0, 2).map((r) => `${r.note} → ${r.returnedTo}`)).toEqual(["Recall RN-3 → Alpha Pharma", "Recall RN-2 → Alpha Pharma"]);
     await pharmacy.adjustStock(who.pharmacy, item.id, { change: -1, reason: "EXPIRED", note: "Not a return", returnedTo: "Alpha Pharma" });
-    expect((await db.stockMovement.findFirstOrThrow({ where: { stockItemId: item.id }, orderBy: { at: "desc" } })).note, "the supplier is kept for returns only").toBe("Not a return");
+    expect((await db.stockMovement.findFirstOrThrow({ where: { stockItemId: item.id }, orderBy: { at: "desc" } })), "the supplier is kept for returns only").toMatchObject({ note: "Not a return", returnedTo: null });
     await db.stockItem.update({ where: { id: item.id }, data: { supplier: null } });
     await pharmacy.adjustStock(who.pharmacy, item.id, { change: 6, reason: "ADJUSTED", note: "Test: back to 40" });
   });
@@ -412,5 +412,161 @@ describe("appointment reminders", () => {
     await expect(appts.recordReminder(who.frontdesk, d.id, { outcome: "REACHED" })).rejects.toThrow(/asked not to be telephoned/);
     await db.patient.update({ where: { id: pt.arjun }, data: { noReminders: false } });
     await db.appointment.deleteMany({ where: { id: { in: [a.id, b.id, c.id, d.id] } } });
+  });
+});
+
+describe("supplier invoices and credits", () => {
+  const today = new Date().toISOString().slice(0, 10), next = new Date(Date.now() + 300 * 86_400_000).toISOString();
+  const sentOrder = async (supplier: string, line: { name: string; quantity: number; unitPrice?: string }, received: number) => {
+    const purchasing = await import("@/server/purchasing");
+    const order = await purchasing.createPurchaseOrder(who.pharmacy, { supplier });
+    await purchasing.addOrderLine(who.pharmacy, order.id, line);
+    await purchasing.sendPurchaseOrder(who.pharmacy, order.id);
+    const [l] = (await purchasing.purchaseOrder(who.pharmacy, order.id)).lines;
+    if (received) await purchasing.receiveOrderLine(who.pharmacy, l.id, { batchNumber: `B-${order.seq}`, expiresOn: next, quantity: received });
+    return order.id;
+  };
+
+  it("an invoice is matched to what arrived, cannot be entered twice, and is paid once; a bill for more than arrived needs a reason", async () => {
+    const purchasing = await import("@/server/purchasing"), { invoiceMatch } = await import("@/lib/money");
+    const before = await purchasing.supplierAccount(who.pharmacy);
+    const draft = await purchasing.createPurchaseOrder(who.pharmacy, { supplier: "Ledger Pharma" });
+    await expect(purchasing.recordSupplierInvoice(who.pharmacy, draft.id, { number: "LP-1", invoiceDate: today, amount: "10" }), "not before the order is sent").rejects.toEqual(status(409));
+    const o1 = await sentOrder("Ledger Pharma", { name: "Billotol 10 mg tablet", quantity: 10, unitPrice: "20" }, 6); // 6 of 10 arrived: 120.00 expected
+    for (const actor of [who.frontdesk, who.admin, who["dr.rao"]]) {
+      await expect(purchasing.recordSupplierInvoice(actor, o1, { number: "LP-100", invoiceDate: today, amount: "120" })).rejects.toEqual(status(403));
+      await expect(purchasing.supplierAccount(actor)).rejects.toEqual(status(403));
+    }
+    await expect(purchasing.recordSupplierInvoice(who.pharmacy, o1, { number: "LP-100", invoiceDate: today, amount: "about 120" })).rejects.toThrow(/invoice total/);
+    await expect(purchasing.recordSupplierInvoice(who.pharmacy, o1, { number: "LP-100", invoiceDate: "2099-01-01", amount: "120" })).rejects.toThrow(/future/);
+    const inv = await purchasing.recordSupplierInvoice(who.pharmacy, o1, { number: "LP-100", invoiceDate: today, amount: "120" });
+    await expect(purchasing.recordSupplierInvoice(who.pharmacy, o1, { number: "lp-100", invoiceDate: today, amount: "120" }), "the same number in other letters").rejects.toEqual(status(409));
+    const o2 = await sentOrder("LEDGER PHARMA", { name: "Billotol 10 mg tablet", quantity: 5, unitPrice: "20" }, 0);
+    await expect(purchasing.recordSupplierInvoice(who.pharmacy, o2, { number: "LP-100", invoiceDate: today, amount: "100" }), "the same supplier's invoice on another order").rejects.toEqual(status(409));
+    await purchasing.recordSupplierInvoice(who.pharmacy, o2, { number: "LP_100", invoiceDate: today, amount: "1" }); // "_" is a letter here, not a wildcard
+    const other = await sentOrder("Other Traders", { name: "Billotol 10 mg tablet", quantity: 5, unitPrice: "20" }, 0);
+    await purchasing.recordSupplierInvoice(who.pharmacy, other, { number: "LP-100", invoiceDate: today, amount: "1" }); // another supplier may use the same number
+    let o = await purchasing.purchaseOrder(who.pharmacy, o1);
+    expect(invoiceMatch(o.lines, o.invoices)).toEqual({ expected: 12_000, billed: 12_000, difference: 0, unpriced: 0 });
+    expect(await purchasing.supplierAccount(who.pharmacy)).toMatchObject({ unpaidCount: before.unpaidCount + 3, unpaidPaise: before.unpaidPaise + 12_200 });
+
+    await expect(purchasing.paySupplierInvoice(who["dr.rao"], inv.id, { paidOn: today, reference: "UTR-1" })).rejects.toEqual(status(403));
+    await expect(purchasing.paySupplierInvoice(who.pharmacy, inv.id, { paidOn: today, reference: "" })).rejects.toThrow(/payment reference/);
+    const both = await Promise.allSettled([1, 2].map((n) => purchasing.paySupplierInvoice(who.pharmacy, inv.id, { paidOn: today, reference: `UTR-${n}` })));
+    expect(both.filter((x) => x.status === "fulfilled"), "two people paying at once: one payment").toHaveLength(1);
+    await expect(purchasing.paySupplierInvoice(who.pharmacy, inv.id, { paidOn: today, reference: "UTR-3" })).rejects.toEqual(status(409));
+
+    // a second invoice takes the order past what arrived: paying it needs a note
+    const extra = await purchasing.recordSupplierInvoice(who.pharmacy, o1, { number: "LP-101", invoiceDate: today, amount: "50" });
+    await expect(purchasing.paySupplierInvoice(who.pharmacy, extra.id, { paidOn: today, reference: "UTR-4" })).rejects.toThrow(/₹50.00 more than what arrived/);
+    await purchasing.paySupplierInvoice(who.pharmacy, extra.id, { paidOn: today, reference: "UTR-4", note: "Advance for the four still to come" });
+    o = await purchasing.purchaseOrder(who.pharmacy, o1);
+    expect(o.invoices.map((x) => [x.number, !!x.paidOn, x.paidNote])).toEqual([["LP-100", true, null], ["LP-101", true, "Advance for the four still to come"]]);
+    const logged = (await db.auditEvent.findMany({ where: { resourceId: o1, action: { startsWith: "purchase.invoice" } }, orderBy: { id: "asc" } })).map((e) => `${e.action} ${e.outcomeDescription}`);
+    expect(logged.filter((l) => l.startsWith("purchase.invoice "))).toHaveLength(2);
+    expect(logged.some((l) => /purchase\.invoice\.pay LP-101: ₹50\.00, UTR-4; paid although it did not match/.test(l))).toBe(true);
+
+    // a line that arrived with no cost on the order cannot be checked: the same rule
+    const blind = await sentOrder("Ledger Pharma", { name: "Nocostamol 5 mg tablet", quantity: 3 }, 1);
+    const b = await purchasing.recordSupplierInvoice(who.pharmacy, blind, { number: "LP-200", invoiceDate: today, amount: "9" });
+    await expect(purchasing.paySupplierInvoice(who.pharmacy, b.id, { paidOn: today, reference: "UTR-5" })).rejects.toThrow(/no cost on the order/);
+  });
+
+  it("the same invoice cannot get in twice by timing, spacing or odd characters; a mistyped one is removed before it is paid", async () => {
+    const purchasing = await import("@/server/purchasing");
+    const a = await sentOrder("Race Traders", { name: "Racetamol 5 mg tablet", quantity: 10, unitPrice: "1" }, 10);
+    const b = await sentOrder("Race  Traders ", { name: "Racetamol 5 mg tablet", quantity: 10, unitPrice: "1" }, 10); // the same supplier, typed with other spacing
+    const inv = (id: string, number: string) => purchasing.recordSupplierInvoice(who.pharmacy, id, { number, invoiceDate: today, amount: "10" });
+    const one = await Promise.allSettled([inv(a, "RT-1"), inv(a, "rt-1"), inv(b, "RT-1"), inv(b, " rt-1 ")]);
+    expect(one.filter((x) => x.status === "fulfilled"), "four people at the same moment, two orders: one invoice").toHaveLength(1);
+    for (const x of one.filter((x) => x.status === "rejected")) expect((x as PromiseRejectedResult).reason).toEqual(status(409));
+    // an odd space from a pasted name or number (a non-breaking space) is still a space
+    const n = await sentOrder("Race\u00a0Traders", { name: "Racetamol 5 mg tablet", quantity: 10, unitPrice: "1" }, 10);
+    await expect(inv(n, "RT-1")).rejects.toEqual(status(409));
+    await inv(n, "RT 77");
+    await expect(inv(b, "rt\u00a0 77")).rejects.toEqual(status(409));
+    await inv(a, "RT\\12%"); // a backslash and a percent sign are ordinary letters
+    await expect(inv(b, "rt\\12%")).rejects.toEqual(status(409));
+    await inv(b, "RT\\129"); // and are not patterns that match something else
+    await expect(purchasing.recordSupplierInvoice(who.pharmacy, a, { number: "RT-BIG", invoiceDate: today, amount: "99999999.99" })).rejects.toThrow(/too large/);
+
+    // a typo: 12500 entered for 125. It is removed with a reason, and the number can be entered again.
+    const wrong = await purchasing.recordSupplierInvoice(who.pharmacy, a, { number: "RT-2", invoiceDate: today, amount: "12500" });
+    expect((await purchasing.purchaseOrders(who.pharmacy)).orders.find((o) => o.id === a)!.invoices.length, "the list shows what is still to pay").toBeGreaterThan(0);
+    await expect(purchasing.removeSupplierInvoice(who["dr.rao"], wrong.id, { reason: "Typed wrongly" })).rejects.toEqual(status(403));
+    await expect(purchasing.removeSupplierInvoice(who.pharmacy, wrong.id, { reason: "x" })).rejects.toThrow(/why/);
+    await purchasing.removeSupplierInvoice(who.pharmacy, wrong.id, { reason: "Typed 12500 for 125" });
+    await expect(purchasing.removeSupplierInvoice(who.pharmacy, wrong.id, { reason: "Typed wrongly" })).rejects.toEqual(status(404));
+    expect((await db.auditEvent.findMany({ where: { action: "purchase.invoice.remove", resourceId: a } })).map((e) => e.outcomeDescription), "the log says which invoice went").toEqual(["RT-2: ₹12,500.00 removed: Typed 12500 for 125"]);
+    const right = await purchasing.recordSupplierInvoice(who.pharmacy, a, { number: "RT-2", invoiceDate: today, amount: "125" });
+    // removing and paying at the same moment: exactly one happens, and a paid invoice stays
+    const both = await Promise.allSettled([purchasing.paySupplierInvoice(who.pharmacy, right.id, { paidOn: today, reference: "UTR-R1", note: "More than arrived: advance" }), purchasing.removeSupplierInvoice(who.pharmacy, right.id, { reason: "Entered twice" })]);
+    expect(both.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect([404, 409], "the one that lost is told plainly, not with a crash").toContain((both.find((x) => x.status === "rejected") as PromiseRejectedResult).reason.status);
+    const gone = await purchasing.recordSupplierInvoice(who.pharmacy, b, { number: "RT-4", invoiceDate: today, amount: "1" });
+    const twice = await Promise.allSettled([1, 2].map(() => purchasing.removeSupplierInvoice(who.pharmacy, gone.id, { reason: "Entered twice" })));
+    expect(twice.map((x) => (x.status === "rejected" ? x.reason.status : 200)).sort(), "two people removing it: the second is told it is gone, not that it is paid").toEqual([200, 404]);
+    const paid = await purchasing.recordSupplierInvoice(who.pharmacy, b, { number: "RT-3", invoiceDate: today, amount: "1" });
+    await purchasing.paySupplierInvoice(who.pharmacy, paid.id, { paidOn: today, reference: "UTR-R2", note: "Part of the order" });
+    await expect(purchasing.removeSupplierInvoice(who.pharmacy, paid.id, { reason: "Entered twice" }), "a paid invoice is not removed").rejects.toEqual(status(409));
+    // an invoice stays on an order that is closed afterwards, and no new one is added to a cancelled order
+    const c = await sentOrder("Race Traders", { name: "Racetamol 5 mg tablet", quantity: 10, unitPrice: "1" }, 0);
+    await inv(c, "RT-9");
+    await purchasing.closePurchaseOrder(who.pharmacy, c, { reason: "Supplier closed down" });
+    const closed = await purchasing.purchaseOrder(who.pharmacy, c);
+    expect([closed.status, closed.invoices.map((x) => x.number)]).toEqual(["CANCELLED", ["RT-9"]]);
+    await expect(inv(c, "RT-10")).rejects.toEqual(status(409));
+  });
+
+  it("a return waits for the supplier's credit note, which is recorded once", async () => {
+    const purchasing = await import("@/server/purchasing"), pharmacy = await import("@/server/pharmacy");
+    const [ret] = await pharmacy.supplierReturns(who.pharmacy), before = await purchasing.supplierAccount(who.pharmacy);
+    expect(ret.credit).toBeNull();
+    const delivered = await db.stockMovement.findFirstOrThrow({ where: { reason: "RECEIVED" } });
+    await expect(purchasing.recordSupplierCredit(who.pharmacy, delivered.id, { number: "CN-9", amount: "12.50", receivedOn: today }), "a delivery is not a return").rejects.toEqual(status(404));
+    await expect(purchasing.recordSupplierCredit(who.frontdesk, ret.id, { number: "CN-9", amount: "12.50", receivedOn: today })).rejects.toEqual(status(403));
+    await expect(purchasing.recordSupplierCredit(who.pharmacy, ret.id, { number: "CN-9", amount: "0", receivedOn: today })).rejects.toThrow(/amount credited/);
+    const twice = await Promise.allSettled([1, 2].map(() => purchasing.recordSupplierCredit(who.pharmacy, ret.id, { number: "CN-9", amount: "12.50", receivedOn: today })));
+    expect(twice.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect((await pharmacy.supplierReturns(who.pharmacy)).find((r) => r.id === ret.id)!.credit).toMatchObject({ number: "CN-9", amountPaise: 1250 });
+    expect((await purchasing.supplierAccount(who.pharmacy)).creditsAwaited).toBe(before.creditsAwaited - 1);
+    expect(await db.auditEvent.count({ where: { action: "stock.return.credit", resourceId: ret.id } })).toBe(1);
+  });
+
+  it("a return still waiting stays on the list behind any number of newer ones; a payment that finds its invoice removed says so", async () => {
+    const purchasing = await import("@/server/purchasing"), pharmacy = await import("@/server/pharmacy");
+    const item = await db.stockItem.findFirstOrThrow();
+    const move = (at: Date) => db.stockMovement.create({ data: { stockItemId: item.id, change: -1, reason: "RETURNED", note: "List test", returnedTo: "List Traders", byName: "List test", at } });
+    const old = await move(new Date("2020-01-01")), newer = await Promise.all(Array.from({ length: 51 }, () => move(new Date())));
+    await db.supplierCredit.createMany({ data: newer.map((m, n) => ({ stockMovementId: m.id, number: `LT-${n}`, amountPaise: 100, receivedOn: new Date(), byName: "List test" })) });
+    const list = await pharmacy.supplierReturns(who.pharmacy);
+    expect(list.some((r) => r.id === old.id), "the old return with no credit is still listed").toBe(true);
+    expect(list.filter((r) => r.credit).length, "credited ones stop at the latest 50").toBe(50);
+    await db.supplierCredit.deleteMany({ where: { stockMovementId: { in: newer.map((m) => m.id) } } });
+    await db.stockMovement.deleteMany({ where: { id: { in: [old.id, ...newer.map((m) => m.id)] } } });
+
+    // the payment waits for the order while someone else removes the invoice: it is told the invoice is gone
+    const order = await sentOrder("Wait Traders", { name: "Waitamol 5 mg tablet", quantity: 5, unitPrice: "1" }, 5);
+    const inv = await purchasing.recordSupplierInvoice(who.pharmacy, order, { number: "WT-1", invoiceDate: today, amount: "5" });
+    let pay!: Promise<unknown>;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "PurchaseOrder" WHERE id = ${order} FOR UPDATE`;
+      pay = purchasing.paySupplierInvoice(who.pharmacy, inv.id, { paidOn: today, reference: "UTR-W1" }).then(() => "paid", (e) => e.status);
+      await new Promise((r) => setTimeout(r, 400)); // the payment has read the invoice and is waiting for the order
+      await tx.supplierInvoice.delete({ where: { id: inv.id } });
+    });
+    expect(await pay).toBe(404);
+  });
+
+  it("the upgrade moves the supplier of an older return out of its note", async () => {
+    const { readFileSync } = await import("node:fs");
+    const sql = readFileSync("prisma/migrations/20270105090000_supplier_invoices_credits/migration.sql", "utf8").match(/UPDATE "StockMovement"[\s\S]*?;/)![0];
+    const item = await db.stockItem.findFirstOrThrow();
+    const row = (reason: string, note: string) => db.stockMovement.create({ data: { stockItemId: item.id, change: -1, reason, note, byName: "Upgrade test" } });
+    const rows = [await row("RETURNED", "Damaged carton (to Alpha Pharma)"), await row("RETURNED", "Sent back (to check) (to Beta (India))"), await row("RETURNED", "No supplier was kept"), await row("ADJUSTED", "Moved (to the back shelf)")];
+    await db.$executeRawUnsafe(sql);
+    const found = await db.stockMovement.findMany({ where: { id: { in: rows.map((r) => r.id) } } }), after = rows.map((r) => found.find((f) => f.id === r.id)!);
+    expect(after.map((r) => [r.note, r.returnedTo])).toEqual([["Damaged carton", "Alpha Pharma"], ["Sent back (to check)", "Beta (India)"], ["No supplier was kept", null], ["Moved (to the back shelf)", null]]);
+    await db.stockMovement.deleteMany({ where: { id: { in: rows.map((r) => r.id) } } });
   });
 });
