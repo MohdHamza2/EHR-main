@@ -8,7 +8,7 @@ Researched on 23 December 2026 from the publishers' own pages. Sizes and version
 
 ---
 
-## 1. Speech-to-text model (for dictation): done for English, Hindi and Telugu not yet measured
+## 1. Speech-to-text model (for dictation): done for English; Hindi readable, Telugu not usable with this model
 
 **Your decision (24 December 2026).** Whisper `large-v3-turbo`, quantised q5_0, run locally with `whisper.cpp`.
 
@@ -18,8 +18,11 @@ Researched on 23 December 2026 from the publishers' own pages. Sizes and version
 | --- | --- | --- |
 | `whisper-bin-x64.zip` (release b5907, the build for a PC without a graphics card) | https://github.com/ggml-org/whisper.cpp/releases | 9.2 MB |
 | `ggml-large-v3-turbo-q5_0.bin` | https://huggingface.co/ggerganov/whisper.cpp | 574 MB |
+| `test-audio-fleurs\` : 10 Hindi and 10 Telugu recordings with their words, `ATTRIBUTION.txt` (approved 25 December 2026) | https://huggingface.co/datasets/google/fleurs (validation split, first ten rows of each language) | 14 MB (I had estimated a few MB; the recordings are stored uncompressed) |
 
-Both are MIT licensed and needed no account. Audio stays on the machine.
+The runtime and the model are MIT licensed; the FLEURS recordings are CC BY 4.0 (Google Research). None needed an account. Audio stays on the machine.
+
+**Measured on those recordings (25 December 2026):** with the language chosen, Hindi 30% of words wrong and readable; Telugu 90% of words wrong and not usable. Details in [AI.md](AI.md). A better Telugu model would be a new download and needs your approval when I propose one.
 
 **What changed in Sanativa.** The browser now turns a recording into plain 16 kHz WAV before sending it, so the speech server needs no converter (no ffmpeg). The notes screen has a "Language spoken" choice. Speech has its own time limit of five minutes.
 

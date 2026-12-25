@@ -5,6 +5,7 @@
 ### Added
 
 - **Stock returned to a supplier.** On a batch, the count form has a third reason, "Returned to the supplier". It takes the units off the shelf (a return must be a minus number and cannot take the shelf below zero) and the stock page lists the last 50 returns with batch, supplier, note, who and when. The supplier's credit for a return is not tracked. Database and browser tests; no database change.
+- **Hindi and Telugu dictation measured, and the result shown where the clinician dictates.** Ten Hindi and ten Telugu public recordings (Google FLEURS, CC BY 4.0, kept outside the repository) went through the local Whisper model. With the language chosen: Hindi 30% of words wrong (14% of characters), Telugu 90% (68%). Left to guess, the model wrote 2 of 10 Hindi clips in Urdu script and all 10 Telugu clips in Tamil script. The dictation control now says to choose the language, warns that Telugu is poorly recognised, and says Hindi needs reading before saving. The measuring script prints a character error rate beside the word error rate (unit test). Twenty read-aloud recordings is a small sample and none is clinical speech.
 
 ## 1.8.0 (24 December 2026): reminder calls for tomorrow's appointments
 

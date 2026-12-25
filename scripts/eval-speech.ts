@@ -6,11 +6,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { audioType, transcribe } from "@/lib/ai/speech";
-import { wordErrorRate } from "@/lib/ai/wer";
+import { charErrorRate, wordErrorRate } from "@/lib/ai/wer";
 
 const folder = process.argv[2];
 if (!folder) { console.error("Give the folder that holds reference.tsv and the recordings."); process.exit(1); }
-const totals: Record<string, { sum: number; n: number }> = {};
+const totals: Record<string, { sum: number; chars: number; n: number }> = {};
 let failed = 0;
 async function main() {
   for (const line of readFileSync(join(folder, "reference.tsv"), "utf8").split(/\r?\n/).filter((l) => l.trim())) {
@@ -22,13 +22,13 @@ async function main() {
       const started = Date.now();
       const text = await transcribe(audio, kind, hint).then((r) => r.text, (e: Error) => { console.log(`  ${hint ? "hint " + hint : "no hint"}: FAILED, not scored: ${e.message}`); failed++; return null; });
     if (text === null) continue;
-      const wer = wordErrorRate(said, text), key = `${language ?? "en"}${hint ? ", language given" : ", language not given"}`;
-      (totals[key] ??= { sum: 0, n: 0 }).sum += wer;
-      totals[key].n++;
-      console.log(`  ${hint ? "hint " + hint : "no hint"}: ${text}\n    word error rate ${(wer * 100).toFixed(0)}%, ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      const wer = wordErrorRate(said, text), cer = charErrorRate(said, text), key = `${language ?? "en"}${hint ? ", language given" : ", language not given"}`;
+      const t = (totals[key] ??= { sum: 0, chars: 0, n: 0 });
+      t.sum += wer; t.chars += cer; t.n++;
+      console.log(`  ${hint ? "hint " + hint : "no hint"}: ${text}\n    word error rate ${(wer * 100).toFixed(0)}%, character error rate ${(cer * 100).toFixed(0)}%, ${((Date.now() - started) / 1000).toFixed(1)} s`);
     }
   }
-  for (const [key, t] of Object.entries(totals)) console.log(`MEAN ${key}: ${((t.sum / t.n) * 100).toFixed(0)}% over ${t.n} recordings`);
+  for (const [key, t] of Object.entries(totals)) console.log(`MEAN ${key}: words ${((t.sum / t.n) * 100).toFixed(0)}%, characters ${((t.chars / t.n) * 100).toFixed(0)}% over ${t.n} recordings`);
   if (failed) console.log(`${failed} transcription(s) FAILED and are in no mean above.`);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

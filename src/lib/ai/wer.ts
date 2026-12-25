@@ -2,8 +2,12 @@
 export const words = (s: string) => s.normalize("NFC").toLowerCase().replace(/[\u200c\u200d]/g, "").replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
 
 /** Word error rate: the fewest word substitutions, insertions and deletions that turn the transcript into the reference, over the reference length. 0 is perfect; it can exceed 1. */
-export function wordErrorRate(reference: string, transcript: string): number {
-  const r = words(reference), h = words(transcript);
+export const wordErrorRate = (reference: string, transcript: string) => errorRate(words(reference), words(transcript));
+
+/** Character error rate: the same count over letters and vowel signs, spaces ignored. Fairer than words where one long word carries a phrase (Telugu) or a word has two accepted spellings. */
+export const charErrorRate = (reference: string, transcript: string) => errorRate([...words(reference).join("")], [...words(transcript).join("")]);
+
+function errorRate(r: string[], h: string[]): number {
   if (!r.length) return h.length ? 1 : 0;
   let row = Array.from({ length: h.length + 1 }, (_, j) => j);
   for (let i = 1; i <= r.length; i++) {
