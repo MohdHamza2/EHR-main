@@ -1,6 +1,6 @@
 # Status
 
-What is finished, how it was checked, and what is still open. Updated 24 December 2026 for version 1.8.0 (branch `feat/reminders-care-continuity`).
+What is finished, how it was checked, and what is still open. Updated 26 December 2026 for version 1.9.0 (branch `feat/supplier-invoices-credits`).
 
 "Checked" always means it was actually run, on the development machine, against fictional data, plus (since 1.6) 31 openly licensed, de-identified sample scans for the DICOM reader. Nothing here has been used with real patients, and no compliance or certification is claimed.
 
@@ -20,7 +20,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | Unknown medicine names | the prescriber is asked what it contains and whether it is high-alert; "No" needs the ingredient; a published high-alert class cannot be answered away; on a ward an unclassified name needs a second check | unit, database and browser tests |
 | Clinic medicine list | brand and local names with their ingredients and a high-alert mark, kept by pharmacists and physicians, audited; a corrected entry changes how earlier prescriptions are handled; CSV import script | database test; browser test adds a name; access test for every role. The import script was not run on a real list. |
 | Laboratory | orders, bench queue, collection, entry, critical flags, HL7 result import by paste or by an outside system, conversion of listed units with the original kept; since 1.6 a message carrying several orders files each result under its own order, and a result for an order the app does not know is kept as unfiled | unit, database and browser tests; unit and database tests with two- and three-order messages |
-| Pharmacy | hand-over list, repeat safety check, one hand-over per prescription, stock batches with expiry and reorder level, deliveries and corrections; since 1.7 purchase orders: written, sent, received against onto the shelf (never more than ordered, two people at once take turns), closed short or cancelled with a reason, and a list of low medicines on no open order | unit, database and browser tests |
+| Pharmacy | hand-over list, repeat safety check, one hand-over per prescription, stock batches with expiry and reorder level, deliveries and corrections; since 1.7 purchase orders: written, sent, received against onto the shelf (never more than ordered, two people at once take turns), closed short or cancelled with a reason, and a list of low medicines on no open order; since 1.9 stock returned to a supplier (naming the supplier), the supplier's credit note recorded against each return, and a supplier's invoice recorded against its order, compared with what arrived, never entered twice, paid once with a reference (with a reason when it does not match), removed with a reason before payment | unit, database and browser tests |
 | Wards and stays | ward and bed set-up, bed board with NEWS2 and overdue observations, admit, move, discharge with a signed summary | database tests including two admissions racing for one bed; browser test |
 | Medicines round | due, overdue and early doses from the prescription's fields (fixed times of day) or its words; given, held, refused; allergy stop on the ingredients of a brand and on every alert; single dose once, across stays; a course of N days stops being due; doses due on the bed board; since 1.6 each fixed time is its own slot, so a missed dose stays on the round as overdue until it is given, held or refused, and cannot be recorded twice | unit tests of the timing rules; database tests; browser test of a round; unit and database tests of missed and repeated slots; browser test |
 | Second check for high-alert medicines | insulin, anticoagulants, opioids, methotrexate and chemotherapy, anaesthetics, epidural and intrathecal routes, and injected potassium, magnesium, calcium, digoxin, sedatives and aminoglycosides (also when no route is written) are marked; brand names the rules map count; a different person must confirm from their own sign-in; a check is used once | unit tests, including that every opioid and anticoagulant the safety rules know is on the list; database and browser tests |
@@ -74,18 +74,18 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | Hindi and other languages | Hindi output was read by the developer, not a fluent clinician; five other languages were not reviewed. |
 | Two-step sign-in and recovery codes | Covered by unit tests; the recovery-code sign-in has not been driven through a browser test. The browser tests run with enforcement off, as they did before it became the default. |
 
-## Test results on 24 December 2026
+## Test results on 26 December 2026
 
 | Check | Result |
 | --- | --- |
-| `npm run check` (lint, types, unit tests) | clean, 367 tests passing |
-| `bash scripts/test-db.sh` | 70 of 70 on a freshly created, migrated and seeded database |
-| `npm run test:e2e` | 40 of 40 in Chrome against the production build of the 1.8.0 code. One earlier run failed in the new test itself (two fields labelled "Time" on the page), corrected |
-| `bash scripts/test-upgrade.sh` | the 1.8 migration applied to a copy of the data on the 1.7 schema (1,436 rows, 8 accounts): no row lost or added, every prescription reads as before, nobody locked out |
+| `npm run check` (lint, types, unit tests) | clean, 370 tests passing |
+| `bash scripts/test-db.sh` | 74 of 74 on a freshly created, migrated and seeded database. One earlier run failed in the new code itself (a bill that could not be checked was refused with the wrong reason); fixed and rerun. |
+| `npm run test:e2e` | 40 of 40 in Chrome against the production build of the final 1.9.0 code, including recording, removing and paying a supplier's invoice and recording a credit note |
+| `bash scripts/test-upgrade.sh` | the 1.9 migration applied to a copy of the data on the 1.8 schema (1,534 rows, 8 accounts): no row lost or added, prescriptions unchanged, foreign keys hold |
 | `npm run build` | succeeds |
-| `scripts/smoke.mjs` | 105 of 105, run again on the 1.8.0 build |
-| Docker (run again for 1.8.0) | image built; all 21 migrations applied on an empty database; app and database healthy; first administrator created; a staff page without sign-in redirects; removed afterwards. Nobody signed in to the containerised app this time |
-| `scripts/backup.sh` (run again for 1.8.0) | encrypted backup restored cleanly (21 migrations, audit receipt beside it) |
+| `scripts/smoke.mjs` | 105 of 105 on the final 1.9.0 build |
+| Docker (run again for 1.9.0) | image built; all 22 migrations applied on an empty database; app and database healthy; first administrator created; a staff page without sign-in redirects; removed afterwards. Nobody signed in to the containerised app this time |
+| `scripts/backup.sh` (run again for 1.9.0) | encrypted backup restored cleanly (22 migrations, audit receipt beside it) |
 | AI handover draft | run once with qwen3:8b on a fictional stay: 35 seconds, situation-background-assessment-recommendation form, times on the clinic's clock, one unsupported statement removed by the evidence check. One run is not a measurement of quality. |
 | `npm audit` | 0 known vulnerabilities |
 | Page timings in the browser test | main screens answered in 17 to 41 ms and loaded in under 100 ms, one user, local machine |
@@ -96,6 +96,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 | Security review of the 1.5.0 code | 16 findings, none critical: 13 fixed, 1 partly, 2 open and documented; one more found by the browser tests and fixed; see [SECURITY.md](SECURITY.md) |
 | Review of the 1.6.0 code | two independent reviewers. Security: 10 findings (1 high, 4 medium, 5 low), all fixed. Correctness: findings fixed except one limit, closed in 1.7 (a dose charted late now carries the time it was given). A third reviewer read the fixes themselves (7 more findings) and a fourth read those fixes (3 more); all fixed; see [SECURITY.md](SECURITY.md) |
 | Review of the 1.7.0 code | one independent reviewer on the whole change: 8 findings (3 high, 5 medium), all fixed. A second on the fixes: 5 more (1 of them on the screen), all fixed. A third on those: 3 more (1 high: a name with "%" filed under another strength), all fixed; nobody independent has read those last three fixes; see [SECURITY.md](SECURITY.md) |
+| Review of the 1.9.0 code | one independent reviewer on supplier invoices and credit notes: 6 findings (an invoice vanished from view when its order was cancelled; the same invoice could get in twice at the same moment; spacing got past the duplicate check; a mistyped invoice could not be corrected; older returns waiting for credit dropped off the list; an over-large amount gave an error page), all fixed with tests. A second reviewer on the fixes: 4 more (a clash between paying and removing gave a crash message; an unusual space character got past the duplicate check; the removal log did not name the invoice; a wrong hint), all fixed with tests. A third reviewer read those four fixes and found no fault in the code; it found three fixes with no test that would fail without them, and those tests were added. Nobody independent has read the added tests. |
 | Review of the 1.8.0 code | one independent reviewer on reminder calls: 4 findings (the count included patients with no number; two desks could both record a call; a missing wording in the patient's access log; the note could not be typed in), all fixed. A second reviewer confirmed the four fixes and found one fault in the new form (an outcome was preselected), fixed; nobody independent has read that last one-line fix |
 | Dictation with the real model | one recording sent from Chrome through the app to the local Whisper server: the right words in the note box in 11 seconds |
 | Real scans | `scripts/check-dicom-samples.ts`: 22 de-identified scans and 4 library files read; 5 files in forms the viewer does not read refused with the reason |
@@ -108,7 +109,7 @@ What is finished, how it was checked, and what is still open. Updated 24 Decembe
 - A screen reader used by a person; browsers other than Chrome; printing.
 - Phone usability by real staff (only that pages fit the screen).
 - An upgrade of a real installation. The four 1.7 migrations were applied to a copy of the development database on the 1.6 schema (1,387 rows, checked unchanged) and to empty databases; older versions were not.
-- Docker: nobody signed in to the containerised app (1.8.0 run: built, 21 migrations on an empty database, healthy, first administrator created, removed afterwards).
+- Docker: nobody signed in to the containerised app (1.9.0 run: built from the final code, 22 migrations on an empty database, healthy, a staff page without sign-in redirects, first administrator created, removed afterwards).
 - Refunds: nothing is sent to a bank or payment provider; a refund is a record that the money went back. No accountant has reviewed the credit-note and refund rules.
 
 ## Known limitations

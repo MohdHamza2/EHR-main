@@ -150,3 +150,29 @@ This is a first check, not an accuracy figure for a clinic: six synthetic senten
 **Built and tested on synthetic files only.** The importer has not seen a real release; the first real run is the dry run in step 3.
 
 **Until then** nothing is blocked: the pharmacist adds names by hand as they come up, each addition is logged, and unknown names stay safe by default.
+
+## 6. A speech model for Telugu (AI4Bharat IndicConformer): needs you, nothing downloaded
+
+**Why.** Whisper, the model in use, got about 9 Telugu words in 10 wrong on test recordings (item 1). AI4Bharat's IndicConformer is trained for Indian languages and is the candidate to try.
+
+**What I checked on 26 December 2026**, without an account, from Hugging Face's public record of each model:
+
+| Model | Licence tag | Access | Size |
+| --- | --- | --- | --- |
+| `ai4bharat/indic-conformer-600m-multilingual` (22 languages, ONNX files) | MIT | gated: Hugging Face asks you to sign in and agree to share your contact details with the authors before any file, even the description page, can be read | about 2.6 GB |
+| `ai4bharat/indicconformer_stt_te_hybrid_ctc_rnnt_large` (Telugu only, NVIDIA NeMo file) | MIT | gated in the same way | about 1.6 GB |
+
+I could not read the model's own description or any further terms, because they are behind that gate. So I have **not** confirmed that MIT is the only condition.
+
+**Why this needs you.** Agreeing to an access condition and sharing contact details is an acceptance in your name. I will not do it, and I will not use your Hugging Face sign-in to do it.
+
+**If you want to try it:**
+1. Sign in at https://huggingface.co and open https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual .
+2. Read what the page asks you to agree to. If you agree, press the button to get access (approval is automatic).
+3. Read the description page for any conditions beyond MIT, and tell me what it says about use.
+4. Download the files yourself from the "Files" tab into `Downloads\sanativa-speech\indic-conformer` (about 2.6 GB), or tell me you have access and want me to plan the download with you.
+
+**What I would then build (not built now).** The model does not run under `whisper.cpp`. It needs Python with `onnxruntime` and a small local server that offers the same `/v1/audio/transcriptions` address the app already calls, so nothing in the app changes except `AI_STT_URL`. I would measure it on the same 10 Telugu and 10 Hindi recordings before recommending it. Until then the dictation control keeps its warnings: Hindi must be read before saving; Telugu from Whisper is not usable and should be retyped.
+
+**Cost.** Free. No account of yours is charged. Disk: about 2.6 GB plus Python packages.
+

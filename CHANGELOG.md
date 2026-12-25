@@ -1,8 +1,25 @@
 # Changelog
 
-## Unreleased (branch `feat/supplier-returns`)
+## 1.9.0 (26 December 2026): supplier invoices checked against what arrived, and credit notes for returns
 
 ### Added
+
+- **A supplier's invoice is checked against what arrived.** On a sent purchase order the pharmacist records the supplier's invoice (number, date, amount). The page compares everything billed on the order with what actually arrived at the order's costs and says which it is: matches, billed for more than arrived, part not billed yet, or cannot be checked because a line that arrived has no cost. An invoice is then recorded as paid with a date and a payment reference. When the order is billed for more than arrived, or cannot be checked, it is paid only with a note saying why, and the audit log marks that payment. "Paid" is a record: nothing is sent to a bank, and one person records and pays (a listed shortcut).
+- **The same invoice cannot be entered twice.** The same number from the same supplier is refused on any of that supplier's orders, whatever the capitals or spacing, and when two people enter it at the same moment only one gets in (database test with four at once).
+- **An invoice entered by mistake is removed, with a reason, before it is paid.** The audit log keeps its number, amount and the reason. A paid invoice cannot be removed or paid again.
+- **The supplier's credit note is recorded against a return.** Each return on the stock page shows "credit awaited" until the credit note (number, amount, date) is recorded, once. Every return still waiting stays on the list however old it is.
+- **What is owed at a glance.** The purchase orders page shows how many supplier invoices are unpaid and their total, how many returns still wait for a credit note, and marks each order that has an invoice to pay (older orders with an unpaid invoice stay on the list).
+- **A return's supplier has its own field.** It was kept at the end of the note in the previous change; the upgrade moves it out of the notes of existing returns (tested on notes with brackets of their own).
+
+### Found by review and fixed before release
+
+Two independent reviewers read this change. The first found six faults and the second, reading the fixes, four more; all are fixed, and each has a test except one wording fix. A third reviewer found no fault in the final code but found that three of those fixes had no test that would fail without them; those tests were added (51 newer returns in front of one still waiting; an invoice on a cancelled order, in the browser; a payment that waits while its invoice is removed). The ones that mattered: an invoice disappeared from view when its order was cancelled; two people could enter the same invoice at the same moment; a pasted name with an unusual space character slipped past the duplicate check; a mistyped invoice could never be corrected; a return waiting for credit dropped off the list after 50 newer returns; removing and paying the same invoice at the same moment showed a crash message. My own tests found one more before the reviews: a bill that could not be checked was refused with the wrong reason.
+
+### Not built
+
+A second person to approve a payment, sending payments to a bank, tax (GST) lines on a supplier's invoice, a statement per supplier that nets invoices against credit notes. Units returned after receipt do not reduce what an invoice is checked against; the credit note is the record of that.
+
+### Also in this release (merged from `feat/supplier-returns`)
 
 - **Stock returned to a supplier.** On a batch, the count form has a third reason, "Returned to the supplier". It takes the units off the shelf (a return must be a minus number and cannot take the shelf below zero) and the stock page lists the last 50 returns with batch, note, who and when. Each return keeps the supplier it went to: the form has a "Returned to" field, prefilled with the batch's supplier and required when the batch has none, because one batch can have come from two suppliers and a later delivery changes the batch's supplier. Two independent reviewers found the two halves of that (the list read the batch's current supplier; then the saved name was still a guess when a batch had two suppliers); both fixed, with a database test of a batch delivered by two suppliers. The supplier's credit for a return is not tracked. Database and browser tests; no database change.
 - **Hindi and Telugu dictation measured, and the result shown where the clinician dictates.** Ten Hindi and ten Telugu public recordings (Google FLEURS, CC BY 4.0, kept outside the repository) went through the local Whisper model. With the language chosen: Hindi 30% of words wrong (14% of characters), Telugu 90% (68%). Left to guess, the model wrote 2 of 10 Hindi clips in Urdu script and all 10 Telugu clips in Tamil script. The dictation control now says to choose the language, warns that Telugu is poorly recognised, and says Hindi needs reading before saving. The measuring script prints a character error rate beside the word error rate (unit test). Twenty read-aloud recordings is a small sample and none is clinical speech.
