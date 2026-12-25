@@ -41,10 +41,11 @@ export default async function StockPage() {
                   <details>
                     <summary className="cursor-pointer text-xs font-medium text-primary">Correct the count, write off or return to the supplier</summary>
                     <ActionForm action={adjustStockAction.bind(null, i.id)} submit="Update count" variant="outline" className="mt-2">
-                      <div className="grid gap-3 sm:grid-cols-3">
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <div><label className="label" htmlFor={`c-${i.id}`}>Change <span className="hint">(for example -10 or 5)</span></label><input id={`c-${i.id}`} name="change" type="number" required className="field" /></div>
                         <div><label className="label" htmlFor={`r-${i.id}`}>Why</label><select id={`r-${i.id}`} name="reason" className="field"><option value="ADJUSTED">Stock-take correction or damage</option><option value="EXPIRED">Expired, removed from the shelf</option><option value="RETURNED">Returned to the supplier</option></select></div>
                         <div><label className="label" htmlFor={`n-${i.id}`}>Note</label><input id={`n-${i.id}`} name="note" required minLength={3} maxLength={200} className="field" /></div>
+                        <div><label className="label" htmlFor={`t-${i.id}`}>Returned to <span className="hint">(for a return only)</span></label><input id={`t-${i.id}`} name="returnedTo" defaultValue={i.supplier ?? ""} maxLength={120} className="field" /></div>
                       </div>
                     </ActionForm>
                   </details>

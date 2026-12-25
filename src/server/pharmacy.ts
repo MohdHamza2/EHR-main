@@ -133,7 +133,7 @@ export async function receiveStock(actor: Actor, raw: unknown) {
   await audit(actor, { type: "create", action: "stock.receive", resourceType: "StockItem", resourceId: item.id, detail: `${i.name}, batch ${i.batchNumber}: +${i.quantity}` });
 }
 
-const adjustInput = z.object({ change: z.coerce.number().int().refine((n) => n !== 0, "Enter how many units to add or remove"), reason: z.enum(["ADJUSTED", "EXPIRED", "RETURNED"]), note: z.string().trim().min(3, "Say why the count is being changed").max(200) })
+const adjustInput = z.object({ change: z.coerce.number().int().refine((n) => n !== 0, "Enter how many units to add or remove"), reason: z.enum(["ADJUSTED", "EXPIRED", "RETURNED"]), note: z.string().trim().min(3, "Say why the count is being changed").max(200), returnedTo: z.string().trim().max(120).optional() })
   .refine((i) => i.reason !== "RETURNED" || i.change < 0, { path: ["change"], message: "A return to the supplier takes units off the shelf: enter a minus number such as -10" });
 
 /** What went back to suppliers, newest first: the pharmacy's record when the supplier's credit is chased. */
@@ -149,8 +149,10 @@ export async function adjustStock(actor: Actor, id: string, raw: unknown) {
   await db.$transaction(async (tx) => {
     const { count } = await tx.stockItem.updateMany({ where: { id, quantity: { gte: -i.change } }, data: { quantity: { increment: i.change } } });
     if (!count) throw new AppError("That would take the count below zero, or the batch no longer exists.", 409);
-    // a return keeps the supplier it went to: a later delivery of the same batch from someone else changes the batch's supplier
-    const to = i.reason === "RETURNED" ? (await tx.stockItem.findUnique({ where: { id }, select: { supplier: true } }))?.supplier : null;
+    // A return keeps the supplier it went to. The person returning it says who: one batch can have come from two
+    // suppliers, and a later delivery changes the batch's supplier. Left blank, the batch's supplier is used.
+    const to = i.reason === "RETURNED" ? i.returnedTo || (await tx.stockItem.findUnique({ where: { id }, select: { supplier: true } }))?.supplier : null;
+    if (i.reason === "RETURNED" && !to) throw new AppError("Say which supplier the units went back to.", 400);
     await tx.stockMovement.create({ data: { stockItemId: id, change: i.change, reason: i.reason, note: to ? `${i.note} (to ${to})` : i.note, byName: actor.name } });
   });
   await audit(actor, { type: "update", action: "stock.adjust", resourceType: "StockItem", resourceId: id, detail: `${i.change > 0 ? "+" : ""}${i.change} (${i.reason.toLowerCase()}): ${i.note}` });

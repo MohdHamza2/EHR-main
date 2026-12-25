@@ -60,6 +60,15 @@ test("dictation: a recording goes to the speech service and its text lands in th
   await page.getByLabel("or choose a recording").setInputFiles({ name: "visit.webm", mimeType: "audio/webm", buffer: webm });
   await expect(page.getByLabel("Visit conversation")).toHaveValue(/Stand-in transcript: the patient reports a dry cough/);
   await expect(page.getByText(/read it and correct it before drafting/)).toBeVisible();
+  // what was measured is said where the clinician dictates: choose the language; Hindi needs reading; Telugu is not usable
+  await expect(page.getByText(/Choose the language when it is not English/)).toBeVisible();
+  await page.getByLabel("Language spoken").selectOption("hi");
+  await expect(page.getByText(/Hindi: about 3 words in 10 were wrong.*Read the text before saving/)).toBeVisible();
+  await page.getByLabel("Language spoken").selectOption("te");
+  await expect(page.getByRole("note").filter({ hasText: /Telugu is poorly recognised.*Expect to retype most of it/ })).toBeVisible();
+  await expect(page.getByText(/Choose the language when it is not English/)).toHaveCount(0);
+  await page.getByLabel("Language spoken").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/evidence/dictation-telugu-warning.png" });
   // a file that is not a recording is refused
   await page.getByLabel("or choose a recording").setInputFiles({ name: "notes.webm", mimeType: "audio/webm", buffer: Buffer.from("<html>not audio at all, just text pretending</html>") });
   await expect(page.getByRole("alert").filter({ hasText: "not a recording" })).toBeVisible();
