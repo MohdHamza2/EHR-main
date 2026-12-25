@@ -58,9 +58,9 @@ export default async function StockPage() {
       {returns.length > 0 && (
         <section className="panel space-y-3" aria-labelledby="returns">
           <h2 id="returns">Returned to suppliers</h2>
-          <p className="hint">The last {returns.length === 50 ? "50 returns" : "returns"}, newest first. The supplier&apos;s credit for them is not tracked here.</p>
+          <p className="hint">{returns.length === 50 ? "The last 50 returns" : "Every return"}, newest first. The supplier&apos;s credit for them is not tracked here.</p>
           <ul className="divide-y divide-border text-sm">
-            {returns.map((r) => <li key={r.id} className="py-2">{-r.change} × <span className="font-medium">{r.stockItem.name}</span> · batch {r.stockItem.batchNumber}{r.stockItem.supplier ? ` · to ${r.stockItem.supplier}` : ""} · {r.note} <span className="text-muted-foreground">({r.byName}, {formatDateTime(r.at)})</span></li>)}
+            {returns.map((r) => <li key={r.id} className="py-2">{-r.change} × <span className="font-medium">{r.stockItem.name}</span> · batch {r.stockItem.batchNumber} · {r.note} <span className="text-muted-foreground">({r.byName}, {formatDateTime(r.at)})</span></li>)}
           </ul>
         </section>
       )}

@@ -274,7 +274,13 @@ describe("pharmacy stock", () => {
     expect((await pharmacy.stockList(who.pharmacy)).find((s) => s.id === item.id)!.quantity).toBe(35);
     expect((await pharmacy.supplierReturns(who.pharmacy))[0]).toMatchObject({ change: -5, note: "Short-dated, return note RN-1", stockItem: { batchNumber: "CT-TEST" } });
     await expect(pharmacy.supplierReturns(who["dr.rao"])).rejects.toEqual(status(403));
-    await pharmacy.adjustStock(who.pharmacy, item.id, { change: 5, reason: "ADJUSTED", note: "Test: back to 40" });
+    // the return remembers who it went to, even after the same batch arrives again from another supplier
+    await db.stockItem.update({ where: { id: item.id }, data: { supplier: "Alpha Pharma" } });
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: -5, reason: "RETURNED", note: "Recall RN-2" });
+    await db.stockItem.update({ where: { id: item.id }, data: { supplier: "Beta Distributors" } });
+    expect((await pharmacy.supplierReturns(who.pharmacy))[0].note).toBe("Recall RN-2 (to Alpha Pharma)");
+    await db.stockItem.update({ where: { id: item.id }, data: { supplier: null } });
+    await pharmacy.adjustStock(who.pharmacy, item.id, { change: 10, reason: "ADJUSTED", note: "Test: back to 40" });
   });
 
   it("orders from a supplier, receives part then the rest onto the shelf, and never more than was ordered", async () => {

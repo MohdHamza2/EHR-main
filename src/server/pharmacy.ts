@@ -139,7 +139,7 @@ const adjustInput = z.object({ change: z.coerce.number().int().refine((n) => n !
 /** What went back to suppliers, newest first: the pharmacy's record when the supplier's credit is chased. */
 export async function supplierReturns(actor: Actor) {
   authorize(actor, "stock:manage");
-  return db.stockMovement.findMany({ where: { reason: "RETURNED" }, orderBy: { at: "desc" }, take: 50, include: { stockItem: { select: { name: true, batchNumber: true, supplier: true } } } });
+  return db.stockMovement.findMany({ where: { reason: "RETURNED" }, orderBy: { at: "desc" }, take: 50, include: { stockItem: { select: { name: true, batchNumber: true } } } });
 }
 
 /** Correct a count after a stock-take, write off damaged or expired units, or send units back to the supplier. The shelf cannot go below zero. */
@@ -149,7 +149,9 @@ export async function adjustStock(actor: Actor, id: string, raw: unknown) {
   await db.$transaction(async (tx) => {
     const { count } = await tx.stockItem.updateMany({ where: { id, quantity: { gte: -i.change } }, data: { quantity: { increment: i.change } } });
     if (!count) throw new AppError("That would take the count below zero, or the batch no longer exists.", 409);
-    await tx.stockMovement.create({ data: { stockItemId: id, change: i.change, reason: i.reason, note: i.note, byName: actor.name } });
+    // a return keeps the supplier it went to: a later delivery of the same batch from someone else changes the batch's supplier
+    const to = i.reason === "RETURNED" ? (await tx.stockItem.findUnique({ where: { id }, select: { supplier: true } }))?.supplier : null;
+    await tx.stockMovement.create({ data: { stockItemId: id, change: i.change, reason: i.reason, note: to ? `${i.note} (to ${to})` : i.note, byName: actor.name } });
   });
   await audit(actor, { type: "update", action: "stock.adjust", resourceType: "StockItem", resourceId: id, detail: `${i.change > 0 ? "+" : ""}${i.change} (${i.reason.toLowerCase()}): ${i.note}` });
 }
