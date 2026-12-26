@@ -17,6 +17,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     !can(actor, "labs:process") && !can(actor, "pharmacy:dispense") && { href: "/", label: "Today" }, // the bench and the counter open on their own queue
     can(actor, "patients:read") && { href: "/patients", label: "Patients" },
     can(actor, "schedule:read") && { href: "/schedule", label: "Schedule", count: counts.requests },
+    !!counts.deathSteps && { href: "/patients/deaths", label: "Death records", count: counts.deathSteps }, // shown only while a step waits for this person
     can(actor, "messages:staff") && { href: "/inbox", label: "Inbox", count: counts.openThreads, urgent: !!counts.urgentThreads },
     can(actor, "clinical:read") && { href: "/results", label: "Results to review", count: counts.unackResults, urgent: true },
     can(actor, "clinical:read") && { href: "/diagnosis", label: "Diagnosis aid" },

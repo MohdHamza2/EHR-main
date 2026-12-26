@@ -11,6 +11,7 @@ import { ckdStage } from "@/lib/clinical/scores";
 import { cn, formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { MessageConsent } from "@/components/message-consent";
+import { DeathRecord } from "@/components/death-record";
 import { Callout, Empty, NEWS_TONE, Pill, RESULT_TONE } from "@/components/tone";
 import { PatientFields } from "@/components/patient-fields";
 import { AbhaCheck } from "@/components/abha-check";
@@ -65,10 +66,15 @@ function Abha({ p }: { p: { id: string; abhaId: string | null; abhaVerifiedAt: D
   return <AbhaCheck key={p.abhaId} start={act.startAbhaCheckAction.bind(null, p.id)} finish={act.finishAbhaCheckAction.bind(null, p.id)} status={status} practice={mode === "mock"} />;
 }
 
+/** One line under the name, on every tab: nobody should miss that the patient has died, or is reported to have. */
+const died = (p: { deceasedBoolean: boolean; dateOfDeath: Date | null }) =>
+  p.deceasedBoolean && <p className="text-sm"><Pill tone={p.dateOfDeath ? "slate" : "amber"}>{p.dateOfDeath ? `died ${formatDate(p.dateOfDeath)}` : "reported as having died, not confirmed"}</Pill> <a href="?tab=record#death-record" className="font-medium text-primary hover:underline">Death record</a></p>;
+
 export default async function ChartPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
   const [{ id }, { tab = "summary" }] = await Promise.all([params, searchParams]);
   const actor = await requireUser();
 
+  const me = { id: actor.id, clinical: can(actor, "death:confirm") };
   // Front desk and administrators see registration details only, never the clinical chart.
   if (!can(actor, "clinical:read")) {
     const p = await load(() => getPatient(actor, id));
@@ -76,11 +82,14 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
       <div className="mx-auto max-w-3xl space-y-4">
         <Link href="/patients" className="text-sm font-medium text-primary hover:underline">← Patients</Link>
         <h1>{p.firstName} {p.lastName}</h1>
+        {died(p)}
         <p className="hint">MRN {p.mrn} · Your role can see and update registration details. Clinical information is limited to the care team.</p>
         <div className="panel">
           {can(actor, "patients:write")
             ? <><ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm><Abha p={p} /><MessageConsent patientId={id} phone={phoneOf(p, "PHONE")} dateOfBirth={p.dateOfBirth} answers={p.messageConsents} className="mt-4 space-y-3 border-t pt-3" /></>
             : <Empty>You do not have permission to edit this record.</Empty>}
+          <DeathRecord patient={p} steps={p.deathRecords} me={me} canWrite={can(actor, "patients:write")} className="mt-4 space-y-3 border-t pt-3" />
+
         </div>
         {can(actor, "users:manage") && <ActionButton action={act.archivePatientAction.bind(null, id)} variant="destructive" confirm="Archive this patient? The record is kept but hidden from lists and search.">Archive patient</ActionButton>}
       </div>
@@ -117,6 +126,7 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
           <h1>{chart.firstName} {chart.lastName}</h1>
           <p className="flex items-center gap-2 text-sm tabular-nums">{chart.restricted && <Pill tone="amber">restricted record</Pill>}MRN {chart.mrn}</p>
         </div>
+        {died(chart)}
         {stay && <p className="text-sm"><Pill tone="blue">in hospital</Pill> {stay.bed.ward.name}, bed {stay.bed.label} since {formatDate(stay.admittedAt)} · {stay.reason}{can(actor, "inpatient:read") && <> · <Link href={`/wards/stay/${stay.id}`} className="font-medium text-primary hover:underline">Open stay</Link></>}</p>}
         <p className="text-sm">
           {d.age} years · {chart.gender.toLowerCase()} · born {formatDate(chart.dateOfBirth)}
@@ -611,6 +621,8 @@ function RecordTab({ chart, actor }: TabProps) {
       </section>
 
       {can(actor, "patients:write") && <MessageConsent patientId={chart.id} phone={phoneOf(chart, "PHONE")} dateOfBirth={chart.dateOfBirth} answers={chart.messageConsents} className="panel space-y-3" />}
+
+      <DeathRecord patient={chart} steps={chart.deathRecords} me={{ id: actor.id, clinical: can(actor, "death:confirm") }} canWrite={can(actor, "patients:write")} className="panel space-y-3" />
 
       {can(actor, "messages:staff") && (
         <section className="panel space-y-3" aria-labelledby="msg">
