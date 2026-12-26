@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.15.0 (26 December 2026): the shared lists follow the chart rule; own physician; attending by account
+
+### Added
+
+- **The patient's own physician can be recorded.** The front desk's patient page and the chart's Record tab have an "Own physician" choice. Where the clinic uses care-team access, that clinician opens the chart without giving a reason; only a clinician on the team (or the desk) changes it, and nobody names themself. The patient sees each change, and by whom.
+- **The attending physician is chosen by account when a patient is admitted.** The admit form lists the physicians with an account. With care-team access on, that physician is on the team for the stay; a namesake is not. When nobody is chosen, whoever admits is stored, as before.
+
+### Changed
+
+- **What a message says needs the chart.** In the inbox and on the Today page, a message from a patient whose chart the reader may not open without a reason (a restricted record, or a patient outside the reader's care teams) is listed with its urgency, so none is missed; the subject and text are not shown until the chart is opened with a reason. Reading, answering and closing the conversation follow the same rule. A possible emergency says so, and says to phone the patient.
+- **The reason for a visit needs the chart, for clinicians.** On the schedule and in the list of portal requests, a clinician who may not open the chart without a reason sees "Not shown" in place of the reason and of the notes on reminder calls. The front desk, which books the visit, sees them as before.
+- Both changes apply to a restricted record in every clinic, also one that does not use care-team access.
+- The record of an admission names the attending physician.
+
+### Not in this change
+
+- **The deteriorating-patients list stays open to every clinician.** It shows a name and an early-warning score and nothing else; its purpose is that a sick patient is not missed.
+- **No ward rosters.** During a hospital stay every nurse is on the patient's care team.
+- **The attending physician cannot be changed during a stay.** A physician who takes over is named on the care team by hand.
+
 ## 1.14.0 (26 December 2026): care-team access
 
 ### Added

@@ -32,7 +32,7 @@ Sanativa holds health records, so this page is written to be checked, not admire
 | Secrets | `.env`, validated at start; a placeholder `NEXTAUTH_SECRET` is refused in production. | `src/lib/env.ts` |
 | Dependencies | `npm audit`: 0 known vulnerabilities on 23 Dec 2026. CI fails on high-severity advisories. | `.github/workflows/ci.yml` |
 | Restricted records | A physician can restrict a record. After that anyone, including that physician, must type a reason to open it; access lasts 4 hours, is audited, and the patient sees the reason. The chart, every chart write, prescribing checks, AI drafts, images, stays, referrals, FHIR and HL7 downloads all ask the same question. Lifting the restriction needs a reason too. | `src/server/access.ts` |
-| Care-team access (1.14) | Off unless the clinic sets `CARE_TEAM_ACCESS=true`. When on, a physician, nurse or medical assistant opens a chart freely only when on the patient's care team: the clinician of a visit in the last 12 months or coming up (not one they booked themself), nurses and medical assistants on the day of a visit, the nurses and the admitting or attending physician during a hospital stay, the patient's own physician, or a person named by hand by someone on the team. Anyone else types a reason, as for a restricted record: four hours, audited before the record opens, and shown to the patient with the reason. Lists show such a patient by name only. A restricted record still asks everyone. `src/server/access.ts` |
+| Care-team access (1.14, 1.15) | Off unless the clinic sets `CARE_TEAM_ACCESS=true`. When on, a physician, nurse or medical assistant opens a chart freely only when on the patient's care team: the clinician of a visit in the last 12 months or coming up (not one they booked, confirmed or put back themself), nurses and medical assistants on the day of a visit, during a hospital stay the nurses and the physician who admitted or is stored as attending, the patient's own physician, or a person named by hand by someone on the team. Anyone else types a reason, as for a restricted record: four hours, audited before the record opens, and shown to the patient with the reason. Lists show such a patient by name only; since 1.15 that includes what a message says (its urgency stays) and, for clinicians, the reason for a visit. The own physician is set by the desk or by a clinician on the team for a colleague, never for oneself. A restricted record still asks everyone. `src/server/access.ts` |
 | Lists and restricted records | The ward board shows who is in a bed and their early-warning score but not why they were admitted; the results list shows whose result waits and how serious, not the test or value. | `closedRecords()` in `src/server/access.ts` |
 | Recovery codes | Ten single-use codes for two-step sign-in, stored encrypted with the same key as the two-step secret. | `src/lib/auth/recovery.ts` |
 | Key for stored secrets | `DATA_KEY` is required in production; the server refuses to start without it. | `src/lib/env.ts` |
@@ -394,9 +394,9 @@ Low points done: the audit row is written before the grant, so a record cannot o
 
 Left as they are, and listed in ROADMAP:
 
-- **The shared lists** (schedule with visit reasons, the patient inbox and its threads, the deteriorating-patients list) follow neither care-team access nor a restriction. This was so for restricted records before this change.
-- **The attending physician is matched by name.** Two accounts with the same name would both be on the team, and a name typed differently on the stay leaves the real attending to give a reason. During a stay every nurse is on the team.
-- **No screen sets the patient's own physician**, so that rule applies only to imported records.
+- **The shared lists** (schedule with visit reasons, the patient inbox and its threads) followed neither care-team access nor a restriction. Closed in 1.15, see the seventeenth review; the deteriorating-patients list is left open on purpose.
+- **The attending physician was matched by name.** Stored by account since 1.15. During a stay every nurse is on the team.
+- **No screen set the patient's own physician.** Added in 1.15.
 
 A second independent read, of those fixes, found one more medium gap and four low ones, all fixed:
 
@@ -404,6 +404,25 @@ A second independent read, of those fixes, found one more medium gap and four lo
 - **Low:** the recall list's order still hinted at when a hidden patient's medicine runs out (hidden rows now sort last); a nurse on the team only for the day could name herself for good (nobody names themself); taking a name off now deletes exactly the row that was found.
 
 Those last fixes were read by nobody independent.
+
+### Seventeenth review, version 1.15.0
+
+One independent security read of the whole change (the inbox, the schedule, the own physician, the attending by account). Nothing critical, high or medium. It confirmed that no other function returns a conversation or a visit reason ungated, that `setOwnPhysician` is the only writer of the own physician, and that the patient's own portal paths are unchanged. Six low points, all fixed:
+
+- the inbox printed the word "null" for a conversation with no triage note;
+- the front desk could not record the own physician of a restricted record, and could not give the reason it was asked for (being the own physician never opens a restricted record, so the check protected nothing there);
+- a stay admitted with nobody chosen stored no account, so a physician sharing the admitting nurse's name would have matched; whoever admits is now stored, and the audit row names the attending;
+- the notes on reminder calls were still readable where the visit reason was hidden;
+- the page for a conversation that needs a reason had no link to the chart, and a hidden possible emergency did not say to phone the patient;
+- tests were missing for the patient's own conversation with the rule on, for a restricted record with the setting off, and for the desk on a restricted record.
+
+Accepted and written down:
+
+- **The front desk can record any clinician as a patient's own physician**, which puts that clinician on the team. It is audited and the patient sees it, by name.
+- **A name sent in words** (not from the form) still makes a stay that is matched by name.
+- **Every clinician sees a name and an early-warning score** on the deteriorating-patients list.
+
+Not proven in a browser: the hidden inbox row and the conversation page that asks for the chart. The database tests cover the rule. The fixes were read by nobody independent.
 
 ## Known limits
 
@@ -425,7 +444,7 @@ Read these before using real data.
 - **Reference documents are trusted input.** Whoever may add documents (physicians only) controls what the library quotes. The quote check stops invented text, not a misleading document.
 - **Imaging drafts.** With an image model configured, pictures go to that model's endpoint. They are refused for a non-local endpoint unless `AI_ALLOW_PHI_TO_CLOUD` is set. Pictures can carry burned-in names; nothing removes them.
 - **Role-wide access.** Any clinician can open any patient's chart (it is audited and visible to the patient) unless a physician has restricted that record. There are no care teams.
-- **Restricted records are not hidden from every list.** A restricted patient still appears by name on the ward board, the deteriorating-patient list (with the score) and the results list (without the result). The billing desk sees the names of services it bills. The laboratory and pharmacy queues show what their task needs. The message inbox, the appointment schedule (with the reason for the visit) and the registration details are not behind the restriction either: an urgent message has to be seen and the front desk has to be able to book.
+- **Restricted records are not hidden from every list.** A restricted patient still appears by name on the ward board, the deteriorating-patient list (with the score), the results list (without the result), the message inbox (with the urgency of a message; since 1.15 without what it says) and the appointment schedule (since 1.15 without the reason for the visit, for clinicians). The billing desk sees the names of services it bills. The laboratory and pharmacy queues show what their task needs. The front desk sees the reason for a visit it books and the registration details: it has to be able to book.
 - **The laboratory key is one shared secret.** Whoever holds `HL7_API_KEY` can file results for any patient whose record number and date of birth they know. Give it to one system, rotate it if that system is replaced, and keep the endpoint behind the proxy.
 - **The first administrator's one-time password is written to the server log.** Change it at once and treat that log as sensitive.
 - **Dictation sends the recording to the configured speech service.** Keep that service on your own network; nothing checks that `AI_STT_URL` is local.
