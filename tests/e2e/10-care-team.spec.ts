@@ -64,6 +64,33 @@ test("with care-team access on, a clinician outside the team gives a reason, nam
   await expect(hers).toContainText("Nobody is named by hand.");
   await expect(hers).toContainText("you opened the record by giving a reason");
 
+  // the desk records her own physician; a second patient's visit reason is not read off the schedule by a nurse outside her team
+  await desk.goto(`/patients/${id}`);
+  await desk.getByLabel("Own physician").selectOption({ label: await desk.getByLabel("Own physician").locator("option", { hasText: "Rao" }).innerText() });
+  await desk.getByRole("button", { name: "Save own physician" }).click();
+  await done(desk, "Own physician saved.");
+  await desk.screenshot({ path: "test-results/evidence/own-physician-desk.png", fullPage: true });
+  await desk.goto("/patients/new");
+  await desk.getByLabel("First name").fill("Vela");
+  await desk.getByLabel("Last name").fill("Teamcheck");
+  await desk.getByLabel("Date of birth").fill("1979-08-02");
+  await desk.getByRole("button", { name: "Register patient" }).click();
+  await desk.waitForURL(/\/patients\/c[a-z0-9]+/);
+  const far = new Date(Date.now() + 9 * 86_400_000).toLocaleDateString("en-CA");
+  await desk.goto(`/schedule?day=${far}&patient=Vela`);
+  const again = desk.getByRole("region", { name: "Book an appointment" });
+  await again.getByLabel("Clinician").selectOption({ label: await again.getByLabel("Clinician").locator("option", { hasText: "Rao" }).innerText() }); // not the nurse: the clinician of a visit is on the team
+  await again.getByLabel("Time").fill("04:40");
+  await again.getByLabel("Reason for visit").fill("A private reason");
+  await again.getByRole("button", { name: "Book appointment" }).click();
+  await done(desk, "Appointment booked.");
+  await expect(desk.getByRole("listitem").filter({ hasText: "Vela Teamcheck" })).toContainText("A private reason");
+  await nurse.goto(`/schedule?day=${far}`);
+  const veiled = nurse.getByRole("listitem").filter({ hasText: "Vela Teamcheck" });
+  await expect(veiled).toContainText("Not shown: open the chart first, with a reason");
+  await expect(veiled).not.toContainText("A private reason");
+  await nurse.screenshot({ path: "test-results/evidence/schedule-reason-veiled.png", fullPage: true });
+
   // the administrator sees which way the clinic is set
   const admin = await on(browser, "admin");
   await admin.goto("/admin?tab=system");
