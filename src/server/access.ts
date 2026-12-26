@@ -18,6 +18,12 @@ export async function assertChartAccess(actor: Actor, patientId: string): Promis
   if (!grant) throw new AppError("This record is restricted. State why you need to open it.", RESTRICTED);
 }
 
+/** New care is not started for a patient whose death two people have confirmed: it is nearly always the wrong record chosen. */
+export async function assertNotDied(patientId: string, what: string): Promise<void> {
+  if (await db.patient.count({ where: { id: patientId, dateOfDeath: { not: null } } }))
+    throw new AppError(`This patient is recorded as having died, so ${what}. If that is wrong, ask for a correction on the patient's record.`, 409);
+}
+
 /** Of these patients, those whose record is restricted and that this person has not opened with a reason. Lists show them by name with the safety flag only. */
 export async function closedRecords(actor: Actor, patientIds: string[]): Promise<Set<string>> {
   const restricted = patientIds.length ? await db.patient.findMany({ where: { id: { in: patientIds }, restricted: true }, select: { id: true } }) : [];

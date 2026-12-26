@@ -10,6 +10,7 @@ import { blocking, checkPrescription } from "@/lib/clinical/medSafety";
 import { toPaise } from "@/lib/money";
 import { sameMedicine } from "@/lib/medicine";
 import { safetyContext } from "./clinical";
+import { assertNotDied } from "./access";
 
 const WAITING_DAYS = 30; // an order not collected within a month drops off the counter list; it stays on the chart
 
@@ -24,7 +25,7 @@ export async function dispenseQueue(actor: Actor) {
   authorize(actor, "pharmacy:dispense");
   await audit(actor, { type: "read", action: "pharmacy.queue.view", resourceType: "MedicationRequest" });
   const orders = await db.medicationRequest.findMany({
-    where: { status: "ACTIVE", authoredOn: { gte: new Date(Date.now() - WAITING_DAYS * 86_400_000) }, dispenses: { none: {} }, patient: { deletedAt: null } },
+    where: { status: "ACTIVE", authoredOn: { gte: new Date(Date.now() - WAITING_DAYS * 86_400_000) }, dispenses: { none: {} }, patient: { deletedAt: null, dateOfDeath: null } }, // nothing is handed over for a patient whose death is confirmed
     orderBy: { authoredOn: "asc" },
     take: 100,
     select: { id: true, patientId: true, medicationDisplay: true, dosageInstruction: true, duration: true, authoredOn: true, note: true, patient: { select: { firstName: true, lastName: true, mrn: true, dateOfBirth: true } } },
@@ -50,6 +51,7 @@ export async function dispense(actor: Actor, id: string, raw: unknown) {
   const i = dispenseInput.parse(raw);
   const order = await db.medicationRequest.findFirst({ where: { id, patient: { deletedAt: null } }, select: { id: true, patientId: true, medicationDisplay: true, status: true } });
   if (!order) throw notFound("Prescription not found.");
+  await assertNotDied(order.patientId, "this medicine is not handed over");
   if (order.status !== "ACTIVE") throw new AppError("This prescription has been stopped. Do not hand it over; check with the prescriber.", 409);
   const hard = blocking((await alertsFor(order)).alerts);
   if (hard.length && !i.reviewed) throw new AppError("This medicine has safety alerts. Tick the box to confirm you have reviewed them, or contact the prescriber.", 400);

@@ -29,7 +29,8 @@ export default async function LabPage() {
               <div className="flex items-center gap-2">
                 {o.priority === "URGENT" && <Pill tone="red">urgent</Pill>}
                 <Pill tone={o.status === "COLLECTED" ? "blue" : "slate"}>{o.status === "COLLECTED" ? `sample collected ${formatDateTime(o.collectedAt)}` : "awaiting sample"}</Pill>
-                {o.status === "ORDERED" && <ActionButton action={markCollectedAction.bind(null, o.id)}>Sample collected</ActionButton>}
+                {o.died && <Pill tone="amber">patient has died{o.status === "ORDERED" ? ": take no new sample" : ""}</Pill>}
+                {o.status === "ORDERED" && !o.died && <ActionButton action={markCollectedAction.bind(null, o.id)}>Sample collected</ActionButton>}
               </div>
             </div>
             <p className="hint">Order number for the outside lab: <code className="font-mono text-foreground">{o.id}</code> · <a href={`/api/hl7/order/${o.id}`} download className="font-medium text-primary hover:underline">Download as an HL7 order message</a></p>
