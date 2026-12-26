@@ -78,7 +78,7 @@ What is finished, how it was checked, and what is still open. Updated 26 Decembe
 
 | Check | Result |
 | --- | --- |
-| `npm run check` (lint, types, unit tests) | clean, 379 tests passing |
+| `npm run check` (lint, types, unit tests) | clean, 380 tests passing |
 | `bash scripts/test-db.sh` | 78 of 78 on a freshly created, migrated and seeded database. One earlier run failed in a new test, which relied on a phone number another test removes; the test now sets its own. |
 | `npm run test:e2e` | 41 of 41 in Chrome against the production build of the final 1.10.0 code, including agreeing at the desk, sending from the schedule and changing the answer in the portal. One earlier run failed in the new test itself (a field lookup that matched three fields); fixed and rerun. |
 | `bash scripts/test-upgrade.sh` | the 1.10 migration applied to a copy of the data on the 1.9 schema (1,534 rows, 8 accounts): no row lost or added, prescriptions unchanged, foreign keys hold |

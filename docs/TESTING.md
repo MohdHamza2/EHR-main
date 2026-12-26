@@ -4,7 +4,7 @@ Five layers, each with one command. All of them run in CI on every pull request.
 
 | Layer | Command | What it proves |
 | --- | --- | --- |
-| Lint, types, unit tests (379) | `npm run check` | Clinical rules, scores, dose timing, fluid balance, unit conversion, HL7, DICOM, multipart, money, mobile numbers and the reminder text, sign-in logic. Pure code, no database. |
+| Lint, types, unit tests (380) | `npm run check` | Clinical rules, scores, dose timing, fluid balance, unit conversion, HL7, DICOM, multipart, money, mobile numbers and the reminder text, sign-in logic. Pure code, no database. |
 | Database tests (78) | `bash scripts/test-db.sh` | Wards, stays, the medicines round, fluid chart, handover, prescription sheet, unit conversion, billing, stock, supplier invoices and credit notes, agreement to reminders by message, referrals, restricted records, imaging uploads and machine-sent studies against a real PostgreSQL, including races and "only once" rules. |
 | Browser tests (40) | `npm run test:e2e` | The seven everyday workflows, every role's access, phone, tablet and desktop layouts, accessibility and keyboard use, in Chrome against the production build. |
 | Access test (105 checks) | `node --env-file=.env scripts/smoke.mjs` | Every role over plain HTTP against a running server: what each can and cannot reach, security headers, sign-in rate limit. With `--two-step-required`, against a server started as installed, it checks only that staff without two-step sign-in are held at their account page; CI runs that first. |

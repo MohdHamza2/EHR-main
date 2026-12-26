@@ -26,6 +26,27 @@ describe("mobileDigits", () => {
   ], null));
 });
 
+describe("mobileDigits, generated typings", () => {
+  it("whatever the spacing, brackets or prefix, the answer is the number that was meant or nothing", () => {
+    let seed = 7;
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n; // the same typings on every run
+    const digits = (n: number) => Array.from({ length: n }, () => rnd(10)).join("");
+    const spaced = (d: string) => [...d].map((c, i) => (i && rnd(4) === 0 ? " -"[rnd(2)] : "") + c).join("");
+    let read = 0;
+    for (let n = 0; n < 3000; n++) {
+      // an Indian mobile behind every prefix a person might put there, right or wrong
+      const mobile = "6789"[rnd(4)] + digits(9), typed = ["", "0", "+91 ", "+91", "91 ", "0091 ", "+91 0", "(+91) ", "+91 (0)", "+", "+0", "00", "+ ", "(0)"][rnd(14)] + spaced(mobile);
+      const got = mobileDigits(typed);
+      expect([null, "91" + mobile], typed).toContain(got);
+      if (got) read++;
+      // a foreign number of 11 to 14 digits that does not begin 91
+      const foreign = "2345678"[rnd(7)] + digits(10 + rnd(4)), typedAbroad = ["+", "00", "+ "][rnd(3)] + spaced(foreign);
+      expect([null, foreign], typedAbroad).toContain(mobileDigits(typedAbroad));
+    }
+    expect(read, "most ordinary typings are read, not refused").toBeGreaterThan(1200);
+  });
+});
+
 describe("reminderText and messageLink", () => {
   const text = reminderText(new Date(2027, 0, 4, 10, 30), { name: "Lake Clinic", phone: "040 0000 0000" });
   it("gives the day, the time, the clinic and how to stop, and nothing else", () => {
