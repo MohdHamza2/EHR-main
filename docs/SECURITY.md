@@ -267,6 +267,31 @@ One independent reviewer read the reminder-calls change. No finding of high or m
 
 Two independent reviewers read the supplier invoices and credit notes. Neither found a way for another role to see or change them (only the pharmacist holds `stock:manage`; every function checks it first; the access check for all eight roles passes), and nothing here touches patient data. The findings were about keeping the record true. First reviewer, six, all fixed: an invoice was hidden once its order was cancelled (an unpaid one stayed in the total with no way to reach it); two requests at the same moment could record the same invoice twice (now one transaction that locks the order and takes a per-supplier lock; test with four at once); spacing in a supplier's name and the database's pattern characters got past the duplicate check (now compared in code after tidying spaces and capitals); a mistyped invoice could never be corrected (now removable with a reason before payment, logged with its number and amount); returns waiting for a credit note and orders with an unpaid invoice fell off their lists; an amount too large for the column gave an error page. Second reviewer, on the fixes, four, all fixed: paying and removing one invoice at the same moment gave a crash message to the one that lost (now a plain "not found"); a non-breaking space got past the duplicate check (the reason the comparison moved into code); the removal log did not say which invoice was removed; one hint on the stock page was wrong. Open and accepted: one person records an invoice and marks it paid (a listed shortcut; nothing is sent to a bank); the duplicate check reads every recorded invoice number (a listed shortcut, fine at clinic scale); units returned after receipt do not reduce what an invoice is checked against. A third reviewer read the second set of fixes: no fault in the code, lock order consistent (the order row first, then the per-supplier lock), no path left that stores the same supplier's invoice twice; it found three fixes without a test that would fail on the old code, and those tests were added.
 
+### Eleventh review, version 1.10.0
+
+Two independent reviewers read the reminders by SMS and WhatsApp, and a third read the function that reads a typed phone number. Neither of the first two found a way for any role or patient to see or change another patient's answer (the desk path needs `patients:write`; the portal path takes the patient only from the signed-in account and ignores an id in the request), and neither found a way to record a reminder by message without a current yes on that channel for the number on the record, including when an answer, a change of number and a reminder arrive at the same moment. No finding was high.
+
+First reviewer, ten, all fixed:
+
+| # | Severity | Finding | Fix |
+| --- | --- | --- | --- |
+| 1 | Medium | The record and the portal load twenty answers; after twenty later answers on one channel the current answer on the other was cut off, so the patient saw "off" and had no Stop button while the schedule still offered the message | The current answers are loaded first. Database test with 25 later answers; it fails without the fix |
+| 2 | Medium | A typed number could be turned into a different number: a Singapore number dialled with 00 became an Indian one, a number with the 91 forgotten went to country 98 | A number that can be read two ways is refused. Unit tests per case |
+| 3 | Medium | The browser test could not pass as written (a field lookup matched three fields) | Exact lookup; the run that showed it is recorded in STATUS.md |
+| 4 | Low | A yes with no parent named stayed in force after the date of birth was corrected to a child's | Saving the details ends it; a parent's yes stays. Database test |
+| 5 | Low | The desk could not record a child's no without a name in the browser, though stopping never needs one | The browser no longer requires it; the server still requires it for a yes |
+| 6 | Low | The form kept "Agrees" selected after saving, so changing only the channel recorded a second yes | The form clears after each answer |
+| 7 | Low | A patient who had said no looked like one never asked | The schedule says "Said no" |
+| 8 | Low | The "Record an answer" link was shown to a role that cannot record one | Shown only with `patients:write` |
+| 9 | Low | Nothing stopped a reminder for a patient marked as having died | No yes, no reminder of any kind, off tomorrow's list. Database test |
+| 10 | Low | The same yes could not be recorded afresh after the wording changed or a different person answered | A repeat is refused only when wording and person are the same. Database test |
+
+It also noted an older fault: two saves of one patient's details at the same moment could leave two phone numbers. A save now locks the patient's row first.
+
+Second reviewer, on those fixes, six, all fixed: a landline written with +91 was read as a mobile; `+44 (0)7700 ...` kept the 0 that is not dialled from abroad; every Singapore mobile was refused (now taken when the country code stands apart); unusual spacing got a landline past the check; the browser test's last step could pass before its save happened; the banner still said "reminder calls" though the count now includes messages.
+
+Left as it is: an agreement that ended more than twenty answers ago can show as "not asked" instead of "ask again" (nothing can be sent either way).
+
 ## Known limits
 
 Read these before using real data.
@@ -300,6 +325,7 @@ Read these before using real data.
 - **The Docker stack was run without TLS, a proxy or the AI container.** See [DEPLOYMENT.md](DEPLOYMENT.md), "What was run".
 - **Free text can still identify someone.** Masking before a non-local AI call covers the identifiers we know and common patterns; a relative's name or a village mentioned in a conversation is not caught. Prefer the local model.
 - **The Hindi and Telugu dosing lines are fixed phrases that no native-speaking clinician has reviewed.** They are printed only beside the English line, only for prescriptions written as fields, and the sheet says so. Free text is never translated.
+- **Reminders by SMS and WhatsApp.** The system keeps each patient's answer and refuses to record a message where there is no current yes for the number on the record. It does not send the message: a person does, from the clinic's own phone, so the system cannot stop a message that should not go, cannot know one arrived, and the number and the text pass to the mobile operator or to Meta. A landline typed with no gap after its area code cannot be told from a mobile written with a leading 0. The words a patient is told before agreeing were written by the developers, in English, and have not been read by a lawyer; no compliance with the DPDP Act is claimed.
 
 ## Reporting a problem
 

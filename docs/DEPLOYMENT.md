@@ -22,7 +22,7 @@ How to run Sanativa on one server. Read [SECURITY.md](SECURITY.md) and the "Need
 
 The app applies database migrations each time it starts. `GET /api/health` answers `{"status":"ok"}` when the app and database are up; Docker uses it as the health check.
 
-Optional settings, all off when empty: `CLINIC_ADDRESS`, `CLINIC_PHONE` and `CLINIC_REGISTRATION` (printed at the top of prescriptions, visit and discharge summaries and bills), `HL7_API_KEY` (inbound laboratory interface) and `DICOMWEB_API_KEY` (inbound imaging interface), both described in [INTEROPERABILITY.md](INTEROPERABILITY.md), `AI_STT_URL` and `AI_STT_MODEL` (dictation through any OpenAI-compatible speech service such as a local Whisper server), `AI_VISION_MODEL` (imaging drafts, see [RADIOLOGY.md](RADIOLOGY.md)), `APP_PORT`.
+Optional settings, all off when empty: `CLINIC_ADDRESS`, `CLINIC_PHONE` and `CLINIC_REGISTRATION` (printed at the top of prescriptions, visit and discharge summaries and bills; the phone number is also the one a reminder by SMS or WhatsApp tells the patient to call), `HL7_API_KEY` (inbound laboratory interface) and `DICOMWEB_API_KEY` (inbound imaging interface), both described in [INTEROPERABILITY.md](INTEROPERABILITY.md), `AI_STT_URL` and `AI_STT_MODEL` (dictation through any OpenAI-compatible speech service such as a local Whisper server), `AI_VISION_MODEL` (imaging drafts, see [RADIOLOGY.md](RADIOLOGY.md)), `APP_PORT`.
 
 ## Accounts and recovery
 

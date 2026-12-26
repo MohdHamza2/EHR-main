@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.10.0 (26 December 2026): reminders by SMS and WhatsApp, only with the patient's agreement
+
+### Added
+
+- **A patient's answer about reminders by message is recorded.** On the registration details (and the chart's Record tab) the desk records, for SMS and for WhatsApp separately, whether the patient agrees, how the answer was given (in person or by telephone) and, when someone else answered, who. The words to say to the patient are on the screen, and each answer keeps the version of those words. Nothing is preselected.
+- **Every answer is kept.** A new answer never overwrites the old one: the old one is stamped as replaced and stays under "Earlier answers" with who recorded it and when.
+- **An agreement is for one mobile number.** It needs a mobile number on the record (a landline is refused), and it ends by itself when that number changes; the screen then says "ask again".
+- **A child's reminders need a parent.** For a patient under 18 the desk must enter the parent or guardian who agreed, and the portal cannot turn reminders on. Stopping them never needs anyone's name.
+- **The patient can change the answer alone.** The portal's Appointments page shows what the clinic will send, whether SMS and WhatsApp reminders are on, and one button to turn each on or off. It appears in the patient's own access log.
+- **The schedule offers a message only where the patient agreed.** For a booked visit, the desk sees "open WhatsApp (or SMS) with the reminder": a link that opens the clinic's own phone or WhatsApp with the number and the text filled in. After sending, the desk records it, and the record points at the answer it relied on. The server refuses the record when there is no current agreement on that channel for the number on the record.
+- **The reminder says very little.** The clinic's name, the day and time, and how to change the visit or stop the messages. No name, no reason for the visit, no clinician, nothing clinical.
+- **A patient who asked not to be telephoned but agreed to messages** stays on tomorrow's list and can be messaged, not called.
+
+### Not in this change
+
+- **Nothing is sent by the system.** A person sends each message from the clinic's own phone. Sending automatically needs a messaging provider registered in the clinic's name (docs/OWNER-DECISIONS.md, item 7).
+- **The words said to the patient were written by the developers**, in English only, and have not been read by a lawyer. No compliance with the DPDP Act is claimed.
+- **The answers are not in the FHIR export** of the patient's record yet.
+
+
 ## 1.9.0 (26 December 2026): supplier invoices checked against what arrived, and credit notes for returns
 
 ### Added

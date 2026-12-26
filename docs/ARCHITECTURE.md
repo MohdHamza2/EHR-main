@@ -34,7 +34,8 @@ prisma/schema.prisma      src/lib/clinical/*       src/lib/ai/*
 | `chart.ts` | loading a chart, derived scores, the numbered fact list given to the AI |
 | `clinical.ts` | vitals, problems, allergies, prescribing with safety checks, lab results, immunizations |
 | `notes.ts` | AI draft, pre-visit brief, save, sign, discard |
-| `appointments.ts` | schedule, booking, portal requests |
+| `appointments.ts` | schedule, booking, portal requests, reminders (a call, or a message only with a current yes) |
+| `consent.ts` | a patient's answers about reminders by SMS and WhatsApp, at the desk and in the portal |
 | `messages.ts` | patient threads, triage, replies |
 | `portal.ts` | access log, result explanation |
 | `dashboard.ts` | the Today worklists |

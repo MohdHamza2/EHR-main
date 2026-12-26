@@ -176,3 +176,23 @@ I could not read the model's own description or any further terms, because they 
 
 **Cost.** Free. No account of yours is charged. Disk: about 2.6 GB plus Python packages.
 
+## 7. A messaging provider, to send reminders without a person (added in 1.10, optional)
+
+**What works without it.** Since 1.10 the clinic records each patient's agreement to reminders by SMS and by WhatsApp, and the front desk sends a reminder from the clinic's own phone through a link on the schedule, then records it. Nothing here needs an account or costs anything.
+
+**What a provider would add.** Reminders that go out by themselves the day before, with a delivery status, and later reminders for refills and overdue care.
+
+**Why it needs you.** Both channels need a registration in the clinic's name and both charge per message, so I have not registered or paid for anything.
+
+- **SMS in India:** business SMS has to be registered on an operator's DLT platform under TRAI's rules: the clinic as the sender, a sender name, and each message wording. A provider (an SMS gateway company) then sends through that registration.
+- **WhatsApp:** the WhatsApp Business Platform from Meta needs a Meta business account that Meta verifies, a phone number kept for it, and each message wording approved; it is usually reached through a provider.
+
+**What to do, when you want it.**
+
+1. Decide which channel matters more for your patients. Most clinics start with one.
+2. Pick a provider and read its current price list and terms yourself; prices change and I have not checked any.
+3. Register in the clinic's name. Use a wording close to the one in `src/lib/patient-messages.ts` (`reminderText`), which says nothing clinical.
+4. Put the provider's keys in the local `.env` file, never in a message to me, and tell me which provider it is. I then build the sending against its test mode, keep the same consent check, and add delivery status.
+
+**Before real patients:** have a lawyer read the words a patient is told before agreeing (`MESSAGE_NOTICE` in the same file). They were written by the developers.
+
