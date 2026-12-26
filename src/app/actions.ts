@@ -193,6 +193,8 @@ export const draftReferralAction = async (id: string, fd: FormData): Promise<S<L
 export const closeReferralAction = async (id: string, referralId: string, _: S, fd: FormData): Promise<S> => attempt((a) => referrals.closeReferral(a, referralId, fields(fd)), { revalidate: care(id), message: "Referral closed." });
 export const breakGlassAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => access.breakGlass(a, id, fields(fd)), { revalidate: care(id) });
 export const setRestrictedAction = async (id: string, restricted: boolean): Promise<S> => attempt((a) => access.setRestricted(a, id, restricted), { revalidate: care(id) });
+export const addToCareTeamAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => access.addToCareTeam(a, id, fields(fd)), { revalidate: care(id), message: "Added to the care team." });
+export const removeFromCareTeamAction = async (id: string, memberId: string): Promise<S> => attempt((a) => access.removeFromCareTeam(a, id, memberId), { revalidate: care(id) });
 export const rateAiAction = async (id: string, rating: "useful" | "wrong"): Promise<S> => attempt((a) => ai.rateDraft(a, id, { rating }));
 
 // ─── Billing and pharmacy stock ───────────────────────────────────────────────

@@ -143,6 +143,12 @@ async function System() {
           ? <Callout tone="green" title="Two-step sign-in is required for staff">An account without it can open nothing but its own set-up page. {h.staffWithoutTwoStep} active staff account(s) have not set it up yet.</Callout>
           : <Callout tone="red" title="Two-step sign-in is switched off for staff">REQUIRE_STAFF_2FA is set to false on this server, so a password alone opens patient records. {h.staffWithoutTwoStep} active staff account(s) have no two-step sign-in. Use this setting only for a demonstration on made-up data.</Callout>}
       </section>
+      <section className="panel space-y-2 lg:col-span-2" aria-labelledby="opening">
+        <h2 id="opening">Who opens a chart</h2>
+        <p className="text-sm">{h.careTeamAccess
+          ? "Care-team access is on: a physician, nurse or medical assistant opens a chart freely only when on the patient’s care team. Anyone else gives a reason, which is recorded and shown to the patient."
+          : "Every physician, nurse and medical assistant can open every chart; each opening is in the audit log. Set CARE_TEAM_ACCESS=true on the server to limit this to each patient’s care team."}</p>
+      </section>
       <section className="panel lg:col-span-2" aria-labelledby="counts"><h2 id="counts" className="mb-1">Records</h2><p className="text-sm">{h.patients} patients · {h.users} active accounts</p></section>
     </div>
   );
