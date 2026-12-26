@@ -278,3 +278,88 @@ test("the recall list tells the desk who is due a visit but not which medicine, 
   await expect(desk).toHaveURL(/\/schedule\?patient=SH0000000006/);
   await expect(desk.getByLabel("Patient", { exact: true }).getByRole("option"), "the booking form opens on him").toHaveText(["Mehta, Arjun · SH0000000006"]);
 });
+
+test("a death is recorded by one person and confirmed by another, which ends the portal session and cancels the visit; two people take it back", async ({ browser }) => {
+  const desk = await as(browser, "frontdesk"), today = new Date().toLocaleDateString("en-CA"), later = new Date(Date.now() + 9 * 86_400_000).toLocaleDateString("en-CA");
+  await desk.goto(`/schedule?day=${later}&patient=Khan`);
+  const book = desk.getByRole("region", { name: "Book an appointment" });
+  await book.getByLabel("Time").fill("04:10"); // an hour nobody else books
+  await book.getByLabel("Reason for visit").fill("Visit to be cancelled");
+  await book.getByRole("button", { name: "Book appointment" }).click();
+  await expect(desk.getByRole("listitem").filter({ hasText: "Visit to be cancelled" })).toBeVisible();
+
+  // the desk records what it was told: a deliberate step, on the patient's own page
+  const openRecord = async () => { await desk.goto("/patients?q=Khan"); await desk.getByRole("link", { name: /^Khan,/ }).click(); };
+  await openRecord();
+  const record = desk.getByRole("region", { name: "Death record" });
+  await record.getByText("Record that this patient has died").click();
+  await record.getByLabel("Date of death").fill(today);
+  await record.getByLabel("Who told the clinic, and how").fill("Brother, at the front desk");
+  expect(await record.getByRole("checkbox").evaluate((e: HTMLInputElement) => e.checkValidity()), "the right-patient box has to be ticked").toBe(false);
+  await record.getByRole("checkbox").check();
+  await record.getByRole("button", { name: "Record the death" }).click();
+  await expect(record.getByText("Reported as having died: not yet confirmed")).toBeVisible();
+  await expect(desk.getByText("reported as having died, not confirmed")).toBeVisible();
+  await expect(record.getByRole("button", { name: "Confirm" }), "the person who recorded it cannot confirm it").toHaveCount(0);
+  await expect(record.getByRole("button", { name: "Withdraw" })).toBeVisible();
+
+  // until a second person confirms, the patient's portal still opens
+  const farhan = await as(browser, "farhan");
+  await farhan.goto("/portal");
+  await expect(farhan.getByRole("heading", { level: 1 })).toBeVisible();
+  expect(new URL(farhan.url()).pathname).toBe("/portal");
+
+  // a physician is told in the menu, and confirms
+  const doctor = await as(browser, "doctor");
+  await doctor.goto("/");
+  await expect(doctor.getByRole("link", { name: /Death records/ })).toBeVisible();
+  await doctor.goto("/patients/deaths");
+  const step = doctor.getByRole("region", { name: /^Waiting/ }).getByRole("listitem").filter({ hasText: "Farhan Khan" });
+  await expect(step).toContainText("Brother, at the front desk");
+  await doctor.screenshot({ path: "test-results/evidence/death-record.png", fullPage: true });
+  await step.getByRole("button", { name: "Confirm" }).click();
+  const decided = doctor.getByRole("region", { name: /^Decided/ }).getByRole("listitem").filter({ hasText: "Farhan Khan" });
+  await expect(decided).toContainText(/1 portal account closed · \d+ visits? cancelled/);
+  await expect(decided).toContainText("Visit to be cancelled");
+
+  // his open session has ended, and nothing new is booked for him
+  await farhan.goto("/portal");
+  await expect(farhan).toHaveURL(/\/login/);
+  await desk.goto(`/schedule?day=${later}&patient=Khan`);
+  await book.getByLabel("Time").fill("04:40");
+  await book.getByLabel("Reason for visit").fill("Should be refused");
+  await book.getByRole("button", { name: "Book appointment" }).click();
+  await expect(book.getByRole("alert")).toContainText("recorded as having died");
+
+  // it was the wrong Farhan Khan: the desk asks for it to be taken back, and a nurse confirms
+  await openRecord();
+  await expect(record.getByText(/^Died on/)).toBeVisible();
+  await record.getByText("Correct this record").click();
+  await record.getByLabel("What is wrong").selectOption("RETRACTION");
+  await record.getByLabel("Why the record is wrong").fill("The brother meant another Farhan Khan");
+  await record.getByRole("button", { name: "Ask for the correction" }).click();
+  await expect(record.getByText("Waiting for a second person:")).toBeVisible();
+  await expect(record.getByText(/^Died on/), "nothing changes until a second person confirms").toBeVisible();
+  const nurse = await as(browser, "nurse");
+  await nurse.goto("/patients/deaths");
+  await nurse.getByRole("region", { name: /^Waiting/ }).getByRole("listitem").filter({ hasText: "Farhan Khan" }).getByRole("button", { name: "Confirm" }).click();
+  await expect(nurse.getByRole("region", { name: /^Waiting/ }).getByRole("listitem").filter({ hasText: "Farhan Khan" })).toHaveCount(0);
+  await openRecord();
+  await expect(record.getByText("A death recorded here was taken back")).toBeVisible();
+  await expect(record).toContainText("see those still cancelled");
+  await desk.screenshot({ path: "test-results/evidence/death-taken-back.png", fullPage: true });
+
+  // the account the death closed signs in again
+  const again = await (await browser.newContext()).newPage();
+  await again.goto("/login");
+  await again.getByLabel("Email").fill("farhan.khan@example.com");
+  await again.getByLabel("Password").fill(process.env.SEED_PASSWORD!);
+  await again.getByRole("button", { name: "Sign in" }).click();
+  await again.waitForURL((u) => u.pathname === "/portal");
+
+  // the laboratory has no death records
+  const lab = await as(browser, "lab");
+  await lab.goto("/patients/deaths");
+  await expect(lab.getByText("Farhan Khan")).toHaveCount(0);
+  for (const page of [desk, farhan, doctor, nurse, again, lab]) await page.context().close();
+});

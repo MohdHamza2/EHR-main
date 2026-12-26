@@ -119,6 +119,8 @@ const tech = session();
 check("lab technician signs in", await tech.signIn("lab@sanativa.health"));
 check("lab technician lands on the bench queue", (await tech.text("/")).location.endsWith("/lab"));
 check("lab technician sees the queue and the HL7 import", (await tech.text("/lab")).body.includes("Import results from an outside laboratory"));
+check("lab technician has no death records", !(await tech.text("/patients/deaths")).body.includes("Waiting for a second person ("));
+check("front desk and nurse open the death records", (await desk.text("/patients/deaths")).body.includes("Waiting for a second person (") && (await nurse.text("/patients/deaths")).body.includes("Waiting for a second person ("));
 check("lab technician has no recall list", !(await tech.text("/schedule/recalls")).body.includes("To contact ("));
 const deskRecalls = (await desk.text("/schedule/recalls")).body;
 const nurseRecalls = (await nurse.text("/schedule/recalls")).body, listed = nurseRecalls.includes("Arjun"); // on the list for 90 days after the demo data is loaded

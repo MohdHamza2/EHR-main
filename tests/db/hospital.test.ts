@@ -825,11 +825,17 @@ describe("the recall list", () => {
     expect(await find()).toBeDefined();
     const last = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Observation" });
     await ward.discharge(who["dr.rao"], last.id, { ...summary, disposition: "DIED" });
-    expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ deceasedBoolean: true, dateOfDeath: expect.any(Date) });
+    expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } }), "at once, before anyone confirms").toMatchObject({ deceasedBoolean: true, dateOfDeath: null });
     expect(await find(), "died in hospital").toBeUndefined();
     await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "REACHED" }, soon)).rejects.toThrow(/has died/);
-    await db.patient.update({ where: { id: p.id }, data: { deceasedBoolean: false, dateOfDeath: null } });
-    expect(await find(), "the stay that ended in death still keeps her off").toBeUndefined();
+    // confirmed by a second person, then taken back by two: she is on the list again, whatever the old stay says
+    const deaths = await import("@/server/deaths"), reported = await db.deathRecord.findFirstOrThrow({ where: { patientId: p.id, openKey: { not: null } } });
+    await deaths.decideDeath(who["nurse.priya"], reported.id, "CONFIRMED");
+    expect(await find(), "confirmed").toBeUndefined();
+    const back = await deaths.requestDeathCorrection(who["nurse.priya"], p.id, { kind: "RETRACTION", note: "The wrong stay was ended as died" });
+    expect(await find(), "a correction nobody confirmed changes nothing").toBeUndefined();
+    await deaths.decideDeath(who["dr.rao"], back.id, "CONFIRMED");
+    expect(await find(), "the death was taken back").toBeDefined();
     await db.admission.update({ where: { id: last.id }, data: { disposition: "HOME" } });
     await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
     // restricted, died, no longer registered, removed: not on the list
@@ -840,5 +846,296 @@ describe("the recall list", () => {
     }
     expect(await clinical()).toMatchObject({ reasons: ["REFILL"] });
     await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } }); // the other tests' patient lists stay as they were
+  });
+});
+
+
+describe("a death on the record", () => {
+  const DAY = 86_400_000, day = (offset: number) => new Date(Date.now() + offset * DAY).toLocaleDateString("en-CA");
+  const said = { date: day(-1), time: "", note: "Daughter, by telephone", checked: "yes" };
+  const outsiders = () => [who.admin, who.pharmacy, who["asha.verma"]];
+
+  it("is recorded by one person and confirmed by another; only then is the portal closed and are visits cancelled; changing or taking it back needs two people too", async () => {
+    const deaths = await import("@/server/deaths"), appts = await import("@/server/appointments"), admin = await import("@/server/admin"), { fhirEverything } = await import("@/server/fhir");
+    const { messagePatient, reply } = await import("@/server/messages"), { getPatient } = await import("@/server/patients"), { loadOwnChart } = await import("@/server/chart"), { workCounts } = await import("@/server/dashboard");
+    const p = await db.patient.create({ data: { mrn: "SHDEATH0001", firstName: "Gopal", lastName: "Menon", dateOfBirth: new Date("1948-06-01"), gender: "MALE" } });
+    const portal = await db.user.create({ data: { email: "gopal.menon@test.invalid", name: "Gopal Menon", role: "PATIENT", patientId: p.id, password: "not-a-hash" } });
+    const visit = (offset: number, status: "BOOKED" | "REQUESTED" | "FULFILLED") => db.appointment.create({ data: { patientId: p.id, start: new Date(Date.now() + offset * DAY), reason: "Review", status } });
+    const seen = await visit(-10, "FULFILLED"), missed = await visit(-3, "BOOKED"), booked = await visit(5, "BOOKED"), asked = await visit(9, "REQUESTED");
+    const state = () => db.patient.findUniqueOrThrow({ where: { id: p.id }, select: { deceasedBoolean: true, dateOfDeath: true } });
+    const account = () => db.user.findUniqueOrThrow({ where: { id: portal.id }, select: { isActive: true, sessionVersion: true } });
+    const visits = async () => Object.fromEntries((await db.appointment.findMany({ where: { patientId: p.id } })).map((a) => [a.id, a.status]));
+    const exported = async () => (await fhirEverything(who["dr.rao"], p.id)).entry.map((e) => e.resource as Record<string, unknown>).find((r) => r.resourceType === "Patient")!;
+    const otherDesk: Actor = { ...who.frontdesk, id: "another-desk-person", name: "Another Desk" };
+    const self: Actor = { id: portal.id, name: portal.name, role: "PATIENT", patientId: p.id };
+    const waitingFor = async (...actors: Actor[]) => Promise.all(actors.map(async (a) => (await workCounts(a)).deathSteps));
+
+    // who may record, and what may be typed
+    for (const actor of outsiders()) await expect(deaths.recordDeath(actor, p.id, said)).rejects.toEqual(status(403));
+    await expect(deaths.recordDeath(who.frontdesk, p.id, { ...said, checked: undefined })).rejects.toThrow(/right patient/);
+    await expect(deaths.recordDeath(who.frontdesk, p.id, { ...said, date: day(1) })).rejects.toThrow(/future/);
+    await expect(deaths.recordDeath(who.frontdesk, p.id, { ...said, date: day(-20) })).rejects.toThrow(/attended a visit/);
+    await expect(deaths.recordDeath(who.frontdesk, p.id, { ...said, date: "1948-05-31" })).rejects.toThrow(/before the date of birth/);
+    await expect(deaths.recordDeath(who.frontdesk, p.id, { ...said, date: "2026-02-30" })).rejects.toThrow(/does not exist/);
+    expect(await state()).toEqual({ deceasedBoolean: false, dateOfDeath: null });
+
+    // one person records: reminders stop at once, and nothing else changes
+    const { id } = await deaths.recordDeath(who.frontdesk, p.id, said);
+    expect(await state()).toEqual({ deceasedBoolean: true, dateOfDeath: null });
+    expect(await account()).toEqual({ isActive: true, sessionVersion: 0 });
+    expect((await visits())[booked.id]).toBe("BOOKED");
+    await expect(appts.recordReminder(who.frontdesk, booked.id, { outcome: "REACHED" })).rejects.toThrow(/has died/);
+    expect(await exported(), "a report is not yet a fact for other systems").not.toHaveProperty("deceasedDateTime");
+    await expect(deaths.recordDeath(who["nurse.priya"], p.id, said)).rejects.toEqual(status(409));
+    await expect(deaths.requestDeathCorrection(who["nurse.priya"], p.id, { kind: "RETRACTION", note: "The wrong patient" })).rejects.toEqual(status(409));
+    await expect(messagePatient(who["dr.rao"], p.id, { subject: "Your result", body: "Your result is ready." }), "the family may be reading the portal").rejects.toThrow(/having died/);
+    const thread = await db.messageThread.create({ data: { patientId: p.id, subject: "An earlier question" } });
+    await expect(reply(who["dr.rao"], thread.id, "Your result is ready."), "nor an answer on a conversation already open").rejects.toThrow(/having died/);
+    await db.messageThread.delete({ where: { id: thread.id } });
+    await expect(deaths.decideDeath(who["nurse.priya"], { startsWith: "" }, "CONFIRMED"), "an id is a string and nothing else").rejects.toThrow();
+    expect((await loadOwnChart(self)).deathRecords, "none of the death record travels to the portal").toEqual([]);
+    expect(await waitingFor(who["nurse.priya"], who.frontdesk, otherDesk), "the menu counts only steps this person may decide: not their own, and not one that needs a clinician").toEqual([1, 0, 0]);
+    expect(await state()).toEqual({ deceasedBoolean: true, dateOfDeath: null });
+
+    // the second person is a different one, and a physician or a nurse when the desk recorded it
+    await expect(deaths.decideDeath(who.frontdesk, id, "CONFIRMED")).rejects.toThrow(/different person/);
+    await expect(deaths.decideDeath(otherDesk, id, "CONFIRMED")).rejects.toThrow(/physician or a nurse/);
+    await expect(deaths.decideDeath(otherDesk, id, "REFUSED")).rejects.toThrow(/physician or a nurse/);
+    await expect(deaths.decideDeath(who["nurse.priya"], id, "WITHDRAWN")).rejects.toThrow(/Only the person who recorded/);
+    for (const actor of outsiders()) await expect(deaths.decideDeath(actor, id, "CONFIRMED")).rejects.toEqual(status(403));
+    expect(await state(), "nobody above changed anything").toEqual({ deceasedBoolean: true, dateOfDeath: null });
+    // two people confirm at the same moment: it is confirmed once
+    const both = await Promise.allSettled([who["nurse.priya"], who["dr.rao"]].map((a) => deaths.decideDeath(a, id, "CONFIRMED")));
+    expect(both.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(both.find((r) => r.status === "rejected")).toMatchObject({ reason: { status: 409 } });
+
+    // confirmed: the day alone is kept, the portal is closed with its sessions ended, and visits still to come are cancelled
+    const noon = new Date(`${said.date}T12:00:00`);
+    expect(await state()).toEqual({ deceasedBoolean: true, dateOfDeath: noon });
+    expect(await account()).toEqual({ isActive: false, sessionVersion: 1 });
+    expect(await visits()).toEqual({ [seen.id]: "FULFILLED", [missed.id]: "BOOKED", [booked.id]: "CANCELLED", [asked.id]: "CANCELLED" });
+    const row = await db.deathRecord.findUniqueOrThrow({ where: { id } });
+    expect(row).toMatchObject({ outcome: "CONFIRMED", openKey: null, closedUserIds: [portal.id], timeKnown: false, requestedByClinical: false, source: "REPORTED" });
+    expect([...row.cancelledVisitIds].sort()).toEqual([booked.id, asked.id].sort());
+    expect((await exported()).deceasedDateTime, "a day, not a time nobody recorded").toBe(said.date);
+    const doctor = await db.practitioner.findFirstOrThrow();
+    await expect(appts.bookAppointment(who.frontdesk, { patientId: p.id, practitionerId: doctor.id, date: day(3), time: "10:00", reason: "Review" })).rejects.toThrow(/having died/);
+    await expect(admin.setUserActive(who.admin, portal.id, true), "one administrator does not undo what two people decided").rejects.toEqual(status(409));
+    await expect(admin.createUser(who.admin, { name: "Gopal Menon", email: "gopal.second@test.invalid", role: "PATIENT", mrn: "SHDEATH0001" })).rejects.toThrow(/having died/);
+    // a cancelled visit is not put back, a request is not given a time, and a visit held before the death can still be marked as it went
+    await expect(appts.setAppointmentStatus(who.frontdesk, booked.id, "BOOKED")).rejects.toThrow(/having died/);
+    await expect(appts.setAppointmentStatus(who.frontdesk, booked.id, "ARRIVED"), "nor marked as attended").rejects.toThrow(/having died/);
+    await expect(appts.setAppointmentStatus(who.frontdesk, "no-such-visit", "ARRIVED")).rejects.toEqual(status(404));
+    await expect(appts.requestAppointment(self, { date: day(3), reason: "Review" }), "nor asked for, were a session still open").rejects.toThrow(/cannot be requested/);
+    const late = await visit(12, "REQUESTED");
+    await expect(appts.confirmRequest(who.frontdesk, late.id, { date: day(12), time: "10:00", practitionerId: doctor.id })).rejects.toThrow(/having died/);
+    await db.appointment.delete({ where: { id: late.id } });
+    await appts.setAppointmentStatus(who.frontdesk, missed.id, "NOSHOW");
+    const trail = await db.auditEvent.findFirstOrThrow({ where: { patientId: p.id, action: "death.confirm" } });
+    expect(trail.outcomeDescription, "which account and which visits, in the audit trail").toContain(portal.id);
+    expect(trail.outcomeDescription).toContain(booked.id);
+    // who told the clinic is for the people who keep the record: an administrator sees the step without it
+    expect((await getPatient(who.frontdesk, p.id)).deathRecords[0].note).toBe(said.note);
+    expect((await getPatient(who.admin, p.id)).deathRecords.map((r) => r.note)).toEqual([""]);
+    await expect(deaths.recordDeath(who["dr.rao"], p.id, said)).rejects.toThrow(/already recorded/);
+
+    // the date was wrong: a nurse asks, and the desk may confirm because the nurse is clinical
+    const change = await deaths.requestDeathCorrection(who["nurse.priya"], p.id, { kind: "DATE_CHANGE", date: day(-2), time: "23:40", note: "The family gave the time" });
+    await expect(deaths.requestDeathCorrection(who["nurse.priya"], p.id, { kind: "DATE_CHANGE", date: day(-25), note: "Before a visit" })).rejects.toEqual(status(409)); // one step at a time
+    expect(await state(), "nothing changes until it is confirmed").toMatchObject({ dateOfDeath: noon });
+    await expect(deaths.decideDeath(who["nurse.priya"], change.id, "CONFIRMED")).rejects.toEqual(status(403));
+    await deaths.decideDeath(who.frontdesk, change.id, "CONFIRMED");
+    const at = new Date(`${day(-2)}T23:40:00`);
+    expect(await state()).toEqual({ deceasedBoolean: true, dateOfDeath: at });
+    expect((await exported()).deceasedDateTime).toBe(at.toISOString());
+    await expect(deaths.requestDeathCorrection(who.frontdesk, p.id, { kind: "DATE_CHANGE", date: day(-25), note: "Before a visit" })).rejects.toThrow(/attended a visit/);
+
+    // taking it back: withdrawn by the one who asked, refused by a second person, then confirmed
+    const take = () => deaths.requestDeathCorrection(who.frontdesk, p.id, { kind: "RETRACTION", note: "The wrong Gopal Menon was chosen" });
+    await deaths.decideDeath(who.frontdesk, (await take()).id, "WITHDRAWN");
+    await deaths.decideDeath(who["dr.rao"], (await take()).id, "REFUSED");
+    expect(await state()).toEqual({ deceasedBoolean: true, dateOfDeath: at });
+    expect(await account()).toMatchObject({ isActive: false });
+    await deaths.decideDeath(who["nurse.priya"], (await take()).id, "CONFIRMED");
+    expect(await state()).toEqual({ deceasedBoolean: false, dateOfDeath: null });
+    expect(await account(), "the account the death closed is reopened").toMatchObject({ isActive: true });
+    expect((await visits())[booked.id], "a cancelled visit is not booked again by itself").toBe("CANCELLED");
+    expect(await exported()).not.toHaveProperty("deceasedDateTime");
+    const list = await deaths.deathSteps(who.frontdesk);
+    expect(list.decided.find((s) => s.id === id)?.cancelled.map((v) => v.id).sort(), "the desk is shown what to book again").toEqual([booked.id, asked.id].sort());
+    expect(list.waiting.some((s) => s.patientId === p.id)).toBe(false);
+    const taken = list.decided.find((s) => s.patientId === p.id && s.kind === "RETRACTION" && s.outcome === "CONFIRMED");
+    expect(taken?.cancelled.map((v) => v.id).sort(), "and the taking back carries them, however old the death").toEqual([booked.id, asked.id].sort());
+    // a restricted record the desk has not opened: the step and the name, not the note or the visits
+    await db.patient.update({ where: { id: p.id }, data: { restricted: true } });
+    const veiled = (await deaths.deathSteps(who.frontdesk)).decided.filter((s) => s.patientId === p.id);
+    expect(veiled.length).toBeGreaterThan(3);
+    expect(veiled.every((s) => s.note === "" && s.cancelled.length === 0)).toBe(true);
+    expect((await getPatient(who.frontdesk, p.id)).deathRecords.map((r) => r.note).join(""), "nor one click away, on the patient's page").toBe("");
+    await db.patient.update({ where: { id: p.id }, data: { restricted: false } });
+    // a visit the desk has booked again is no longer on its list of visits to book again
+    await appts.setAppointmentStatus(who.frontdesk, booked.id, "BOOKED");
+    expect((await deaths.deathSteps(who.frontdesk)).decided.find((s) => s.id === taken?.id)?.cancelled.map((v) => v.id)).toEqual([asked.id]);
+    for (const actor of outsiders()) await expect(deaths.deathSteps(actor)).rejects.toEqual(status(403));
+
+    // a report the second person refuses lets reminders start again and closes nothing
+    const again = await deaths.recordDeath(who["dr.rao"], p.id, { ...said, time: "08:15" });
+    expect((await deaths.deathSteps(who.frontdesk)).waiting.find((s) => s.id === again.id), "a physician recorded it, so the desk may confirm it but not refuse it").toMatchObject({ mine: false, blocked: null, noRefuse: expect.stringMatching(/only a physician or a nurse/), timeKnown: true });
+    expect((await deaths.deathSteps(who["dr.rao"])).waiting.find((s) => s.id === again.id)).toMatchObject({ mine: true });
+    expect(await waitingFor(who.frontdesk, who["dr.rao"])).toEqual([1, 0]);
+    await expect(deaths.decideDeath(who.frontdesk, again.id, "REFUSED")).rejects.toThrow(/only a physician or a nurse/);
+    expect(await state()).toEqual({ deceasedBoolean: true, dateOfDeath: null });
+    await deaths.decideDeath(who["nurse.priya"], again.id, "REFUSED");
+    expect(await state()).toEqual({ deceasedBoolean: false, dateOfDeath: null });
+    expect(await account()).toMatchObject({ isActive: true });
+    await expect(deaths.decideDeath(who.frontdesk, again.id, "CONFIRMED"), "a decided step stays decided").rejects.toEqual(status(409));
+    // a mark with no date and no step behind it (an imported record): adding the date closes the portal as a confirmed death does
+    const addDate = async () => {
+      await db.patient.update({ where: { id: p.id }, data: { deceasedBoolean: true } });
+      const s = await deaths.requestDeathCorrection(who["nurse.priya"], p.id, { kind: "DATE_CHANGE", date: day(-1), note: "The date was never entered" });
+      await deaths.decideDeath(who["dr.rao"], s.id, "CONFIRMED");
+      return (await db.deathRecord.findUniqueOrThrow({ where: { id: s.id } })).closedUserIds;
+    };
+    const takeBack = async () => deaths.decideDeath(who["nurse.priya"], (await take()).id, "CONFIRMED");
+    expect(await addDate()).toEqual([portal.id]);
+    expect(await account()).toMatchObject({ isActive: false });
+    await takeBack();
+    expect(await account(), "reopened, though the step that closed it was not the first death").toMatchObject({ isActive: true });
+    // an account an administrator closed in between is not the death's to reopen
+    await admin.setUserActive(who.admin, portal.id, false);
+    expect(await addDate()).toEqual([]);
+    await takeBack();
+    expect(await account(), "only what was closed since the last time a death was taken back").toMatchObject({ isActive: false });
+
+    const actions = (await db.auditEvent.findMany({ where: { patientId: p.id, action: { startsWith: "death." } }, select: { action: true } })).map((a) => a.action);
+    expect(new Set(actions)).toEqual(new Set(["death.record", "death.confirm", "death.correct.request", "death.withdraw", "death.refuse"]));
+    await db.user.delete({ where: { id: portal.id } });
+    await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } }); // the other tests' patient lists stay as they were
+  });
+
+  it("a hospital stay that ends as died opens the same step with the time the physician gave, and never a second one", async () => {
+    const deaths = await import("@/server/deaths");
+    const local = (d: Date) => `${d.toLocaleDateString("en-CA")}T${d.toTimeString().slice(0, 5)}`;
+    const p = await db.patient.create({ data: { mrn: "SHDEATH0002", firstName: "Leela", lastName: "Pillai", dateOfBirth: new Date("1939-09-09"), gender: "FEMALE" } });
+    const bed = (await ward.freeBeds(who["nurse.priya"]))[0];
+    const stay = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "End of life care" });
+    await db.admission.update({ where: { id: stay.id }, data: { admittedAt: new Date(Date.now() - 2 * DAY) } });
+    const end = { disposition: "DIED", dischargeSummary: "Admitted for comfort care. Died peacefully with family present." };
+    const died = new Date(Math.floor((Date.now() - 3 * 3_600_000) / 60_000) * 60_000); // three hours ago, to the minute
+    await expect(ward.discharge(who["dr.rao"], stay.id, { ...end, diedAt: local(new Date(Date.now() + 3_600_000)) })).rejects.toThrow(/during this stay/);
+    await expect(ward.discharge(who["dr.rao"], stay.id, { ...end, diedAt: local(new Date(Date.now() - 3 * DAY)) })).rejects.toThrow(/during this stay/);
+    await db.admission.update({ where: { id: stay.id }, data: { admittedAt: new Date(died.getTime() + 30_000) } }); // admitted half a minute into the minute the physician types
+    await ward.discharge(who["dr.rao"], stay.id, { ...end, diedAt: local(died) });
+    const step = await db.deathRecord.findFirstOrThrow({ where: { patientId: p.id } });
+    expect(step).toMatchObject({ kind: "DEATH", source: "WARD", diedAt: died, timeKnown: true, requestedById: who["dr.rao"].id, requestedByClinical: true, openKey: p.id });
+    expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ deceasedBoolean: true, dateOfDeath: null });
+    await expect(deaths.decideDeath(who["dr.rao"], step.id, "CONFIRMED")).rejects.toThrow(/different person/);
+    await deaths.decideDeath(who.frontdesk, step.id, "CONFIRMED"); // a physician recorded it, so any second person on the staff may confirm
+    expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ deceasedBoolean: true, dateOfDeath: died });
+    // a stay ended as died for a patient the record already shows as died opens nothing new
+    await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
+    const second = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Entered twice by mistake" });
+    await ward.discharge(who["dr.rao"], second.id, end);
+    expect(await db.deathRecord.count({ where: { patientId: p.id } })).toBe(1);
+    expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ dateOfDeath: died });
+    await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
+    await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } });
+  });
+
+  it("a stay cannot end as died while another step waits, and the desk cannot refuse a death a physician recorded", async () => {
+    const deaths = await import("@/server/deaths");
+    const p = await db.patient.create({ data: { mrn: "SHDEATH0003", firstName: "Ravi", lastName: "Kurup", dateOfBirth: new Date("1944-04-04"), gender: "MALE" } });
+    const bed = (await ward.freeBeds(who["nurse.priya"]))[0];
+    const stay = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Pneumonia" });
+    const end = { disposition: "DIED", dischargeSummary: "Admitted with pneumonia. Died despite treatment, family present." };
+    const flag = async () => (await db.patient.findUniqueOrThrow({ where: { id: p.id } })).deceasedBoolean;
+    // the desk is told first and records it; the physician's discharge must not pass over that step in silence
+    await expect(deaths.recordDeath(who.frontdesk, p.id, said), "not on a day before the patient was last admitted").rejects.toThrow(/admitted to a ward/);
+    const told = await deaths.recordDeath(who.frontdesk, p.id, { ...said, date: day(0) });
+    await expect(ward.discharge(who["dr.rao"], stay.id, end)).rejects.toThrow(/waiting for a second person/);
+    expect((await db.admission.findUniqueOrThrow({ where: { id: stay.id } })).status, "the stay is still open").toBe("ADMITTED");
+    await deaths.decideDeath(who["nurse.priya"], told.id, "REFUSED"); // the day was wrong: he died today, on the ward
+    expect(await flag()).toBe(false);
+    await ward.discharge(who["dr.rao"], stay.id, end);
+    const step = await db.deathRecord.findFirstOrThrow({ where: { patientId: p.id, openKey: { not: null } } });
+    expect(step).toMatchObject({ source: "WARD", requestedByClinical: true });
+    expect(await db.auditEvent.count({ where: { patientId: p.id, action: "death.record" } }), "the ward's step is in the audit trail like the desk's").toBe(2);
+    // one desk person cannot put a patient who died on the ward back on the reminder and recall lists
+    await expect(deaths.decideDeath(who.frontdesk, step.id, "REFUSED")).rejects.toThrow(/only a physician or a nurse/);
+    expect(await flag()).toBe(true);
+    await deaths.decideDeath(who.frontdesk, step.id, "CONFIRMED");
+    expect((await db.patient.findUniqueOrThrow({ where: { id: p.id } })).dateOfDeath).toEqual(step.diedAt);
+    await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
+    await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } });
+  });
+
+  it("the upgrade marks a patient whose stay ended as died, closes the portal and cancels visits for deaths already on the record, and leaves a step for a clinician where the record contradicts itself", async () => {
+    const { readFileSync } = await import("node:fs"), deaths = await import("@/server/deaths");
+    const file = readFileSync("prisma/migrations/20270122090000_death_record/migration.sql", "utf8");
+    const statements = [/UPDATE "Patient" p\r?\nSET[\s\S]*?;/, /WITH dead AS[\s\S]*?FROM dead;/, /WITH odd AS[\s\S]*?= odd\."id";/].map((r) => file.match(r)![0]);
+    const upgrade = async () => { for (const sql of statements) await db.$executeRawUnsafe(sql); };
+    const bed = await db.bed.findFirstOrThrow(), at = (iso: string) => new Date(`${iso}T05:06:00Z`), ended = at("2026-03-04"), known = new Date("2026-03-03T22:00:00Z"), later = at("2026-03-10");
+    const stay = (patientId: string, admittedAt: Date, dischargedAt: Date, disposition: string) => db.admission.create({ data: { patientId, bedId: bed.id, reason: "Before the upgrade", attendingName: "Dr Test", admittedByName: "Test", admittedAt, status: "DISCHARGED", dischargedAt, disposition } });
+    const attended = (patientId: string, start: Date) => db.appointment.create({ data: { patientId, start, reason: "Seen after the stay", status: "FULFILLED" } });
+    const make = async (n: number, disposition: string, data: object = {}) => {
+      const p = await db.patient.create({ data: { mrn: `SHDEATH010${n}`, firstName: "Upgrade", lastName: `Test ${n}`, dateOfBirth: new Date("1950-01-01"), gender: "UNKNOWN", ...data } });
+      await stay(p.id, at("2026-03-01"), ended, disposition);
+      const portal = await db.user.create({ data: { email: `upgrade${n}@test.invalid`, name: `Upgrade Test ${n}`, role: "PATIENT", patientId: p.id, password: "not-a-hash" } });
+      const visit = (start: Date, status: "BOOKED" | "REQUESTED" | "FULFILLED") => db.appointment.create({ data: { patientId: p.id, start, reason: "Review", status } });
+      return { id: p.id, portal: portal.id, before: (await visit(at("2026-02-01"), "FULFILLED")).id, booked: (await visit(new Date(Date.now() + 5 * DAY), "BOOKED")).id, asked: (await visit(new Date(Date.now() + 9 * DAY), "REQUESTED")).id };
+    };
+    const died = await make(1, "DIED"), home = await make(2, "HOME"), dated = await make(3, "DIED", { deceasedBoolean: true, dateOfDeath: known }), twice = await make(5, "DIED");
+    await stay(twice.id, at("2026-03-08"), later, "DIED"); // ended as died twice: the later one counts
+    // the record contradicts itself, six ways
+    const seen = await make(4, "DIED"), back = await make(6, "DIED"), wrong = await make(7, "DIED", { deceasedBoolean: true, dateOfDeath: ended }), dateless = await make(8, "DIED", { deceasedBoolean: true }), sameDay = await make(9, "DIED");
+    const d0 = at("2026-02-20"), early = await make(10, "DIED", { deceasedBoolean: true, dateOfDeath: d0 }); // a date of death, and then a stay that ended as died
+    await attended(seen.id, at("2026-06-01"));
+    await stay(back.id, at("2026-04-01"), at("2026-04-02"), "HOME"); // admitted again and sent home
+    await attended(wrong.id, at("2026-06-01")); // version 1.11 gave the date of death on one person's word, and the patient was seen since
+    await stay(dateless.id, at("2026-04-01"), at("2026-04-02"), "HOME");
+    await attended(sameDay.id, new Date(ended.getTime() + 60_000)); // booked for a minute after the stay ended, and marked as attended
+    const all = [died, home, dated, twice, seen, back, wrong, dateless, sameDay, early];
+    const look = async (x: typeof died) => ({
+      ...(await db.patient.findUniqueOrThrow({ where: { id: x.id }, select: { deceasedBoolean: true, dateOfDeath: true } })),
+      portalOpen: (await db.user.findUniqueOrThrow({ where: { id: x.portal } })).isActive,
+      visits: (await db.appointment.findMany({ where: { id: { in: [x.before, x.booked, x.asked] } }, orderBy: { start: "asc" } })).map((v) => v.status),
+      row: await db.deathRecord.findFirst({ where: { patientId: x.id }, select: { kind: true, outcome: true, openKey: true, diedAt: true, requestedById: true, requestedByClinical: true, closedUserIds: true, cancelledVisitIds: true } }),
+    });
+    await upgrade();
+    await upgrade(); // a second run adds nothing
+    const untouched = ["FULFILLED", "BOOKED", "REQUESTED"];
+    const closed = (x: typeof died, when: Date) => ({ deceasedBoolean: true, dateOfDeath: when, portalOpen: false, visits: ["FULFILLED", "CANCELLED", "CANCELLED"], row: { kind: "DEATH", outcome: "CONFIRMED", openKey: null, diedAt: when, requestedById: "upgrade", requestedByClinical: true, closedUserIds: [x.portal], cancelledVisitIds: expect.arrayContaining([x.booked, x.asked]) } });
+    // reminders stop, nothing is closed, the date is on the step and not on the patient, and a physician or a nurse decides
+    const waiting = (x: typeof died) => ({ deceasedBoolean: true, dateOfDeath: null, portalOpen: true, visits: untouched, row: { kind: "DEATH", outcome: null, openKey: x.id, diedAt: ended, requestedById: "upgrade", requestedByClinical: false, closedUserIds: [], cancelledVisitIds: [] } });
+    expect(await look(died)).toEqual(closed(died, ended));
+    expect(await look(home)).toEqual({ deceasedBoolean: false, dateOfDeath: null, portalOpen: true, visits: untouched, row: null });
+    expect(await look(dated), "a date already on the record is kept").toEqual(closed(dated, known));
+    expect(await look(twice), "two stays ended as died do not cancel each other").toEqual(closed(twice, later));
+    expect(await look(seen), "seen at a visit afterwards").toEqual(waiting(seen));
+    expect(await look(back), "admitted again afterwards").toEqual(waiting(back));
+    expect(await look(wrong), "given a date of death by version 1.11, and seen since").toEqual(waiting(wrong));
+    expect(await look(dateless), "marked with no date, and admitted since").toEqual(waiting(dateless));
+    expect(await look(sameDay), "seen later the same day").toEqual(waiting(sameDay));
+    expect(await look(early), "the second run does not put a date back on a record that is waiting").toEqual({ ...waiting(early), row: { ...waiting(early).row, diedAt: d0 } });
+    expect(await db.deathRecord.count({ where: { patientId: { in: all.map((x) => x.id) } } })).toBe(9);
+    expect((await db.user.findUniqueOrThrow({ where: { id: died.portal } })).sessionVersion, "open sessions ended, once").toBe(1);
+    // the clinician who looks: a patient seen or admitted on a later day cannot be confirmed by anyone, only refused
+    const step = (x: typeof died) => `upgrade-${x.id}`;
+    await expect(deaths.decideDeath(who.frontdesk, step(seen), "REFUSED")).rejects.toThrow(/physician or a nurse/);
+    await expect(deaths.decideDeath(who["nurse.priya"], step(seen), "CONFIRMED")).rejects.toThrow(/attended a visit/);
+    await expect(deaths.decideDeath(who["dr.rao"], step(back), "CONFIRMED")).rejects.toThrow(/admitted to a ward/);
+    await deaths.decideDeath(who["nurse.priya"], step(seen), "REFUSED");
+    expect(await look(seen)).toMatchObject({ deceasedBoolean: false, dateOfDeath: null, portalOpen: true, visits: untouched });
+    // a visit that day proves nothing either way: confirmed like any death
+    await deaths.decideDeath(who["dr.rao"], step(sameDay), "CONFIRMED");
+    expect(await look(sameDay)).toMatchObject({ deceasedBoolean: true, dateOfDeath: ended, portalOpen: false, visits: ["FULFILLED", "CANCELLED", "CANCELLED"] });
+    // what the upgrade closed is reopened when two people take the death back
+    const undo = await deaths.requestDeathCorrection(who["nurse.priya"], died.id, { kind: "RETRACTION", note: "The stay was ended as died by mistake" });
+    await deaths.decideDeath(who["dr.rao"], undo.id, "CONFIRMED");
+    expect(await look(died)).toMatchObject({ deceasedBoolean: false, dateOfDeath: null, portalOpen: true });
+    await db.deathRecord.deleteMany({ where: { patientId: { in: all.map((x) => x.id) } } });
+    await db.user.deleteMany({ where: { id: { in: all.map((x) => x.portal) } } });
+    await db.admission.deleteMany({ where: { patientId: { in: all.map((x) => x.id) } } });
+    await db.patient.updateMany({ where: { id: { in: all.map((x) => x.id) } }, data: { deletedAt: new Date(), deceasedBoolean: false, dateOfDeath: null } });
   });
 });
