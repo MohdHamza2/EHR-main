@@ -36,6 +36,7 @@ prisma/schema.prisma      src/lib/clinical/*       src/lib/ai/*
 | `notes.ts` | AI draft, pre-visit brief, save, sign, discard |
 | `appointments.ts` | schedule, booking, portal requests, reminders (a call, or a message only with a current yes) |
 | `consent.ts` | a patient's answers about reminders by SMS and WhatsApp, at the desk and in the portal |
+| `recall.ts` | the recall list (who is due a visit with none booked) and the calls and messages recorded against it |
 | `messages.ts` | patient threads, triage, replies |
 | `portal.ts` | access log, result explanation |
 | `dashboard.ts` | the Today worklists |

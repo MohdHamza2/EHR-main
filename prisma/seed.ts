@@ -86,7 +86,7 @@ async function main() {
     ],
   });
 
-  const rx = (patientId: string, medicationDisplay: string, dosageInstruction: string, monthsAgo: number): Prisma.MedicationRequestCreateManyInput => ({ patientId, medicationCode: medicationDisplay.toLowerCase(), medicationDisplay, dosageInstruction, requesterId: drRao.id, authoredOn: ago(monthsAgo * 30 * DAY) });
+  const rx = (patientId: string, medicationDisplay: string, dosageInstruction: string, monthsAgo: number, durationDays?: number): Prisma.MedicationRequestCreateManyInput => ({ patientId, durationDays, medicationCode: medicationDisplay.toLowerCase(), medicationDisplay, dosageInstruction, requesterId: drRao.id, authoredOn: ago(monthsAgo * 30 * DAY) });
   await db.medicationRequest.createMany({
     data: [
       rx(asha.id, "Metformin 500 mg tablet", "1 tablet twice daily with food", 30),
@@ -96,6 +96,7 @@ async function main() {
       rx(ramesh.id, "Furosemide 40 mg tablet", "1 tablet every morning", 20),
       rx(farhan.id, "Salbutamol 100 mcg inhaler", "2 puffs when needed for wheeze", 24),
       rx(lakshmi.id, "Levothyroxine 50 mcg tablet", "1 tablet every morning on an empty stomach", 36),
+      rx(arjun.id, "Montelukast 5 mg chewable tablet", "1 tablet at night", 1, 30), // runs out today: he is on the recall list
       rx(sunita.id, "Folic acid 5 mg tablet", "1 tablet once daily", 3),
     ],
   });

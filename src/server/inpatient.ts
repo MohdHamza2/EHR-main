@@ -164,6 +164,8 @@ export async function discharge(actor: Actor, id: string, raw: unknown) {
       data: { status: "DISCHARGED", openPatientKey: null, openBedKey: null, dischargedAt: new Date(), dischargedByName: actor.name, disposition: i.disposition, dischargeSummary: i.dischargeSummary, followUp: i.followUp, summaryAiDrafted: i.aiDrafted },
     });
     if (ended.count) await tx.bed.update({ where: { id: stay.bedId }, data: { status: "CLEANING" } });
+    // a death recorded here is the only place the record learns of it: reminders, messages and the recall list all stop for this patient
+    if (ended.count && i.disposition === "DIED") await tx.patient.update({ where: { id: stay.patientId }, data: { deceasedBoolean: true, dateOfDeath: new Date() } });
     return ended.count;
   });
   if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);

@@ -31,6 +31,7 @@ import * as billing from "@/server/billing";
 import * as formulary from "@/server/formulary";
 import * as abdm from "@/server/abdm";
 import * as consent from "@/server/consent";
+import * as recall from "@/server/recall";
 
 type S<T = unknown> = ActionState<T>;
 const fields = (fd: FormData) => Object.fromEntries(fd);
@@ -255,6 +256,7 @@ export const bookAppointmentAction = async (_: S, fd: FormData): Promise<S> =>
 export const confirmRequestAction = async (appointmentId: string, _: S, fd: FormData): Promise<S> =>
   attempt((a) => appointments.confirmRequest(a, appointmentId, fields(fd)), { revalidate: "/schedule", message: "Request confirmed." });
 export const recordReminderAction = async (appointmentId: string, _: S, fd: FormData): Promise<S> => attempt((a) => appointments.recordReminder(a, appointmentId, fields(fd)), { revalidate: "/schedule" });
+export const recordRecallAction = async (patientId: string, _: S, fd: FormData): Promise<S> => attempt((a) => recall.recordRecall(a, patientId, fields(fd)), { revalidate: "/schedule/recalls" });
 export const setAppointmentStatusAction = async (appointmentId: string, status: string): Promise<S> =>
   attempt((a) => appointments.setAppointmentStatus(a, appointmentId, status), { revalidate: "/schedule" });
 

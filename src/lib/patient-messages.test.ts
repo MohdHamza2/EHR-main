@@ -72,3 +72,19 @@ describe("consentState", () => {
     expect(consentState([row("SMS", false, true)], "SMS").state).toBe("not-asked");
   });
 });
+
+describe("messages that a visit is due", () => {
+  it("names the clinic and how to book, and no medicine, test or date", async () => {
+    const { recallText, messageLink } = await import("./patient-messages");
+    expect(recallText({ name: "Sanativa Health", phone: "040 1234 5678" })).toBe("Sanativa Health: our records show you are due a visit. To book one, call 040 1234 5678. To stop these messages, tell us at any time.");
+    expect(recallText({ name: "Sanativa Health" })).toContain("please contact the clinic");
+    expect(messageLink("WHATSAPP", "919876543210", recallText({ name: "A & B Clinic" }))).toContain("text=A%20%26%20B%20Clinic%3A");
+  });
+  it("are covered only by an answer given after the patient was told about them", async () => {
+    const { coversRecall, MESSAGE_NOTICE } = await import("./patient-messages");
+    expect(coversRecall("2026-12")).toBe(false);
+    expect(coversRecall(MESSAGE_NOTICE.version)).toBe(true);
+    expect(MESSAGE_NOTICE.text).toMatch(/due a visit/);
+    expect(MESSAGE_NOTICE.text).toMatch(/never contains test results, diagnoses or medicines/);
+  });
+});

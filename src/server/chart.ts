@@ -70,6 +70,8 @@ async function readChart(patientId: string) {
 }
 
 export type Chart = Awaited<ReturnType<typeof readChart>>;
+/** Care that is due for one patient, for worklists. No audit row here: the list that calls it records its own view. */
+export const careGapsOf = async (patientId: string, now = new Date()) => derive(await readChart(patientId), now).gaps;
 
 const latestVital = (chart: Chart, key: VitalKey) => chart.vitals.find((s) => s.values[key] !== undefined);
 /** True when a result is in the unit the catalogue (and so every formula here) expects. A creatinine typed in µmol/L read as mg/dL would give a wildly wrong kidney function. */
