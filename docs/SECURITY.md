@@ -346,12 +346,29 @@ The next two reads, each of the fixes before it (2 medium and 6 low; then 2 medi
 Left as they are:
 
 - **Two staff accounts held by one person count as two people.** Staff accounts are opened by an administrator under the two-person rule of 1.5.0; nothing here checks further.
-- **Any visit status can be set from any other by a direct call** (a held visit marked "did not attend"), which lets someone with the schedule get round the check that the patient attended a visit after the date. Listed in ROADMAP.
+- **Any visit status could be set from any other by a direct call** (a held visit marked "did not attend"). Since 1.13.0 a visit takes only the steps the schedule offers and a visit marked done cannot be changed; "Arrived" can still be undone.
 - **A report can be recorded again straight after it is refused.** Each attempt is in the audit trail.
 - **One person stops reminders alone**, by design: a wrong report costs a missed reminder until a second person refuses it; a wrong confirmation would close a living patient's portal, so that needs two.
 - **The audit entry is written after the change is saved**, as everywhere in the application: a crash between the two leaves the step itself (who recorded, who decided, when) but no audit line. Its detail is cut at 500 characters, so a death that cancels more than about fifteen visits lists only the first of them there; the step holds them all.
-- **An admission entered for the wrong patient blocks an earlier date of death for good**, because an admission cannot be withdrawn. Listed in ROADMAP.
-- **Open prescriptions, laboratory orders and unpaid bills are untouched** when a death is confirmed, and a stay that ended as "died" still reads so after the death is taken back.
+- **An admission entered for the wrong patient blocked an earlier date of death for good.** Since 1.13.0 it can be withdrawn while nothing is charted in it (fourteenth review).
+- **Open prescriptions and laboratory orders stay as written** when a death is confirmed (since 1.13.0 the hand-over, a new sample and anything new are refused), unpaid bills are untouched, and a stay that ended as "died" still reads so after the death is taken back.
+
+### Fourteenth review, version 1.13.0
+
+Two independent reads of the three changes: one of the whole change, one of the fixes made after it. The second found nothing of medium or higher severity and confirmed each fix; its small points are done (a clearer refusal message, two missing tests, the interoperability document) or listed in ROADMAP (a visit booked between a death and its confirmation can still be marked as attended; the collection time of a sample never ticked as collected).
+
+First read: nothing high, three medium, three low. It also checked every place that reads a hospital stay (bed board, chart, bill, printed summary, portal, recall list, nursing, FHIR, the death record) and found each right for a withdrawn stay.
+
+- **Medium: "Book again" could book a visit with nobody.** A cancelled portal request has no clinician and a placeholder time; the new button turned it into a booked visit, past the step that gives a request a clinician and checks for a clash. A visit with no clinician is no longer put back to booked, and the button is not shown for it. Database test.
+- **Medium: a nurse could withdraw a stay a physician had discharged**, and the signed summary then showed on no screen. Withdrawing a stay that has ended needs the permission to discharge, and the summary stays on the stay's page. Database test.
+- **Medium: a sample drawn before a death could no longer be reported by hand.** Orders not yet ticked as collected were hidden from the bench once the death was confirmed, but the bench enters results on those rows too. They are listed again, with "patient has died: take no new sample"; ticking a new sample is still refused. Database test.
+- **Low:** a wrong "Arrived" could not be undone after a confirmed death (arrived can now be cancelled); the HL7 message for a withdrawn stay named the wrong message structure (now `ADT^A11^ADT_A09`); a referral is refused after a confirmed death like the other new orders.
+
+Left as they are:
+
+- **A dose, fluid or bill line added in the instant a stay is being withdrawn can land on it.** The checks and the write are not under one lock with the nursing and billing writes. Listed in ROADMAP.
+- **The check after a death is a read before the write**, not under the lock that booking uses: an order placed in the same instant as the confirmation can get through.
+- **Not tested:** the refusal for a stay that is on a bill, and the count of doses and handovers (only a fluid entry is exercised).
 
 ## Known limits
 

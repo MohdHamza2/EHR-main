@@ -21,7 +21,7 @@ The caller must be signed in with a role that may export clinical data; a restri
 | --- | --- | --- |
 | In | `ORU^R01` laboratory results | Paste on the Laboratory page, or a laboratory system sends `POST /api/hl7` |
 | Out | `OML^O21` laboratory order | "Download as an HL7 order message" on each order |
-| Out | `ADT^A01`, `A02`, `A03` admit, transfer, discharge | Download from a hospital stay |
+| Out | `ADT^A01`, `A02`, `A03` admit, transfer, discharge; `A11` cancelled admission, for a stay withdrawn as entered for the wrong patient | Download from a hospital stay |
 | Out | `ACK` | The answer to every inbound message |
 
 **Inbound interface.** Set `HL7_API_KEY` (32 or more characters). The sender posts the message as the request body with `Authorization: Bearer <key>`. The answer is an HL7 acknowledgement: `AA` accepted (also for a message already received, so a resend is harmless), `AR` rejected with the reason (unknown patient, date of birth mismatch, malformed message), `AE` if the server failed. Without the setting the address answers 404. Results are matched to the patient by record number **and** date of birth, attached to the open order when the order number is echoed, checked against the test catalogue's units, and critical values are flagged like results typed at the bench.

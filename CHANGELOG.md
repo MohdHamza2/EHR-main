@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.13.0 (26 December 2026): what the review of the death record left open
+
+### Added
+
+- **A stay entered for the wrong patient can be withdrawn.** On the stay's page, a nurse or physician says what happened and withdraws it. The stay is kept on the record, marked "entered in error", and counts for nothing: the bed is free at once for the patient who is really in it, nothing is billed for it, and it no longer says the patient was alive that day (which could block the true date of a death). Possible only while no dose, fluid or handover has been charted in it and it is not on a bill. A stay that has already ended is withdrawn by a physician, and its signed summary stays readable. Other systems are told with an HL7 cancelled-admission message (A11); the FHIR export marks it `entered-in-error`.
+- **A wrong click on the schedule can be put right.** "Not arrived" undoes "Arrived", "Undo no-show" undoes "No-show", and "Book again" puts back a cancelled visit, after checking the clinician is still free at that time.
+- **After a confirmed death, nothing new is started.** The pharmacy's list no longer shows the patient's prescriptions and a hand-over is refused; no new sample is taken (the bench is told the patient has died); a medicine, a test, a referral or an admission is refused with a pointer to the correction on the patient's record. A sample drawn before the death is still reported. A death that one person has reported and nobody has confirmed changes none of this.
+
+### Changed
+
+- **A visit can take only sensible steps.** Booked to arrived, no-show or cancelled; arrived to done, back to booked, or cancelled; nothing after done. Before, any status could be set from any other by a direct call, so a visit the patient attended could be turned into a no-show. A second click on the same button changes nothing.
+- **A request that was never given a time is not "booked again".** A cancelled portal request has no clinician and no real time; the desk books a new visit instead.
+
+### Not in this change
+
+- **What was charted is not moved.** A stay with a dose, fluid or handover charted in it cannot be withdrawn; the entries stay on the record they were made on.
+- **A prescription or order is not stopped by a death.** It stays on the record as written; it is the hand-over, the new sample and anything new that are refused. Imaging, notes and vaccines can still be added, and unpaid bills are untouched.
+- **"Arrived" can be undone**, so it proves a patient was alive that day only until someone undoes it; each step is in the audit trail. A visit marked done cannot be changed.
+
 ## 1.12.0 (26 December 2026): a proper record of a death
 
 ### Added
