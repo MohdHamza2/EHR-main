@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.13.1 (26 December 2026): two timing gaps around a death
+
+### Added
+
+- **The bench says when a sample was taken.** An order whose sample was never ticked as collected now has a "Sample taken at" field on the result form and the report form. Left blank it is this moment, as before. A time in the future, or more than a week before the test was ordered, is refused.
+- **No sample is dated after a death.** For a patient with a confirmed death the field must be filled, and a time after the death is refused: to the minute when the time of death is known, otherwise by the day. Before, the result was stamped as collected at the moment it was entered, which could be after the death. The same check applies to a result typed into the chart by hand.
+
+### Changed
+
+- **A visit on a day after the death is not marked as attended.** "Arrived" and "Visit done" are refused, and not shown, for a visit dated after the day of a confirmed death; it can still be cancelled or marked as a no-show. A visit on the day of death itself can be marked as it went. Before, a visit booked between a death and its confirmation could be marked as attended.
+- **A first report keeps the sample's time on the order.** Filing a preliminary report on an order not ticked as collected now marks the sample as collected at the time given, so a second report of the same order is not asked again.
+
+### Not in this change
+
+- A result arriving as an HL7 message is filed with the time the outside laboratory gives, whatever the record says about a death; refusing it would lose a result.
+- A "sample collected" tick already on an order is trusted, even if it was made between a death and its confirmation, and changing a date of death does not recheck sample times already filed.
+- The week before the order is my choice of limit, not a published rule.
+
 ## 1.13.0 (26 December 2026): what the review of the death record left open
 
 ### Added

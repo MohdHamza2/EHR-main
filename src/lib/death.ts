@@ -29,6 +29,9 @@ export type Died = { diedAt: Date; timeKnown: boolean };
 export const diedAtOf = (date: string, time?: string): Died => ({ diedAt: new Date(`${date}T${time ?? "12:00"}:00`), timeKnown: !!time });
 export const diedOn = (d: Died) => (d.timeKnown ? formatDate(d.diedAt, "MMM dd, yyyy 'at' HH:mm") : formatDate(d.diedAt));
 
+/** Whether something timed `at` came after the death: to the minute when the time of death is known, otherwise by the calendar day. */
+export const afterDeath = (at: Date, died: Date, timeKnown: boolean) => (timeKnown ? at > died : dayOf(at) > dayOf(died));
+
 /** Why this cannot be the date of death, or null. `typed` is the day as entered; `lastSeen` is the latest visit the patient attended. */
 export function impossible(d: Died, typed: string, born: Date, now: Date, lastSeen?: Date | null, lastAdmitted?: Date | null): string | null {
   if (Number.isNaN(d.diedAt.getTime()) || dayOf(d.diedAt) !== typed) return "That date does not exist.";

@@ -8,6 +8,7 @@ import { BRAND } from "@/lib/brand";
 import { env } from "@/lib/env";
 import { MESSAGE_CHANNELS, messageLink, mobileDigits, reminderText, type MessageChannel } from "@/lib/patient-messages";
 import { VISIT_STEPS } from "@/lib/visit-status";
+import { afterDeath } from "@/lib/death";
 import { bookAppointmentAction, confirmRequestAction, recordReminderAction, setAppointmentStatusAction } from "@/app/actions";
 import { CALL_OUTCOMES, listAppointments, listPractitioners, pendingRequests, remindersDue, REMINDED, REMINDER_OUTCOMES } from "@/server/appointments";
 import { listPatients } from "@/server/patients";
@@ -76,7 +77,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Pill tone={STATUS_TONE[a.status]}>{a.status === "NOSHOW" ? "no-show" : a.status.toLowerCase()}</Pill>
-                  {write && a.status !== "REQUESTED" && VISIT_STEPS[a.status]?.filter(([status]) => status !== "BOOKED" || a.practitionerId).map(([status, label]) => <ActionButton key={status} action={setAppointmentStatusAction.bind(null, a.id, status)}>{label}</ActionButton>)}
+                  {write && a.status !== "REQUESTED" && VISIT_STEPS[a.status]?.filter(([status]) => (status !== "BOOKED" || a.practitionerId) && !((status === "ARRIVED" || status === "FULFILLED") && a.patient.dateOfDeath && afterDeath(a.start, a.patient.dateOfDeath, false))).map(([status, label]) => <ActionButton key={status} action={setAppointmentStatusAction.bind(null, a.id, status)}>{label}</ActionButton>)}
                 </div>
                </div>
                 {a.status === "BOOKED" && a.start > now && !a.patient.deceasedBoolean && (() => {

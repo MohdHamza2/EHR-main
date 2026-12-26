@@ -1,6 +1,8 @@
 // Laboratory: clinicians order tests, the bench collects and enters results, and results from an
 // outside lab arrive as HL7 messages. The bench role sees who the sample belongs to and nothing else of the chart.
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
+import { afterDeath } from "@/lib/death";
 import { findReportTest, isolatesOf, kindOf, MAX_REPORT_TEXT, parseIsolates, REPORT_KINDS, type Isolate, type ReportKind } from "@/lib/labReport";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -69,6 +71,26 @@ export async function markCollected(actor: Actor, id: string) {
   await audit(actor, { type: "update", action: "lab.order.collect", resourceType: "LabOrder", resourceId: id, patientId: order.patientId });
 }
 
+const takenAt = z.preprocess((v) => (v === "" || v == null ? undefined : v), z.coerce.date({ error: "Give the date and time the sample was taken" }).optional());
+const WEEK = 7 * 24 * 3600 * 1000;
+
+/**
+ * When the sample of an order was taken. An order ticked as collected keeps that time. Otherwise it is what the bench says, or this moment:
+ * not in the future, not long before the order, and never after a death on the record, where the bench has to say it.
+ */
+async function sampleTime(tx: Prisma.TransactionClient, order: { collectedAt: Date | null; orderedAt: Date; patientId: string }, given: Date | undefined, now: Date): Promise<Date> {
+  if (order.collectedAt) return order.collectedAt;
+  if (given && given > now) throw new AppError("The sample cannot have been taken in the future.", 400);
+  if (given && given.getTime() < order.orderedAt.getTime() - WEEK) throw new AppError("That is more than a week before the test was ordered. Check the date the sample was taken.", 400);
+  await tx.$queryRaw`SELECT id FROM "Patient" WHERE id = ${order.patientId} FOR UPDATE`; // in turn with a death being confirmed: a blank time is not filed as "now" just after it
+  const patient = await tx.patient.findUniqueOrThrow({ where: { id: order.patientId }, select: { dateOfDeath: true, deathRecords: { where: { outcome: "CONFIRMED", diedAt: { not: null } }, orderBy: { decidedAt: "desc" }, take: 1, select: { timeKnown: true } } } });
+  if (patient.dateOfDeath) {
+    if (!given) throw new AppError("This patient has died. Say when the sample was taken: a result is filed only for a sample taken before the death.", 400);
+    if (afterDeath(given, patient.dateOfDeath, patient.deathRecords[0]?.timeKnown !== false)) throw new AppError("That is after the patient's death on the record, and no sample is taken after a death. Check the time, or ask for a correction on the patient's record.", 409);
+  }
+  return given ?? now;
+}
+
 const number = z.preprocess((v) => (v === "" || v === undefined || v === null ? undefined : Number(v)), z.number().finite().optional());
 
 /** Enter values for some or all tests of an order. The order closes when every test has a result. */
@@ -85,7 +107,7 @@ export async function enterResults(actor: Actor, id: string, raw: Record<string,
       return value === undefined ? [] : [{ testName: t, value }];
     });
     if (entries.length === 0) throw new AppError("Enter at least one value.", 400);
-    const collectedAt = order.collectedAt ?? new Date();
+    const collectedAt = await sampleTime(tx, order, takenAt.parse(raw.collectedAt), new Date());
     const closes = already.length + entries.length === order.tests.length;
     const saved = await Promise.all(entries.map((e) => tx.labResult.create({ data: labResultData(order.patientId, actor.id, { ...e, collectedAt, orderId: id }) })));
     await tx.labOrder.update({ where: { id }, data: { collectedAt, collectedByName: order.collectedByName ?? actor.name, ...(closes ? { status: "RESULTED", resultedAt: new Date() } : { status: "COLLECTED" }) } });
@@ -209,6 +231,7 @@ const reportInput = z.object({
   status: z.enum(["PRELIMINARY", "FINAL", "CORRECTED"]).default("FINAL"),
   text: z.string().trim().min(3, "Write the report").max(MAX_REPORT_TEXT),
   isolates: z.string().max(6000).optional().transform((v) => v ?? ""),
+  collectedAt: takenAt,
 });
 
 /**
@@ -227,12 +250,14 @@ export async function enterReport(actor: Actor, orderId: string, raw: unknown) {
     if (!locked) throw new AppError("This order is no longer open. Reload the page.", 409);
     const order = await tx.labOrder.findUniqueOrThrow({ where: { id: orderId } });
     if (!order.tests.includes(i.testName)) throw new AppError("That test is not on this order.", 400);
+    const collectedAt = await sampleTime(tx, order, i.collectedAt, now);
     const made = await tx.labReport.create({
-      data: { patientId: order.patientId, orderId, kind: i.kind, testName: i.testName, specimen: i.specimen, status: i.status, text: i.text, isolates: parsed.isolates, flagged: parsed.isolates.length > 0, collectedAt: order.collectedAt ?? now, recordedById: actor.id, recordedByName: actor.name },
+      data: { patientId: order.patientId, orderId, kind: i.kind, testName: i.testName, specimen: i.specimen, status: i.status, text: i.text, isolates: parsed.isolates, flagged: parsed.isolates.length > 0, collectedAt, recordedById: actor.id, recordedByName: actor.name },
     });
     // The order closes when every test it asked for has a number or a final report
     const have = new Set([...(await tx.labResult.findMany({ where: { orderId }, select: { testName: true } })), ...(await tx.labReport.findMany({ where: { orderId, status: { not: "PRELIMINARY" } }, select: { testName: true } }))].map((x) => x.testName));
-    if (order.tests.every((t) => have.has(t))) await tx.labOrder.update({ where: { id: orderId }, data: { status: "RESULTED", resultedAt: now, collectedAt: order.collectedAt ?? now } });
+    // the sample's time is kept from the first report on, so a second report of the same order is not asked for it again
+    await tx.labOrder.update({ where: { id: orderId }, data: { collectedAt, collectedByName: order.collectedByName ?? actor.name, ...(order.tests.every((t) => have.has(t)) ? { status: "RESULTED", resultedAt: now } : { status: "COLLECTED" }) } });
     return made;
   });
   await audit(actor, { type: "create", action: "lab.report.enter", resourceType: "LabReport", resourceId: report.id, patientId: report.patientId, detail: `${i.kind.toLowerCase()}, ${i.status.toLowerCase()}, ${parsed.isolates.length} organism(s)` });

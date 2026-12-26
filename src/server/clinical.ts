@@ -12,6 +12,7 @@ import { sameUnit } from "@/lib/hl7";
 import { convertToCatalogue } from "@/lib/clinical/units";
 import { chartForTask, derive } from "./chart";
 import { assertChartAccess, assertNotDied, closedRecords } from "./access";
+import { afterDeath } from "@/lib/death";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
@@ -238,6 +239,9 @@ export async function addLabResult(actor: Actor, patientId: string, raw: unknown
   }
   await ensurePatient(patientId);
   await assertChartAccess(actor, patientId);
+  // the form takes the day the sample was collected, so this is judged by the day
+  const died = (await db.patient.findUnique({ where: { id: patientId }, select: { dateOfDeath: true } }))?.dateOfDeath;
+  if (died && afterDeath(entry.collectedAt, died, false)) throw new AppError("That date is after the patient's death on the record, and no sample is taken after a death. Check the date, or ask for a correction on the patient's record.", 409);
   const lab = await db.labResult.create({ data: labResultData(patientId, actor.id, entry) });
   await audit(actor, { type: "create", action: "lab.add", resourceType: "LabResult", resourceId: lab.id, patientId, detail: lab.interpretation });
   return lab;

@@ -9,6 +9,15 @@ import { labQueue } from "@/server/lab";
 
 export const metadata = { title: "Laboratory" };
 
+/** For an order not ticked as collected: when its sample was taken. A patient who has died makes it required. */
+const Taken = ({ id, died }: { id: string; died: boolean }) => (
+  <div className="max-w-xs">
+    <label className="label" htmlFor={id}>Sample taken at</label>
+    <input id={id} name="collectedAt" type="datetime-local" required={died} aria-describedby={`${id}-hint`} className="field" />
+    <p id={`${id}-hint`} className="hint">{died ? "Needed: a result is filed only for a sample taken before the death." : "Leave blank if it was taken just now."}</p>
+  </div>
+);
+
 export default async function LabPage() {
   const orders = await labQueue(await requireUser());
   return (
@@ -43,6 +52,7 @@ export default async function LabPage() {
                   </div>
                 ))}
               </div>
+              {o.status === "ORDERED" && <Taken id={`${o.id}-taken`} died={o.died} />}
               <p className="hint">Leave a test blank if it is not ready; the order stays open until every test has a value.</p>
             </ActionForm>}
             {o.pending.filter((t) => findReportTest(t)).map((t) => (
@@ -55,6 +65,7 @@ export default async function LabPage() {
                     <div><label className="label" htmlFor={`${o.id}-${t}-spec`}>Specimen</label><input id={`${o.id}-${t}-spec`} name="specimen" maxLength={120} className="field" placeholder="mid-stream urine" /></div>
                     <div><label className="label" htmlFor={`${o.id}-${t}-status`}>Status</label><select id={`${o.id}-${t}-status`} name="status" className="field" defaultValue="FINAL"><option value="PRELIMINARY">Preliminary (the order stays open)</option><option value="FINAL">Final</option><option value="CORRECTED">Corrected</option></select></div>
                   </div>
+                  {o.status === "ORDERED" && <Taken id={`${o.id}-${t}-taken`} died={o.died} />}
                   <div><label className="label" htmlFor={`${o.id}-${t}-text`}>Report</label><textarea id={`${o.id}-${t}-text`} name="text" rows={3} required maxLength={8000} className="field" placeholder="As read at the bench: growth, cell counts, appearance" /></div>
                   <div>
                     <label className="label" htmlFor={`${o.id}-${t}-iso`}>Organisms and sensitivities <span className="hint">(cultures only)</span></label>

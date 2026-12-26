@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { correctionInput, dayOf, deathInput, diedAtOf, impossible, whyNotDecide, whyNotRefuse } from "./death";
+import { afterDeath, correctionInput, dayOf, deathInput, diedAtOf, impossible, whyNotDecide, whyNotRefuse } from "./death";
 
 const born = new Date("1950-03-04"), now = new Date("2027-01-20T10:00:00");
 const why = (date: string, time?: string, lastSeen?: Date) => impossible(diedAtOf(date, time), date, born, now, lastSeen);
@@ -29,6 +29,16 @@ describe("the date of death", () => {
     expect(admitted("2027-01-10T23:50:00"), "admitted on the day of death: the stay the patient died in").toBeNull();
     expect(why("2027-01-12", "08:00", new Date("2027-01-12T09:00:00"))).toBeNull(); // booked for 09:00, came early
     expect(why("2027-01-12", undefined, new Date("2027-01-12T09:00:00"))).toBeNull();
+  });
+});
+
+describe("after the death", () => {
+  it("is judged by the day when only the day is known, and to the minute when the time is", () => {
+    const day = diedAtOf("2027-01-18"), timed = diedAtOf("2027-01-18", "10:00");
+    expect(afterDeath(new Date("2027-01-18T23:30:00"), day.diedAt, day.timeKnown), "the evening of the day of death").toBe(false);
+    expect(afterDeath(new Date("2027-01-19T00:05:00"), day.diedAt, day.timeKnown)).toBe(true);
+    expect(afterDeath(new Date("2027-01-18T09:59:00"), timed.diedAt, timed.timeKnown)).toBe(false);
+    expect(afterDeath(new Date("2027-01-18T10:01:00"), timed.diedAt, timed.timeKnown)).toBe(true);
   });
 });
 

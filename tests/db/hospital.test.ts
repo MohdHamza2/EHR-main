@@ -6,7 +6,7 @@ import type { Actor } from "@/lib/auth/session";
 import { breakGlass, RESTRICTED, setRestricted } from "@/server/access";
 import * as billing from "@/server/billing";
 import { loadChart } from "@/server/chart";
-import { checkMedication, prescribe, unacknowledgedResults } from "@/server/clinical";
+import { addLabResult, checkMedication, prescribe, unacknowledgedResults } from "@/server/clinical";
 import { suggestReply } from "@/server/messages";
 import * as ward from "@/server/inpatient";
 import * as pharmacy from "@/server/pharmacy";
@@ -1259,13 +1259,73 @@ describe("what the review of the death record left open", () => {
     await expect(appts.setAppointmentStatus(who.frontdesk, came.id, "BOOKED")).rejects.toThrow(/having died/);
     await appts.setAppointmentStatus(who.frontdesk, came.id, "CANCELLED");
     // blood drawn before the death and never ticked as collected: its result is still entered, from the same row
-    await lab.enterResults(bench, toTake.id, { "value:Potassium": "4.2" });
+    await expect(lab.enterResults(bench, toTake.id, { "value:Potassium": "4.2" }), "the bench says when it was taken").rejects.toThrow(/Say when the sample was taken/);
+    await lab.enterResults(bench, toTake.id, { "value:Potassium": "4.2", collectedAt: new Date(Date.now() - 3_600_000).toISOString() });
     expect(await onBench()).toEqual([taken.id]);
     // taken back by two people: everything is as it was
     const back = await deaths.requestDeathCorrection(who["nurse.priya"], p.id, { kind: "RETRACTION", note: "The wrong Thomas Kurian was chosen" });
     await deaths.decideDeath(who["dr.rao"], back.id, "CONFIRMED");
     expect(await rx()).toBeTruthy();
     expect((await lab.labQueue(bench)).filter((o) => o.patientId === p.id).some((o) => o.died)).toBe(false);
+    await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } });
+  });
+
+  it("does not mark a visit on a day after the death as attended; the bench says when a sample not ticked as collected was taken, and never after the death", async () => {
+    const deaths = await import("@/server/deaths"), lab = await import("@/server/lab"), appts = await import("@/server/appointments");
+    const bench = Object.values(who).find((a) => a.role === "LAB_TECH")!, doctor = await db.practitioner.findFirstOrThrow(), HOUR = 3_600_000;
+    const p = await db.patient.create({ data: { mrn: "SHGAP0003", firstName: "Leela", lastName: "Menon", dateOfBirth: new Date("1938-06-01"), gender: "FEMALE" } });
+    const tests = (...t: string[]) => orderLabs(who["dr.rao"], p.id, { tests: t, priority: "ROUTINE" });
+    const two = await tests("Potassium", "Sodium"), afterwards = await tests("Potassium"), culture = await tests("Urine culture and sensitivity"), timed = await tests("Sodium");
+    const filed = async (orderId: string, testName: string) => (await db.labResult.findFirstOrThrow({ where: { orderId, testName } })).collectedAt;
+
+    // a living patient: the time given is kept, for every later value of the same order too; a mistyped one is refused
+    await expect(lab.enterResults(bench, two.id, { "value:Potassium": "4.2", collectedAt: new Date(Date.now() + HOUR).toISOString() })).rejects.toThrow(/in the future/);
+    await expect(lab.enterResults(bench, two.id, { "value:Potassium": "4.2", collectedAt: new Date(Date.now() - 9 * 24 * HOUR).toISOString() })).rejects.toThrow(/more than a week before/);
+    await expect(lab.enterResults(bench, two.id, { "value:Potassium": "4.2", collectedAt: "yesterday" })).rejects.toThrow();
+    const drawn = new Date(Date.now() - 3 * HOUR);
+    await lab.enterResults(bench, two.id, { "value:Potassium": "4.2", collectedAt: drawn.toISOString() });
+    expect(await db.labOrder.findUniqueOrThrow({ where: { id: two.id } })).toMatchObject({ status: "COLLECTED", collectedAt: drawn });
+    await lab.enterResults(bench, two.id, { "value:Sodium": "140", collectedAt: new Date().toISOString() });
+    expect([await filed(two.id, "Potassium"), await filed(two.id, "Sodium")], "one sample, one time").toEqual([drawn, drawn]);
+
+    // died two days ago (the day is known, not the time), confirmed today
+    const ago = (days: number, hours = 0) => new Date(Date.now() - days * 24 * HOUR - hours * HOUR);
+    const visit = (start: Date, status: "BOOKED" | "ARRIVED") => db.appointment.create({ data: { patientId: p.id, practitionerId: doctor.id, start, reason: "Review", status } });
+    const onTheDay = await visit(ago(2), "BOOKED"), later = await visit(ago(1), "BOOKED");
+    const step = await deaths.recordDeath(who.frontdesk, p.id, { date: day(-2), time: "", note: "Daughter, by phone", checked: "yes" });
+    await deaths.decideDeath(who["dr.rao"], step.id, "CONFIRMED");
+    const wrong = await visit(new Date(ago(1).getTime() + 60_000), "ARRIVED"); // as an older record may hold: a death is not recorded while a later visit reads as attended
+    await appts.setAppointmentStatus(who.frontdesk, onTheDay.id, "ARRIVED"); // seen that morning
+    await appts.setAppointmentStatus(who.frontdesk, onTheDay.id, "FULFILLED");
+    await expect(appts.setAppointmentStatus(who.frontdesk, later.id, "ARRIVED")).rejects.toThrow(/died before the day of this visit/);
+    await expect(appts.setAppointmentStatus(who.frontdesk, wrong.id, "FULFILLED"), "a wrong “Arrived” is not finished off either").rejects.toThrow(/died before the day of this visit/);
+    await appts.setAppointmentStatus(who.frontdesk, later.id, "NOSHOW");
+    await appts.setAppointmentStatus(who.frontdesk, wrong.id, "CANCELLED");
+
+    // the bench: no time, no result; a time after the death, no result
+    await expect(lab.enterResults(bench, afterwards.id, { "value:Potassium": "4.2" })).rejects.toThrow(/Say when the sample was taken/);
+    await expect(lab.enterResults(bench, afterwards.id, { "value:Potassium": "4.2", collectedAt: ago(1).toISOString() })).rejects.toThrow(/after the patient's death/);
+    const before = ago(2);
+    await lab.enterResults(bench, afterwards.id, { "value:Potassium": "4.2", collectedAt: before.toISOString() });
+    expect(await filed(afterwards.id, "Potassium")).toEqual(before);
+    // a report in words follows the same rule, and the time it gives stays with the order
+    const report = { testName: "Urine culture and sensitivity", kind: "CULTURE", text: "No growth at 24 hours." };
+    await expect(lab.enterReport(bench, culture.id, { ...report, status: "PRELIMINARY" })).rejects.toThrow(/Say when the sample was taken/);
+    await expect(lab.enterReport(bench, culture.id, { ...report, status: "PRELIMINARY", collectedAt: ago(1).toISOString() })).rejects.toThrow(/after the patient's death/);
+    await lab.enterReport(bench, culture.id, { ...report, status: "PRELIMINARY", collectedAt: before.toISOString() });
+    expect(await db.labOrder.findUniqueOrThrow({ where: { id: culture.id } })).toMatchObject({ status: "COLLECTED", collectedAt: before, collectedByName: bench.name });
+    // and a result typed into the chart by hand, where the form takes a day
+    await expect(addLabResult(who["dr.rao"], p.id, { testName: "Creatinine", value: "1.1", collectedAt: day(0) })).rejects.toThrow(/after the patient's death/);
+    expect((await addLabResult(who["dr.rao"], p.id, { testName: "Creatinine", value: "1.1", collectedAt: day(-2) })).testName).toBe("Creatinine");
+    await lab.enterReport(bench, culture.id, { ...report, status: "FINAL", text: "No growth at 48 hours." });
+    expect(await db.labOrder.findUniqueOrThrow({ where: { id: culture.id } })).toMatchObject({ status: "RESULTED" });
+
+    // the time of death becomes known: 10:00 that day. A sample at 15:00 that day is now after it
+    const change = await deaths.requestDeathCorrection(who["nurse.priya"], p.id, { kind: "DATE_CHANGE", date: day(-2), time: "10:00", note: "The hospital's letter gives the time" });
+    await deaths.decideDeath(who["dr.rao"], change.id, "CONFIRMED");
+    const at = (time: string) => new Date(`${day(-2)}T${time}:00`).toISOString();
+    await expect(lab.enterResults(bench, timed.id, { "value:Sodium": "139", collectedAt: at("15:00") })).rejects.toThrow(/after the patient's death/);
+    await lab.enterResults(bench, timed.id, { "value:Sodium": "139", collectedAt: at("09:00") });
     await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } });
   });
 });

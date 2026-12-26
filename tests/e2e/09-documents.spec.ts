@@ -79,6 +79,13 @@ test("the bench types a culture report against an order, and it waits for a phys
   await order.getByRole("button", { name: "File report" }).click();
   await expect(order.getByRole("alert")).toContainText("no organism is named above it");
   await order.getByLabel(/Organisms and sensitivities/).fill("Escherichia coli | >100,000 CFU/mL\nampicillin R\nnitrofurantoin S 16");
+  // the sample was never ticked as collected, so the bench says when it was taken: not in the future
+  const local = (ms: number) => { const d = new Date(Date.now() + ms); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
+  const taken = order.getByLabel("Sample taken at").last();
+  await taken.fill(local(3 * 3_600_000));
+  await order.getByRole("button", { name: "File report" }).click();
+  await expect(order.getByRole("alert")).toContainText("cannot have been taken in the future");
+  await taken.fill(local(-20 * 60_000));
   await lab.screenshot({ path: "test-results/evidence/bench-culture-entry.png", fullPage: true });
   await order.getByRole("button", { name: "File report" }).click();
   await expect(waiting, "the order leaves the bench queue once its report is filed").toHaveCount(before - 1);
