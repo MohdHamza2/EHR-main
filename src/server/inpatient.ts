@@ -11,7 +11,7 @@ import { BRAND } from "@/lib/brand";
 import { buildAdt } from "@/lib/hl7";
 import { identityOf } from "@/lib/ai/deidentify";
 import { draftLetter } from "@/lib/ai/tasks";
-import { assertChartAccess, closedRecords } from "./access";
+import { assertChartAccess, assertNotDied, closedRecords } from "./access";
 import { dayOf } from "@/lib/death";
 import { reportWardDeath } from "./deaths";
 import { chartFacts, chartForTask, toScoreInput, toVitalSets } from "./chart";
@@ -108,6 +108,7 @@ export async function admit(actor: Actor, patientId: string, raw: unknown) {
   await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   const i = admitInput.parse(raw);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  await assertNotDied(patientId, "they cannot be admitted");
   const bed = await db.bed.findFirst({ where: { id: i.bedId, status: "AVAILABLE", ward: { isActive: true } }, include: { ward: { select: { name: true } } } });
   if (!bed) throw new AppError("That bed is not available. Choose another.", 409);
   const stay = await db.admission.create({
@@ -189,7 +190,7 @@ export async function getStay(actor: Actor, id: string) {
   if (!stay) throw notFound("Stay not found.");
   await assertChartAccess(actor, stay.patientId);
   await audit(actor, { type: "read", action: "inpatient.stay.view", resourceType: "Admission", resourceId: id, patientId: stay.patientId });
-  return { ...stay, days: stayDays(stay.admittedAt, stay.dischargedAt ?? new Date()) };
+  return { ...stay, days: stayDays(stay.admittedAt, stay.dischargedAt ?? stay.withdrawnAt ?? new Date()) };
 }
 
 /** A patient's stays, newest first, for the chart. */
@@ -219,12 +220,44 @@ export async function draftDischargeSummary(actor: Actor, id: string) {
   return draftLetter({ userId: actor.id, patientId: stay.patientId, identity: identityOf(chart) }, "discharge", facts);
 }
 
-/** The stay as an HL7 v2 message for another system: discharge (A03) once discharged, otherwise the last bed move (A02) or the admission (A01). */
+const withdrawInput = z.object({ reason: z.string().trim().min(5, "Say why this stay is withdrawn").max(300) });
+
+/**
+ * A stay entered for the wrong patient is withdrawn, not deleted: it stays on the record, marked, and no longer counts as a
+ * stay (the bed is free, nothing is billed, and it is not proof that the patient was alive that day). Only while nothing has
+ * been charted in it: a dose or a fluid entry belongs to someone, and moving it is not something a button should do.
+ */
+export async function withdrawStay(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "inpatient:manage");
+  const i = withdrawInput.parse(raw);
+  const stay = await db.admission.findFirst({
+    where: { id, patient: { deletedAt: null } },
+    select: { patientId: true, status: true, disposition: true, patient: { select: { deceasedBoolean: true } }, _count: { select: { doses: true, doseChecks: true, fluids: true, handovers: true } } },
+  });
+  if (!stay) throw notFound("Stay not found.");
+  await assertChartAccess(actor, stay.patientId);
+  if (stay.status === "WITHDRAWN") throw new AppError("This stay has already been withdrawn.", 409);
+  if (stay.status === "DISCHARGED") authorize(actor, "inpatient:discharge"); // a physician signed its summary, so a physician withdraws it
+  const c = stay._count;
+  if (c.doses + c.doseChecks + c.fluids + c.handovers > 0) throw new AppError("A dose, a second check, a fluid entry or a handover has been charted in this stay, so it cannot be withdrawn. End the stay and say in the summary what happened.", 409);
+  if (stay.disposition === "DIED" && stay.patient.deceasedBoolean) throw new AppError("This stay ended with the patient's death. Correct the death record on the patient's page first.", 409);
+  if (await db.invoiceLine.count({ where: { sourceRef: `bed:${id}` } })) throw new AppError("This stay is on a bill, so it cannot be withdrawn.", 409);
+  // shortcut: a dose or fluid charted in the instant between these checks and the write can land on a withdrawn stay, and a bill line can be added in it; lock the stay in the nursing and billing writes when a ward runs many hands at once
+  const nothing = { none: {} };
+  const { count } = await db.admission.updateMany({
+    where: { id, status: stay.status, doses: nothing, doseChecks: nothing, fluids: nothing, handovers: nothing }, // nothing charted since it was read
+    data: { status: "WITHDRAWN", openPatientKey: null, openBedKey: null, withdrawnAt: new Date(), withdrawnByName: actor.name, withdrawnReason: i.reason },
+  });
+  if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);
+  await audit(actor, { type: "update", action: "inpatient.stay.withdraw", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: i.reason });
+}
+
+/** The stay as an HL7 v2 message for another system: cancelled (A11) once withdrawn, discharge (A03) once discharged, otherwise the last bed move (A02) or the admission (A01). */
 export async function adtMessage(actor: Actor, id: string) {
   const stay = await getStay(actor, id);
   const move = stay.status === "ADMITTED" ? stay.transfers.at(-1) : undefined;
-  const event = stay.status === "DISCHARGED" ? "A03" : move ? "A02" : "A01";
-  const at = stay.dischargedAt ?? move?.movedAt ?? stay.admittedAt;
+  const event = stay.status === "WITHDRAWN" ? "A11" : stay.status === "DISCHARGED" ? "A03" : move ? "A02" : "A01";
+  const at = stay.withdrawnAt ?? stay.dischargedAt ?? move?.movedAt ?? stay.admittedAt;
   const [priorWard, priorBed] = move?.fromLabel.split(/ bed (?=[^ ]+$)/) ?? []; // written by transfer() as "<ward> bed <label>"
   await audit(actor, { type: "export", action: "hl7.adt.export", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: event });
   return {

@@ -28,8 +28,8 @@ async function ready(tx: Tx, patientId: string) {
 /** `typed` is the day as entered, so a day that does not exist is caught; a stored step passes its own day. */
 async function assertPossible(tx: Tx, p: { id: string; dateOfBirth: Date }, d: Died, typed: string, now: Date) {
   const seen = await tx.appointment.findFirst({ where: { patientId: p.id, status: { in: ["ARRIVED", "FULFILLED"] } }, orderBy: { start: "desc" }, select: { start: true } });
-  // shortcut: an admission entered for the wrong patient cannot be withdrawn, so it blocks an earlier date of death for good; add a way to void an admission
-  const stay = await tx.admission.findFirst({ where: { patientId: p.id }, orderBy: { admittedAt: "desc" }, select: { admittedAt: true } });
+  // a stay entered for the wrong patient and withdrawn does not count; one with doses or fluids charted cannot be withdrawn and still does
+  const stay = await tx.admission.findFirst({ where: { patientId: p.id, status: { not: "WITHDRAWN" } }, orderBy: { admittedAt: "desc" }, select: { admittedAt: true } });
   const why = impossible(d, typed, p.dateOfBirth, now, seen?.start, stay?.admittedAt);
   if (why) throw new AppError(why, 400);
 }

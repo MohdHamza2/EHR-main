@@ -176,6 +176,7 @@ export async function admitAction(id: string, _: S, fd: FormData): Promise<S> {
 }
 export const transferAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.transfer(a, stayId, fields(fd)), { revalidate: "/wards", message: "Patient moved. The old bed is marked for cleaning." });
 export const dischargeAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.discharge(a, stayId, fields(fd)), { revalidate: "/wards", message: "Discharged." });
+export const withdrawStayAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.withdrawStay(a, stayId, fields(fd)), { revalidate: "/wards", message: "Stay withdrawn. Admit the right patient from their own record." });
 export const draftDischargeAction = async (stayId: string): Promise<S<LetterOutcome>> => letter(await attempt((a) => inpatient.draftDischargeSummary(a, stayId)));
 export const enterReportAction = async (orderId: string, _: S, fd: FormData): Promise<S> => attempt(async (a) => void (await lab.enterReport(a, orderId, fields(fd))), { revalidate: "/lab", message: "Report filed. It is on the physicians' list to be read." });
 export const acknowledgeReportAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => lab.acknowledgeReport(a, id, fields(fd)), { revalidate: "/results", message: "Recorded as read." });
