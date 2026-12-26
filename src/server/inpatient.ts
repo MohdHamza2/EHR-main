@@ -74,7 +74,7 @@ export async function bedBoard(actor: Actor) {
       const stay = b.admissions[0];
       const latest = stay && toVitalSets(obs.filter((o) => o.patientId === stay.patientId))[0];
       const last = latest && { at: latest.at, news2: news2(toScoreInput(latest)) };
-      return { id: b.id, label: b.label, status: b.status, stay: stay && { id: stay.id, patient: stay.patient, reason: closed.has(stay.patientId) ? "Restricted record" : stay.reason, attendingName: stay.attendingName, admittedAt: stay.admittedAt, expectedDischarge: stay.expectedDischarge, day: stayDays(stay.admittedAt, now), last, overdue: observationsOverdue(last, now) } };
+      return { id: b.id, label: b.label, status: b.status, stay: stay && { id: stay.id, patient: stay.patient, reason: closed.has(stay.patientId) ? "Not shown: open the chart first, with a reason" : stay.reason, attendingName: stay.attendingName, admittedAt: stay.admittedAt, expectedDischarge: stay.expectedDischarge, day: stayDays(stay.admittedAt, now), last, overdue: observationsOverdue(last, now) } };
     }),
   }));
 }

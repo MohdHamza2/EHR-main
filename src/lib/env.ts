@@ -11,6 +11,8 @@ const schema = z.object({
   DATA_KEY: z.string().min(32).optional(),
   // Staff must set up two-step sign-in before they can open anything. On unless it is switched off by name, which the administration page then reports.
   REQUIRE_STAFF_2FA: onUnlessOff,
+  // Care-team access: a clinician opens a chart freely only when on the patient's care team; anyone else states a reason, which the patient can see. Off: every clinician opens every chart.
+  CARE_TEAM_ACCESS: bool,
   // AI: any OpenAI-compatible endpoint. Default is a local Ollama, so PHI stays on this machine.
   AI_BASE_URL: z.string().url().default("http://127.0.0.1:11434/v1"),
   AI_MODEL: z.string().default("qwen3:8b"),

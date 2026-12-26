@@ -69,7 +69,7 @@ export async function getPatient(actor: Actor, id: string) {
   await audit(actor, { type: "read", action: "patient.view", resourceType: "Patient", resourceId: id, patientId: id });
   // who told the clinic, and why a record was changed, are for the people who keep the record: an administrator sees the steps without them
   // and on a restricted record, for those who have opened it with a reason, as in the list of steps
-  const veiled = !can(actor, "patients:write") || (patient.restricted && (await closedRecords(actor, [id])).has(id));
+  const veiled = !can(actor, "patients:write") || (await closedRecords(actor, [id])).has(id);
   return veiled ? { ...patient, deathRecords: patient.deathRecords.map((r) => ({ ...r, note: "" })) } : patient;
 }
 

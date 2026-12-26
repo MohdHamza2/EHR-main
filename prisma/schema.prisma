@@ -51,6 +51,8 @@ model User {
   totpResetAt       DateTime?
   recoveryCodes     String? // encrypted list of one-time codes for a lost phone
 
+  careTeams CareTeamMember[]
+
   // Audit
   createdById String?
   updatedById String?
@@ -199,6 +201,7 @@ model Patient {
   noReminders             Boolean                 @default(false) // the patient asked not to be telephoned about appointments
   messageConsents         MessageConsent[]
   recallContacts          RecallContact[]
+  careTeam                CareTeamMember[]
   deathRecords            DeathRecord[]
 
   // Status
@@ -1763,6 +1766,22 @@ model ChartAccessGrant {
   expiresAt DateTime
 
   @@index([patientId, userId, expiresAt])
+}
+
+/// A person named on a patient's care team. With CARE_TEAM_ACCESS on, people on the team open the chart;
+/// anyone else states a reason first. Taking a name off deletes the row: the audit trail keeps who did it.
+model CareTeamMember {
+  id          String   @id @default(cuid())
+  patientId   String
+  patient     Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  addedById   String
+  addedByName String
+  addedAt     DateTime @default(now())
+
+  @@unique([patientId, userId])
+  @@index([userId])
 }
 
 /// A change to an account that one person asked for and a second person must confirm: a new account,

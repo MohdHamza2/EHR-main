@@ -9,6 +9,7 @@ import type { Prisma } from "@prisma/client";
 import { RECONTACT_DAYS, REFILL_STALE_DAYS, refillsDue, type Refill } from "@/lib/recall";
 import { AGREED, PRIMARY_PHONE, REMINDED, reminderInput } from "./appointments";
 import { careGapsOf } from "./chart";
+import { closedRecords } from "./access";
 
 const DAY = 86_400_000;
 export const RECALL_REASONS = { REFILL: "A medicine is running out", CHECK: "Care is overdue" } as const;
@@ -99,8 +100,10 @@ export async function recallList(actor: Actor, now = new Date()) {
   const clinical = can(actor, "clinical:read"), { byPatient, capped } = await due(now);
   const soonest = (id: string) => Math.min(Infinity, ...byPatient.get(id)!.refills.map((r) => r.runsOut.getTime()));
   const patients = await db.patient.findMany({ where: { id: { in: [...byPatient.keys()] } }, orderBy: [{ lastName: "asc" }, { firstName: "asc" }], select: contact(now) });
+  // a clinician who may not open a patient's chart without a reason sees what the desk sees: that a visit is due
+  const closed = clinical ? await closedRecords(actor, patients.map((p) => p.id)) : new Set<string>();
   const rows = patients.map((p) => {
-    const d = byPatient.get(p.id)!, w = ways(p);
+    const d = byPatient.get(p.id)!, w = ways(p), clinical = !closed.has(p.id) && can(actor, "clinical:read");
     return {
       patient: { id: p.id, firstName: p.firstName, lastName: p.lastName, mrn: p.mrn, preferredLanguage: p.preferredLanguage },
       reasons: clinical ? [...(d.refills.length ? ["REFILL" as const] : []), ...(d.checks.length ? ["CHECK" as const] : [])] : undefined,
