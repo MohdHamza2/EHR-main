@@ -197,6 +197,7 @@ model Patient {
   // Communication preferences
   communicationPreference CommunicationPreference @default(EMAIL)
   noReminders             Boolean                 @default(false) // the patient asked not to be telephoned about appointments
+  messageConsents         MessageConsent[]
 
   // Status
   status     PatientStatus @default(ACTIVE)
@@ -960,12 +961,36 @@ model Appointment {
   @@index([practitionerId, start])
 }
 
-// One attempt to remind a patient of an appointment, by a person on the telephone. Added, never edited.
+// What a patient said about reminders on one channel. A row is added for every answer and its content never changes;
+// the row it replaces is stamped. The row with no replacedAt is the current answer; none means not asked, or the number changed.
+model MessageConsent {
+  id         String    @id @default(cuid())
+  patientId  String
+  patient    Patient   @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  channel    String // SMS | WHATSAPP
+  granted    Boolean
+  number     String? // the mobile agreed to, digits with country code; empty when the answer is no
+  method     String // IN_PERSON | PHONE | PORTAL: how the answer was given
+  givenBy    String? // who answered when it was not the patient: a parent or guardian
+  notice     String // version of the wording the patient was told
+  byId       String?
+  byName     String
+  at         DateTime  @default(now())
+  replacedAt DateTime?
+
+  reminders AppointmentReminder[]
+
+  @@index([patientId, channel])
+}
+
+// One attempt to remind a patient of an appointment: a telephone call, or a message sent from the clinic's phone. Added, never edited.
 model AppointmentReminder {
   id            String      @id @default(cuid())
   appointmentId String
   appointment   Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
-  outcome       String // REACHED | MESSAGE_LEFT | NO_ANSWER
+  outcome       String // REACHED | MESSAGE_LEFT | NO_ANSWER | SMS | WHATSAPP
+  consentId     String? // for SMS and WHATSAPP: the patient's answer this message relied on
+  consent       MessageConsent? @relation(fields: [consentId], references: [id], onDelete: SetNull)
   note          String?
   byId          String?
   byName        String

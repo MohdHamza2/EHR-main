@@ -4,8 +4,11 @@ import { formatDate, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Empty, Pill, type Tone } from "@/components/tone";
 import { LANGUAGES } from "@/lib/ai/languages";
+import { BRAND } from "@/lib/brand";
+import { env } from "@/lib/env";
+import { MESSAGE_CHANNELS, messageLink, mobileDigits, reminderText, type MessageChannel } from "@/lib/patient-messages";
 import { bookAppointmentAction, confirmRequestAction, recordReminderAction, setAppointmentStatusAction } from "@/app/actions";
-import { listAppointments, listPractitioners, pendingRequests, remindersDue, REMINDER_OUTCOMES } from "@/server/appointments";
+import { CALL_OUTCOMES, listAppointments, listPractitioners, pendingRequests, remindersDue, REMINDED, REMINDER_OUTCOMES } from "@/server/appointments";
 import { listPatients } from "@/server/patients";
 
 export const metadata = { title: "Schedule" };
@@ -18,7 +21,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const actor = await requireUser();
   const sp = await searchParams;
   const day = /^\d{4}-\d{2}-\d{2}$/.test(sp.day ?? "") ? sp.day! : iso(new Date());
-  const write = can(actor, "schedule:write"), now = new Date();
+  const write = can(actor, "schedule:write"), registrar = can(actor, "patients:write"), now = new Date(), clinic = { name: BRAND.name, phone: env().CLINIC_PHONE || undefined };
   const [appointments, requests, practitioners, due, found] = await Promise.all([
     listAppointments(actor, day), pendingRequests(actor), listPractitioners(actor), remindersDue(actor),
     sp.patient && write ? listPatients(actor, sp.patient) : null,
@@ -37,7 +40,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
         </nav>
       </header>
 
-      {due.count > 0 && day !== due.day && <p className="text-sm"><Link href={`/schedule?day=${due.day}`} className="font-medium text-primary hover:underline">{due.count} reminder call{due.count === 1 ? "" : "s"} to make for tomorrow →</Link></p>}
+      {due.count > 0 && day !== due.day && <p className="text-sm"><Link href={`/schedule?day=${due.day}`} className="font-medium text-primary hover:underline">{due.count} reminder{due.count === 1 ? "" : "s"} to make for tomorrow →</Link></p>}
 
       {requests.length > 0 && (
         <section className="panel" aria-labelledby="requests">
@@ -76,18 +79,32 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
                   {write && NEXT[a.status]?.map(([status, label]) => <ActionButton key={status} action={setAppointmentStatusAction.bind(null, a.id, status)}>{label}</ActionButton>)}
                 </div>
                </div>
-                {a.status === "BOOKED" && a.start > now && (() => {
-                  const reached = a.reminders.some((r) => r.outcome === "REACHED"), phone = a.patient.telecoms[0]?.value;
+                {a.status === "BOOKED" && a.start > now && !a.patient.deceasedBoolean && (() => {
+                  const reminded = a.reminders.some((r) => REMINDED.includes(r.outcome)), phone = a.patient.telecoms[0]?.value, mobile = mobileDigits(phone);
+                  const agreed = mobile ? a.patient.messageConsents.filter((c) => c.granted && c.number === mobile) : []; // an agreement is for one number
+                  const saidNo = a.patient.messageConsents.length === Object.keys(MESSAGE_CHANNELS).length && a.patient.messageConsents.every((c) => !c.granted);
+                  const who = `${a.patient.firstName} ${a.patient.lastName}`, said = (o: string) => { const v: string = REMINDER_OUTCOMES[o as keyof typeof REMINDER_OUTCOMES] ?? o; return v[0].toLowerCase() + v.slice(1); };
                   return (
-                    <div className="mt-1 text-sm">
-                      {a.reminders.length > 0 && <p className="hint">Reminder calls: {a.reminders.map((r) => `${REMINDER_OUTCOMES[r.outcome as keyof typeof REMINDER_OUTCOMES]?.toLowerCase() ?? r.outcome} (${r.byName}, ${formatTime(r.at)}${r.note ? `: ${r.note}` : ""})`).join("; ")}</p>}
+                    <div className="mt-1 space-y-1 text-sm">
+                      {a.reminders.length > 0 && <p className="hint">Reminders: {a.reminders.map((r) => `${said(r.outcome)} (${r.byName}, ${formatTime(r.at)}${r.note ? `: ${r.note}` : ""})`).join("; ")}</p>}
+                      {!reminded && write && agreed.map((c) => {
+                        const label = MESSAGE_CHANNELS[c.channel as MessageChannel];
+                        return (
+                          <ActionForm key={c.channel} action={recordReminderAction.bind(null, a.id)} submit={`Record ${label} sent`} variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
+                            <input type="hidden" name="outcome" value={c.channel} />
+                            <span className="pb-2">Agreed to {label}: <a href={messageLink(c.channel as MessageChannel, mobile!, reminderText(a.start, clinic))} target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:underline">open {label} with the reminder for {who}</a>, send it, then record it.</span>
+                          </ActionForm>
+                        );
+                      })}
+                      {!reminded && write && phone && agreed.length === 0 && (saidNo ? <p className="hint">Said no to reminders by SMS and WhatsApp.</p>
+                        : <p className="hint">Has not agreed to reminders by SMS or WhatsApp at this number.{registrar && <> <Link href={`/patients/${a.patient.id}?tab=record#reminders-by-message`} className="font-medium text-primary hover:underline">Record an answer for {who}</Link></>}</p>)}
                       {a.patient.noReminders ? <p className="hint">Asked not to be telephoned about appointments.</p>
-                        : reached ? null
+                        : reminded ? null
                         : !phone ? <p className="hint">No mobile number on the record, so no reminder call.</p>
                         : write && (
                           <ActionForm action={recordReminderAction.bind(null, a.id)} submit="Record call" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
                             <span className="pb-2">Reminder call: <a href={`tel:${phone.replace(/[^+\d]/g, "")}`} className="font-medium text-primary hover:underline">{phone}</a>{a.patient.preferredLanguage !== "en" ? ` · speaks ${LANGUAGES[a.patient.preferredLanguage] ?? a.patient.preferredLanguage}` : ""}</span>
-                            <select name="outcome" aria-label={`Outcome of the call to ${a.patient.firstName} ${a.patient.lastName}`} required defaultValue="" className="field w-auto"><option value="" disabled>What happened?</option>{Object.entries(REMINDER_OUTCOMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                            <select name="outcome" aria-label={`Outcome of the call to ${a.patient.firstName} ${a.patient.lastName}`} required defaultValue="" className="field w-auto"><option value="" disabled>What happened?</option>{CALL_OUTCOMES.map((k) => <option key={k} value={k}>{REMINDER_OUTCOMES[k]}</option>)}</select>
                             <input name="note" maxLength={200} aria-label={`Note on the call to ${a.patient.firstName} ${a.patient.lastName}`} placeholder="Note (optional)" className="field w-56 max-w-full" />
                           </ActionForm>
                         )}

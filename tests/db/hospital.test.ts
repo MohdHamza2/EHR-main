@@ -570,3 +570,124 @@ describe("supplier invoices and credits", () => {
     await db.stockMovement.deleteMany({ where: { id: { in: rows.map((r) => r.id) } } });
   });
 });
+
+describe("reminders by SMS and WhatsApp", () => {
+  const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString("en-CA");
+  const yes = { channel: "WHATSAPP", answer: "yes", method: "IN_PERSON" }, stop = { channel: "WHATSAPP", answer: "no", method: "PHONE" };
+  const current = (patientId: string, channel?: string) => db.messageConsent.findMany({ where: { patientId, replacedAt: null, ...(channel ? { channel } : {}) } });
+  const load = async () => ({ consent: await import("@/server/consent"), appts: await import("@/server/appointments"), patients: await import("@/server/patients") });
+
+  it("records each answer, keeps one current answer per channel, and lets a message be recorded only on the channel the patient agreed to", async () => {
+    const { consent, appts } = await load();
+    const [dr] = await appts.listPractitioners(who.frontdesk);
+    const book = (time: string) => appts.bookAppointment(who.frontdesk, { patientId: pt.sunita, practitionerId: dr.id, date: tomorrow, time, reason: "Review" });
+    for (const actor of [who.admin, who.pharmacy, who["asha.verma"]]) await expect(consent.recordMessageConsent(actor, pt.sunita, yes)).rejects.toEqual(status(403));
+    await expect(consent.recordMessageConsent(who.frontdesk, pt.sunita, { ...yes, channel: "EMAIL" })).rejects.toThrow();
+    await expect(consent.recordMessageConsent(who.frontdesk, pt.sunita, { ...yes, method: "PORTAL" }), "the desk cannot say it happened in the portal").rejects.toThrow();
+    await expect(consent.recordMessageConsent(who.frontdesk, "nobody", yes)).rejects.toEqual(status(404));
+
+    const a = await book("02:10");
+    await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "WHATSAPP" })).rejects.toThrow(/has not agreed to WhatsApp reminders/);
+    const first = await consent.recordMessageConsent(who.frontdesk, pt.sunita, yes);
+    expect(first).toMatchObject({ granted: true, number: "919000010005", method: "IN_PERSON", notice: "2026-12", replacedAt: null, byName: who.frontdesk.name });
+    await expect(consent.recordMessageConsent(who.frontdesk, pt.sunita, yes), "the same answer twice").rejects.toEqual(status(409));
+    expect((await appts.listAppointments(who.frontdesk, tomorrow)).find((x) => x.id === a.id)!.patient.messageConsents).toEqual([{ channel: "WHATSAPP", granted: true, number: "919000010005" }]);
+    await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "SMS" }), "agreed to WhatsApp, not SMS").rejects.toEqual(status(409));
+    expect((await appts.recordReminder(who.frontdesk, a.id, { outcome: "WHATSAPP" })).consentId, "the message points at the answer it relied on").toBe(first.id);
+    await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "REACHED" }), "already reminded").rejects.toEqual(status(409));
+    const logged = await db.auditEvent.findMany({ where: { action: "patient.message-consent", patientId: pt.sunita } });
+    expect(logged.map((e) => e.outcomeDescription), "the answer, not the number, is on the audit log").toEqual(["WhatsApp: agreed, in person"]);
+
+    // asked not to be telephoned, but agreed to messages: still on tomorrow's list, can be messaged, cannot be called
+    await db.patient.update({ where: { id: pt.sunita }, data: { noReminders: true } });
+    const due = async () => (await appts.remindersDue(who.frontdesk)).count, before = await due();
+    const b = await book("02:40");
+    expect(await due()).toBe(before + 1);
+    await expect(appts.recordReminder(who.frontdesk, b.id, { outcome: "REACHED" })).rejects.toThrow(/asked not to be telephoned/);
+    // the patient withdraws: off the list, no message, and the earlier yes is kept as history
+    const no = await consent.recordMessageConsent(who.frontdesk, pt.sunita, stop);
+    expect(no).toMatchObject({ granted: false, number: null, method: "PHONE" });
+    expect(await due()).toBe(before);
+    await expect(appts.recordReminder(who.frontdesk, b.id, { outcome: "WHATSAPP" })).rejects.toEqual(status(409));
+    expect((await current(pt.sunita, "WHATSAPP")).map((c) => c.id)).toEqual([no.id]);
+    expect((await db.messageConsent.findUniqueOrThrow({ where: { id: first.id } })).replacedAt).not.toBeNull();
+    await db.patient.update({ where: { id: pt.sunita }, data: { noReminders: false } });
+    await db.appointment.deleteMany({ where: { id: { in: [a.id, b.id] } } });
+  });
+
+  it("ends an agreement when the mobile number changes, refuses a landline, and gives two desks at once a single answer", async () => {
+    const { consent, appts, patients } = await load();
+    const [dr] = await appts.listPractitioners(who.frontdesk);
+    const details = (phone: string) => ({ firstName: "Sunita", lastName: "Sharma", dateOfBirth: "1994-09-09", gender: "FEMALE", phone });
+    const a = await appts.bookAppointment(who.frontdesk, { patientId: pt.sunita, practitionerId: dr.id, date: tomorrow, time: "01:40", reason: "Review" });
+    await consent.recordMessageConsent(who.frontdesk, pt.sunita, yes);
+    await patients.updatePatient(who.frontdesk, pt.sunita, details("+91 90000-10005"));
+    expect(await current(pt.sunita, "WHATSAPP"), "the same number typed another way keeps the agreement").toMatchObject([{ granted: true }]);
+    await patients.updatePatient(who.frontdesk, pt.sunita, details("98765 43210"));
+    expect(await current(pt.sunita, "WHATSAPP"), "a new number: no current answer, so the patient is asked again").toEqual([]);
+    expect((await db.auditEvent.findFirst({ where: { action: "patient.update", patientId: pt.sunita }, orderBy: { occurredAt: "desc" } }))?.outcomeDescription).toMatch(/ended: the mobile number or date of birth changed/);
+    await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "WHATSAPP" })).rejects.toEqual(status(409));
+    expect(await consent.recordMessageConsent(who.frontdesk, pt.sunita, yes)).toMatchObject({ number: "919876543210" });
+    // an old agreement for another number left current by any path still sends nothing
+    await db.patientTelecom.updateMany({ where: { patientId: pt.sunita, system: "PHONE" }, data: { value: "+91 91111 22222" } });
+    await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "WHATSAPP" }), "the agreement is for one number").rejects.toEqual(status(409));
+    await patients.updatePatient(who.frontdesk, pt.sunita, details("040 2345 6789"));
+    expect(await current(pt.sunita, "WHATSAPP")).toEqual([]);
+    await expect(consent.recordMessageConsent(who.frontdesk, pt.sunita, yes)).rejects.toThrow(/need a mobile number/);
+    await patients.updatePatient(who.frontdesk, pt.sunita, details("+91 90000 10005"));
+    const sms = { channel: "SMS", answer: "yes", method: "IN_PERSON" };
+    const all = await Promise.allSettled([1, 2, 3, 4].map(() => consent.recordMessageConsent(who.frontdesk, pt.sunita, sms)));
+    expect(all.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect(await current(pt.sunita, "SMS")).toHaveLength(1);
+    // many later answers on the other channel never push the current answer off the screen
+    const later = (n: number) => new Date(Date.now() + n * 1000);
+    await db.messageConsent.createMany({ data: Array.from({ length: 25 }, (_, n) => ({ patientId: pt.sunita, channel: "WHATSAPP", granted: n % 2 === 0, number: n % 2 === 0 ? "919000010005" : null, method: "PORTAL", notice: "2026-12", byName: "Sunita Sharma", at: later(n + 1), replacedAt: later(n + 2) })) });
+    const { consentState } = await import("@/lib/patient-messages"), shown = (await patients.getPatient(who.frontdesk, pt.sunita)).messageConsents;
+    expect(shown).toHaveLength(20);
+    expect(consentState(shown, "SMS").state, "the current SMS answer is older than 25 WhatsApp answers").toBe("agreed");
+    await db.messageConsent.deleteMany({ where: { patientId: pt.sunita, channel: "WHATSAPP" } });
+    // the same yes is refused as a repeat, but taken again once the wording the patient is told has changed
+    await db.messageConsent.updateMany({ where: { patientId: pt.sunita, channel: "SMS", replacedAt: null }, data: { notice: "2025-01" } });
+    expect(await consent.recordMessageConsent(who.frontdesk, pt.sunita, sms)).toMatchObject({ notice: "2026-12" });
+    // a corrected date of birth makes the patient a child: a yes nobody answered for ends, a parent's yes stays
+    const child = { ...details("+91 90000 10005"), dateOfBirth: new Date(Date.now() - 10 * 365 * 86_400_000).toISOString().slice(0, 10) };
+    await patients.updatePatient(who.frontdesk, pt.sunita, child);
+    expect(await current(pt.sunita, "SMS")).toEqual([]);
+    await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "SMS" })).rejects.toEqual(status(409));
+    await consent.recordMessageConsent(who.frontdesk, pt.sunita, { ...sms, givenBy: "Anita Sharma, mother" });
+    await patients.updatePatient(who.frontdesk, pt.sunita, child);
+    expect(await current(pt.sunita, "SMS"), "a parent's yes is not ended by saving the details again").toMatchObject([{ givenBy: "Anita Sharma, mother" }]);
+    await patients.updatePatient(who.frontdesk, pt.sunita, details("+91 90000 10005"));
+    // a patient who has died: off tomorrow's list, no new yes, no reminder of any kind
+    const due = (await appts.remindersDue(who.frontdesk)).count;
+    await db.patient.update({ where: { id: pt.sunita }, data: { deceasedBoolean: true } });
+    expect((await appts.remindersDue(who.frontdesk)).count).toBe(due - 1);
+    await expect(consent.recordMessageConsent(who.frontdesk, pt.sunita, yes)).rejects.toThrow(/has died/);
+    for (const outcome of ["SMS", "REACHED"]) await expect(appts.recordReminder(who.frontdesk, a.id, { outcome })).rejects.toThrow(/has died/);
+    await db.patient.update({ where: { id: pt.sunita }, data: { deceasedBoolean: false } });
+    await db.appointment.delete({ where: { id: a.id } });
+    await db.messageConsent.deleteMany({ where: { patientId: pt.sunita } });
+  });
+
+  it("needs a parent's name for a child, and lets patients turn their own reminders on and off in the portal and nobody else's", async () => {
+    const { consent } = await load();
+    await expect(consent.recordMessageConsent(who.frontdesk, pt.arjun, yes)).rejects.toThrow(/parent or guardian who agreed/);
+    expect(await consent.recordMessageConsent(who.frontdesk, pt.arjun, { ...yes, givenBy: "Neha Mehta, mother" })).toMatchObject({ granted: true, givenBy: "Neha Mehta, mother" });
+    expect(await consent.recordMessageConsent(who.frontdesk, pt.arjun, stop), "stopping needs no name").toMatchObject({ granted: false });
+
+    const asha = who["asha.verma"], on = { channel: "SMS", answer: "yes" }, off = { channel: "SMS", answer: "no" };
+    for (const actor of [who.frontdesk, who["dr.rao"], who.admin]) await expect(consent.setOwnMessageConsent(actor, on)).rejects.toEqual(status(403));
+    await db.patientTelecom.deleteMany({ where: { patientId: pt.asha, system: "PHONE" } }); // other tests save her details without a number
+    await expect(consent.setOwnMessageConsent(asha, on), "no mobile on the record").rejects.toThrow(/need a mobile number/);
+    await db.patientTelecom.create({ data: { patientId: pt.asha, system: "PHONE", value: "+91 90000 10001", isPrimary: true } });
+    expect(await consent.setOwnMessageConsent(asha, on)).toMatchObject({ patientId: pt.asha, granted: true, number: "919000010001", method: "PORTAL", byName: asha.name });
+    expect(await current(pt.farhan), "another patient's answers are untouched").toEqual([]);
+    await expect(consent.setOwnMessageConsent(asha, { ...on, patientId: pt.farhan } as never), "a patient id in the request is ignored").rejects.toEqual(status(409));
+    // a portal account of someone under 18 cannot turn reminders on, but can always turn them off
+    await db.patient.update({ where: { id: pt.asha }, data: { dateOfBirth: new Date(Date.now() - 10 * 365 * 86_400_000) } });
+    await expect(consent.setOwnMessageConsent(asha, { channel: "WHATSAPP", answer: "yes" })).rejects.toEqual(status(403));
+    expect(await consent.setOwnMessageConsent(asha, off)).toMatchObject({ granted: false, method: "PORTAL" });
+    await db.patient.update({ where: { id: pt.asha }, data: { dateOfBirth: new Date("1968-03-14") } });
+    await db.messageConsent.deleteMany({ where: { patientId: { in: [pt.arjun, pt.asha] } } });
+  });
+});

@@ -3,9 +3,12 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
+import { MESSAGE_CHANNELS, mobileDigits } from "@/lib/patient-messages";
 
 const MIN = 60_000;
 const LIVE = ["REQUESTED", "BOOKED", "ARRIVED"] as const;
+const PRIMARY_PHONE = { where: { system: "PHONE" as const }, orderBy: { isPrimary: "desc" as const }, take: 1, select: { value: true } };
+const AGREED = { replacedAt: null, granted: true }; // a patient's current yes to messages on a channel
 
 // shortcut: date + time are read in the server's time zone, set TZ to the clinic's zone. Upgrade to per-clinic zones when one deployment serves more than one.
 const when = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), time: z.string().regex(/^\d{2}:\d{2}$/) });
@@ -31,20 +34,22 @@ export async function listAppointments(actor: Actor, day: string) {
     where: { start: { gte: from, lt: to }, patient: { deletedAt: null } },
     orderBy: { start: "asc" },
     include: {
-      patient: { select: { id: true, firstName: true, lastName: true, mrn: true, preferredLanguage: true, noReminders: true, telecoms: { where: { system: "PHONE" }, orderBy: { isPrimary: "desc" }, take: 1, select: { value: true } } } },
+      patient: { select: { id: true, firstName: true, lastName: true, mrn: true, preferredLanguage: true, noReminders: true, deceasedBoolean: true, telecoms: PRIMARY_PHONE, messageConsents: { where: { replacedAt: null }, select: { channel: true, granted: true, number: true } } } },
       practitioner: { select: { id: true, firstName: true, lastName: true, prefix: true } },
       reminders: { orderBy: { at: "asc" }, select: { outcome: true, note: true, byName: true, at: true } },
     },
   });
 }
 
-// ─── Reminder calls ───────────────────────────────────────────────────────────
-// shortcut: a person telephones and records the outcome; sending SMS or WhatsApp needs a messaging provider and the patient's consent to it (ROADMAP)
-export const REMINDER_OUTCOMES = { REACHED: "Spoke to the patient or family", MESSAGE_LEFT: "Left a message", NO_ANSWER: "No answer" } as const;
-// to be called: booked, not yet reached, the patient has not asked to be left alone and has a number to call
-const remindable = { status: "BOOKED" as const, patient: { deletedAt: null, noReminders: false, telecoms: { some: { system: "PHONE" as const } } }, reminders: { none: { outcome: "REACHED" } } };
+// ─── Reminders ────────────────────────────────────────────────────────────────
+// shortcut: a person telephones, or sends a message from the clinic's own phone, and records it; nothing is sent by this system until the clinic has a messaging provider (ROADMAP)
+export const REMINDER_OUTCOMES = { REACHED: "Spoke to the patient or family", MESSAGE_LEFT: "Left a message", NO_ANSWER: "No answer", SMS: "Sent an SMS", WHATSAPP: "Sent a WhatsApp message" } as const;
+export const CALL_OUTCOMES = ["REACHED", "MESSAGE_LEFT", "NO_ANSWER"] as const;
+export const REMINDED: readonly string[] = ["REACHED", "SMS", "WHATSAPP"]; // nothing more to do for the appointment
+// to be reminded: booked, not yet reminded, and either a number to call for a patient who has not asked to be left alone, or an agreement to messages
+const remindable = { status: "BOOKED" as const, reminders: { none: { outcome: { in: [...REMINDED] } } }, patient: { deletedAt: null, deceasedBoolean: false, OR: [{ noReminders: false, telecoms: { some: { system: "PHONE" as const } } }, { messageConsents: { some: AGREED } }] } };
 
-/** How many of tomorrow's booked appointments still need a reminder call. */
+/** How many of tomorrow's booked appointments still need a reminder. */
 export async function remindersDue(actor: Actor) {
   authorize(actor, "schedule:read");
   const day = new Date(Date.now() + 24 * 60 * MIN).toLocaleDateString("en-CA");
@@ -52,20 +57,24 @@ export async function remindersDue(actor: Actor) {
   return { day, count: await db.appointment.count({ where: { ...remindable, start: { gte: from, lt: to } } }) };
 }
 
-const reminderInput = z.object({ outcome: z.enum(["REACHED", "MESSAGE_LEFT", "NO_ANSWER"]), note: z.string().trim().max(200).optional().transform((v) => v || undefined) });
+const reminderInput = z.object({ outcome: z.enum(["REACHED", "MESSAGE_LEFT", "NO_ANSWER", "SMS", "WHATSAPP"]), note: z.string().trim().max(200).optional().transform((v) => v || undefined) });
 
-/** Record one reminder call for a booked appointment that has not started. A patient who asked not to be called is not called. */
+/** Record one reminder for a booked appointment that has not started. A patient who asked not to be called is not called, and a message goes only to a number the patient agreed to. */
 export async function recordReminder(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "schedule:write");
   const i = reminderInput.parse(raw);
   const { r, patientId } = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Appointment" WHERE id = ${id} FOR UPDATE`; // two desks recording the same call take turns
-    const a = await tx.appointment.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true, status: true, start: true, patient: { select: { noReminders: true } }, reminders: { where: { outcome: "REACHED" }, take: 1, select: { id: true } } } });
+    const a = await tx.appointment.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true, status: true, start: true, patient: { select: { noReminders: true, deceasedBoolean: true, telecoms: PRIMARY_PHONE, messageConsents: { where: AGREED, select: { id: true, channel: true, number: true } } } }, reminders: { where: { outcome: { in: [...REMINDED] } }, take: 1, select: { id: true } } } });
     if (!a) throw notFound("Appointment not found.");
     if (a.status !== "BOOKED" || a.start.getTime() < Date.now()) throw new AppError("A reminder is recorded only for a booked appointment that has not started yet.", 409);
-    if (a.patient.noReminders) throw new AppError("This patient asked not to be telephoned about appointments.", 409);
+    if (a.patient.deceasedBoolean) throw new AppError("This patient has died, so no reminder is recorded.", 409);
+    const byMessage = i.outcome === "SMS" || i.outcome === "WHATSAPP", mobile = mobileDigits(a.patient.telecoms[0]?.value);
+    const consent = byMessage && mobile ? a.patient.messageConsents.find((c) => c.channel === i.outcome && c.number === mobile) : undefined;
+    if (byMessage && !consent) throw new AppError(`This patient has not agreed to ${MESSAGE_CHANNELS[i.outcome as keyof typeof MESSAGE_CHANNELS]} reminders at the mobile number on the record.`, 409);
+    if (!byMessage && a.patient.noReminders) throw new AppError("This patient asked not to be telephoned about appointments.", 409);
     if (a.reminders.length) throw new AppError("This patient has already been reminded of this appointment.", 409);
-    return { r: await tx.appointmentReminder.create({ data: { appointmentId: id, outcome: i.outcome, note: i.note, byId: actor.id, byName: actor.name } }), patientId: a.patientId };
+    return { r: await tx.appointmentReminder.create({ data: { appointmentId: id, outcome: i.outcome, note: i.note, consentId: consent?.id, byId: actor.id, byName: actor.name } }), patientId: a.patientId };
   });
   await audit(actor, { type: "create", action: "appointment.reminder", resourceType: "Appointment", resourceId: id, patientId, detail: i.outcome.toLowerCase().replace("_", " ") }); // the outcome only: the note stays on the schedule
   return r;

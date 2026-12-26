@@ -50,6 +50,7 @@ async function readChart(patientId: string) {
     where: { id: patientId, deletedAt: null },
     include: {
       telecoms: true,
+      messageConsents: { orderBy: [{ replacedAt: { sort: "desc", nulls: "first" } }, { at: "desc" }], take: 20 }, // the current answers first, so they are never cut off
       addresses: { where: { isPrimary: true }, take: 1 },
       observations: { where: { category: "vital-signs", status: "FINAL" }, orderBy: { effectiveDateTime: "desc" }, take: 300 },
       conditions: { where: { verificationStatus: { not: "ENTERED_IN_ERROR" } }, orderBy: { recordedDate: "desc" } },

@@ -1,0 +1,50 @@
+// Reminders a member of staff sends from the clinic's own phone: who may be messaged, what the patient is told, and the text.
+// shortcut: nothing is sent by this system; a link opens SMS or WhatsApp on the staff member's device. Upgrade to a messaging provider when the clinic has an account (ROADMAP).
+
+export const MESSAGE_CHANNELS = { SMS: "SMS", WHATSAPP: "WhatsApp" } as const;
+export type MessageChannel = keyof typeof MESSAGE_CHANNELS;
+export const CONSENT_METHODS = { IN_PERSON: "in person", PHONE: "by telephone", PORTAL: "in the patient portal" } as const;
+
+// shortcut: wording written by the developers and not reviewed by a lawyer. Change the version with the text, so every answer shows what the patient was told.
+export const MESSAGE_NOTICE = {
+  version: "2026-12",
+  text: "If you agree, the clinic will send short reminders about your appointments to your mobile number. A reminder gives the date, the time and the clinic's name. It never contains test results, diagnoses or medicines. Staff send it from the clinic's phone; SMS is carried by your mobile operator and WhatsApp by Meta. You can say no, and you can change your mind at any time, at the desk or in the patient portal. Your care is the same either way.",
+} as const;
+
+const indianMobile = (d: string) => /^[6-9]\d{9}$/.test(d); // ten digits starting 6 to 9
+
+/**
+ * A mobile number as digits with its country code, or null when it does not read as one. Ten digits are taken as Indian.
+ * The digits are never rearranged into a number the patient did not give, and when a number could be read two ways the answer is null:
+ * a refusal costs a retyped number, a wrong guess messages a stranger.
+ * shortcut: a landline typed with no gap after its area code (08023456789), or as three digits, a gap and seven (866 234 5678), cannot be told from a mobile.
+ */
+export function mobileDigits(value: string | null | undefined): string | null {
+  let t = (value ?? "").trim().replace(/^00/, "+"); // 00 is how + is dialled
+  if (/^\(?\+/.test(t)) t = t.replace("(0)", ""); // +44 (0)7700 900123: that 0 is not dialled from abroad
+  t = t.replace(/[()]/g, "").trim();
+  const d = t.replace(/\D/g, ""), plus = t.startsWith("+");
+  // a foreign number. Ten digits that are also an Indian mobile count only when the country code stands apart (+65 8123 4567): otherwise the 91 was forgotten
+  if (plus && !d.startsWith("91")) return d.length >= 8 && d.length <= 15 && (!indianMobile(d) || /^\+\d{1,3}[\s-]/.test(t)) ? d : null;
+  const rest = plus ? t.replace(/^\+\s*91[\s-]*/, "") : d.length === 12 && d.startsWith("91") ? t.replace(/^91[\s-]*/, "") : t;
+  if (/^(0\d{2,4}|\d{2})[\s-]+\d/.test(rest)) return null; // an area code, a gap, then the number (080 2345 6789, +91 80 2345 6789): a landline
+  const national = rest.replace(/\D/g, "").replace(/^0/, "");
+  return indianMobile(national) ? "91" + national : null;
+}
+
+/** The reminder itself. No name, reason, clinician or anything clinical: a phone can be read by someone else. */
+export function reminderText(start: Date, clinic: { name: string; phone?: string }) {
+  const when = start.toLocaleString("en-IN", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", hour12: true });
+  return `${clinic.name}: a reminder of your appointment on ${when}. To change it, ${clinic.phone ? `call ${clinic.phone}` : "please contact the clinic"}. To stop these messages, tell us at any time.`;
+}
+
+/** A link that opens the channel on the staff member's device with the number and text filled in. */
+export const messageLink = (channel: MessageChannel, digits: string, text: string) =>
+  channel === "WHATSAPP" ? `https://wa.me/${digits}?text=${encodeURIComponent(text)}` : `sms:+${digits}?&body=${encodeURIComponent(text)}`;
+
+type Answer = { channel: string; granted: boolean; replacedAt: Date | null };
+/** Where one channel stands, from a patient's answers, current first then newest. "ask-again" is a yes that ended when the mobile number or date of birth changed. */
+export function consentState<T extends Answer>(answers: T[], channel: MessageChannel): { state: "agreed" | "refused" | "ask-again" | "not-asked"; current?: T } {
+  const mine = answers.filter((a) => a.channel === channel), current = mine.find((a) => !a.replacedAt);
+  return current ? { state: current.granted ? "agreed" : "refused", current } : { state: mine[0]?.granted ? "ask-again" : "not-asked" };
+}
