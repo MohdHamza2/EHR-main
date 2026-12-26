@@ -27,7 +27,8 @@ import { DicomViewer } from "@/components/chart/dicom-viewer";
 import { speechReady } from "@/lib/ai/speech";
 import { careTeam, NOT_ON_TEAM, RESTRICTED, TEAM_REASONS, TEAM_VISIT_MONTHS } from "@/server/access";
 import { ROLE_LABEL } from "@/lib/auth/roles";
-import { freeBeds, staysOf } from "@/server/inpatient";
+import { attendingChoices, freeBeds, staysOf } from "@/server/inpatient";
+import { listPractitioners } from "@/server/appointments";
 import { reportsFor, unfiledHistory, unfiledResults } from "@/server/lab";
 import { REPORT_TESTS } from "@/lib/labReport";
 import { LabReportCard } from "@/components/chart/lab-report";
@@ -87,7 +88,7 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
         <p className="hint">MRN {p.mrn} · Your role can see and update registration details. Clinical information is limited to the care team.</p>
         <div className="panel">
           {can(actor, "patients:write")
-            ? <><ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm><Abha p={p} /><MessageConsent patientId={id} phone={phoneOf(p, "PHONE")} dateOfBirth={p.dateOfBirth} answers={p.messageConsents} className="mt-4 space-y-3 border-t pt-3" /></>
+            ? <><ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm><Abha p={p} /><MessageConsent patientId={id} phone={phoneOf(p, "PHONE")} dateOfBirth={p.dateOfBirth} answers={p.messageConsents} className="mt-4 space-y-3 border-t pt-3" /><div className="mt-4 border-t pt-3"><OwnPhysician actor={actor} patient={p} /></div></>
             : <Empty>You do not have permission to edit this record.</Empty>}
           <DeathRecord patient={p} steps={p.deathRecords} me={me} canWrite={can(actor, "patients:write")} className="mt-4 space-y-3 border-t pt-3" />
 
@@ -545,6 +546,7 @@ async function CareTab({ chart, actor }: TabProps) {
   const [stays, referrals] = await Promise.all([inpatient ? staysOf(actor, chart.id) : [], referralsOf(actor, chart.id)]);
   const open = stays.find((s) => s.status === "ADMITTED");
   const beds = !open && can(actor, "inpatient:manage") ? await freeBeds(actor) : [];
+  const physicians = !open && can(actor, "inpatient:manage") ? await attendingChoices(actor) : [];
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       {inpatient && (
@@ -566,6 +568,7 @@ async function CareTab({ chart, actor }: TabProps) {
                 <div><label className="label" htmlFor="bedId">Bed</label><select id="bedId" name="bedId" required className="field">{beds.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select></div>
                 <div><label className="label" htmlFor="expectedDischarge">Expected to go home <span className="hint">(optional)</span></label><input id="expectedDischarge" name="expectedDischarge" type="date" min={isoDay(new Date())} className="field" /></div>
               </div>
+              {physicians.length > 0 && <div><label className="label" htmlFor="attendingId">Attending physician</label><select id="attendingId" name="attendingId" defaultValue={actor.role === "PHYSICIAN" ? actor.id : ""} className="field"><option value="">Not chosen</option>{physicians.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></div>}
               <div><label className="label" htmlFor="adm-reason">Reason for admission</label><input id="adm-reason" name="reason" required maxLength={300} className="field" placeholder="Community-acquired pneumonia, needs IV antibiotics" /></div>
               <div><label className="label" htmlFor="adm-dx">Working diagnosis <span className="hint">(optional)</span></label><input id="adm-dx" name="diagnosis" maxLength={200} className="field" /></div>
             </ActionForm>
@@ -605,10 +608,29 @@ async function CareTab({ chart, actor }: TabProps) {
   );
 }
 
+/** Who usually looks after this patient. With care-team access on, that clinician opens the chart without giving a reason. */
+async function OwnPhysician({ actor, patient }: { actor: Actor; patient: { id: string; primaryPhysicianId: string | null } }) {
+  if (!can(actor, "patients:write")) return null;
+  const clinicians = await listPractitioners(actor);
+  return (
+    <ActionForm action={act.setOwnPhysicianAction.bind(null, patient.id)} submit="Save own physician" keepValues>
+      <div>
+        <label className="label" htmlFor="ownPhysician">Own physician</label>
+        <select id="ownPhysician" name="practitionerId" defaultValue={patient.primaryPhysicianId ?? ""} className="field">
+          <option value="">None recorded</option>
+          {clinicians.map((c) => <option key={c.id} value={c.id}>{c.prefix ? `${c.prefix} ` : ""}{c.firstName} {c.lastName}{c.specialty ? ` · ${c.specialty}` : ""}</option>)}
+        </select>
+        <p className="hint">The clinician who usually looks after this patient. The patient can see when this is changed, and by whom.</p>
+      </div>
+    </ActionForm>
+  );
+}
+
 async function RecordTab({ chart, actor }: TabProps) {
   const team = await careTeam(actor, chart.id);
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      {can(actor, "patients:write") && <section className="panel space-y-3" aria-labelledby="own"><h2 id="own">Own physician</h2><OwnPhysician actor={actor} patient={chart} /></section>}
       <section className="panel space-y-3" aria-labelledby="imms">
         <h2 id="imms">Immunizations</h2>
         {chart.immunizations.length === 0 ? <Empty>None recorded.</Empty> : <ul className="space-y-1 text-sm">{chart.immunizations.map((i) => <li key={i.id}><span className="font-medium">{i.vaccine}</span> · {formatDate(i.occurredAt)}{i.lotNumber ? ` · lot ${i.lotNumber}` : ""}</li>)}</ul>}
