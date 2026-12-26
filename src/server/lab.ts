@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
-import { assertChartAccess, closedRecords } from "./access";
+import { assertChartAccess, assertNotDied, closedRecords } from "./access";
 import { findLabTest } from "@/lib/clinical/catalog";
 import { BRAND } from "@/lib/brand";
 import { buildOml, parseOru, sameUnit } from "@/lib/hl7";
@@ -28,6 +28,7 @@ export async function orderLabs(actor: Actor, patientId: string, raw: unknown) {
   await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   const i = orderInput.parse(raw);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  await assertNotDied(patientId, "tests cannot be ordered");
   const order = await db.labOrder.create({ data: { patientId, ...i, orderedById: actor.id, orderedByName: actor.name } });
   await audit(actor, { type: "create", action: "lab.order", resourceType: "LabOrder", resourceId: order.id, patientId, detail: `${i.tests.length} test(s), ${i.priority.toLowerCase()}` });
   return order;
@@ -53,11 +54,15 @@ export async function labQueue(actor: Actor) {
   const orders = await db.labOrder.findMany({ where: { status: { in: ["ORDERED", "COLLECTED"] }, patient: { deletedAt: null } }, orderBy: [{ priority: "desc" }, { orderedAt: "asc" }], take: 200, include: { patient: benchPatient } });
   const ids = orders.map((o) => o.id);
   const done = [...(await db.labResult.findMany({ where: { orderId: { in: ids } }, select: { orderId: true, testName: true } })), ...(await db.labReport.findMany({ where: { orderId: { in: ids }, status: { not: "PRELIMINARY" } }, select: { orderId: true, testName: true } }))];
-  return orders.map((o) => ({ ...o, pending: o.tests.filter((t) => !done.some((d) => d.orderId === o.id && d.testName === t)) }));
+  // the bench is told, so no new sample is taken; an order stays listed, because a sample drawn before the death is still reported
+  const died = new Set((await db.patient.findMany({ where: { id: { in: orders.map((o) => o.patientId) }, dateOfDeath: { not: null } }, select: { id: true } })).map((p) => p.id));
+  return orders.map((o) => ({ ...o, died: died.has(o.patientId), pending: o.tests.filter((t) => !done.some((d) => d.orderId === o.id && d.testName === t)) }));
 }
 
 export async function markCollected(actor: Actor, id: string) {
   authorize(actor, "labs:process");
+  const asked = await db.labOrder.findUnique({ where: { id }, select: { patientId: true } });
+  if (asked) await assertNotDied(asked.patientId, "no new sample is taken"); // a sample already taken is still reported, from the same row
   const { count } = await db.labOrder.updateMany({ where: { id, status: "ORDERED" }, data: { status: "COLLECTED", collectedAt: new Date(), collectedByName: actor.name } });
   if (!count) throw new AppError("This sample is already collected, resulted or cancelled.", 409);
   const order = await db.labOrder.findUniqueOrThrow({ where: { id } });

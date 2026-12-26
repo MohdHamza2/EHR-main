@@ -245,7 +245,7 @@ export function parseOru(text: string): Hl7Result {
 }
 
 // ─── Outbound messages (HL7 v2.5.1) ───────────────────────────────────────────
-// Built by hand from the published segment definitions: ADT^A01/A02/A03 (chapter 3), OML^O21 (chapter 4), ACK (chapter 2).
+// Built by hand from the published segment definitions: ADT^A01/A02/A03/A11 (chapter 3), OML^O21 (chapter 4), ACK (chapter 2).
 
 const ESCAPES: Record<string, string> = { "\\": "\\E\\", "|": "\\F\\", "^": "\\S\\", "&": "\\T\\", "~": "\\R\\" };
 /** Makes free text safe inside a field: separators are escaped and line breaks, which would start a new segment, become spaces. */
@@ -269,17 +269,17 @@ const pid = (s: Hl7Sender, p: Hl7Patient) => segment("PID", {
   8: ({ MALE: "M", FEMALE: "F", OTHER: "O" } as Record<string, string>)[p.gender] ?? "U",
 });
 
-export const ADT_EVENTS = { A01: "admission", A02: "transfer", A03: "discharge" } as const;
+export const ADT_EVENTS = { A01: "admission", A02: "transfer", A03: "discharge", A11: "cancelled admission" } as const;
 export interface AdtInput {
   event: keyof typeof ADT_EVENTS; controlId: string; at: Date; sender: Hl7Sender; patient: Hl7Patient;
   visit: { number: string; ward: string; bed: string; priorWard?: string; priorBed?: string; attending: string; reason: string; admittedAt: Date; dischargedAt?: Date | null; disposition?: string | null };
 }
 
-/** Admission (A01), transfer (A02) or discharge (A03) notification for a hospital stay. */
+/** Admission (A01), transfer (A02), discharge (A03) or cancelled admission (A11) notification for a hospital stay. */
 export function buildAdt(i: AdtInput): string {
   const v = i.visit, place = (ward: string, bed: string) => `${hl7Escape(ward)}^^${hl7Escape(bed)}`;
   return [
-    msh(i.sender, `ADT^${i.event}^ADT_${i.event}`, i.controlId, i.at),
+    msh(i.sender, `ADT^${i.event}^${i.event === "A11" ? "ADT_A09" : `ADT_${i.event}`}`, i.controlId, i.at), // A11 shares the A09 message structure (HL7 table 0354)
     `EVN|${i.event}|${hl7Stamp(i.at)}`,
     pid(i.sender, i.patient),
     segment("PV1", {

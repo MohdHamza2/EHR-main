@@ -7,6 +7,7 @@ import { LANGUAGES } from "@/lib/ai/languages";
 import { BRAND } from "@/lib/brand";
 import { env } from "@/lib/env";
 import { MESSAGE_CHANNELS, messageLink, mobileDigits, reminderText, type MessageChannel } from "@/lib/patient-messages";
+import { VISIT_STEPS } from "@/lib/visit-status";
 import { bookAppointmentAction, confirmRequestAction, recordReminderAction, setAppointmentStatusAction } from "@/app/actions";
 import { CALL_OUTCOMES, listAppointments, listPractitioners, pendingRequests, remindersDue, REMINDED, REMINDER_OUTCOMES } from "@/server/appointments";
 import { listPatients } from "@/server/patients";
@@ -15,7 +16,6 @@ export const metadata = { title: "Schedule" };
 const iso = (d: Date) => d.toLocaleDateString("en-CA");
 const shift = (day: string, n: number) => iso(new Date(new Date(`${day}T12:00:00`).getTime() + n * 86_400_000));
 const STATUS_TONE: Record<string, Tone> = { REQUESTED: "amber", BOOKED: "slate", ARRIVED: "green", FULFILLED: "blue", CANCELLED: "slate", NOSHOW: "red" };
-const NEXT: Record<string, [string, string][]> = { BOOKED: [["ARRIVED", "Arrived"], ["NOSHOW", "No-show"], ["CANCELLED", "Cancel"]], ARRIVED: [["FULFILLED", "Visit done"]] };
 
 export default async function SchedulePage({ searchParams }: { searchParams: Promise<{ day?: string; patient?: string }> }) {
   const actor = await requireUser();
@@ -74,9 +74,9 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
                   <Link href={`/patients/${a.patient.id}`} className="font-medium text-primary hover:underline">{a.patient.firstName} {a.patient.lastName}</Link>
                   <p className="hint">{a.reason} · {a.durationMin} min{a.type === "TELEHEALTH" ? " · video visit" : ""}{a.practitioner ? ` · ${a.practitioner.prefix ?? ""} ${a.practitioner.lastName}` : ""}</p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Pill tone={STATUS_TONE[a.status]}>{a.status === "NOSHOW" ? "no-show" : a.status.toLowerCase()}</Pill>
-                  {write && NEXT[a.status]?.map(([status, label]) => <ActionButton key={status} action={setAppointmentStatusAction.bind(null, a.id, status)}>{label}</ActionButton>)}
+                  {write && a.status !== "REQUESTED" && VISIT_STEPS[a.status]?.filter(([status]) => status !== "BOOKED" || a.practitionerId).map(([status, label]) => <ActionButton key={status} action={setAppointmentStatusAction.bind(null, a.id, status)}>{label}</ActionButton>)}
                 </div>
                </div>
                 {a.status === "BOOKED" && a.start > now && !a.patient.deceasedBoolean && (() => {

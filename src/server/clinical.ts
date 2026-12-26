@@ -11,7 +11,7 @@ import { nameForChecks, blocking, checkPrescription, type SafetyAlert } from "@/
 import { sameUnit } from "@/lib/hl7";
 import { convertToCatalogue } from "@/lib/clinical/units";
 import { chartForTask, derive } from "./chart";
-import { assertChartAccess, closedRecords } from "./access";
+import { assertChartAccess, assertNotDied, closedRecords } from "./access";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
@@ -146,6 +146,7 @@ export async function prescribe(actor: Actor, patientId: string, raw: unknown): 
   authorize(actor, "meds:prescribe");
   const i = prescriptionInput.parse(raw);
   await assertChartAccess(actor, patientId); // the alerts name the patient's allergies, medicines and conditions
+  await assertNotDied(patientId, "a medicine cannot be prescribed");
 
   // Fields or words. Fields are checked against each other; words are kept as before and read by the round as best it can.
   const structured = !!i.frequency || i.asNeeded;

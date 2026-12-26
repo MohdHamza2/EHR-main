@@ -363,3 +363,53 @@ test("a death is recorded by one person and confirmed by another, which ends the
   await expect(lab.getByText("Farhan Khan")).toHaveCount(0);
   for (const page of [desk, farhan, doctor, nurse, again, lab]) await page.context().close();
 });
+
+test("a stay entered for the wrong patient is withdrawn and the bed is free at once; a wrong click on the schedule is put right", async ({ browser }) => {
+  const nurse = await as(browser, "nurse");
+  await openChart(nurse, "Mehta", "care");
+  await nurse.getByLabel("Reason for admission").fill("Chest pain, for observation");
+  await nurse.getByRole("button", { name: "Admit to hospital" }).click();
+  await nurse.waitForURL(/\/wards\/stay\//);
+  const stayUrl = nurse.url();
+  await nurse.getByText("This stay was entered for the wrong patient").click();
+  await nurse.getByRole("button", { name: "Withdraw this stay" }).click(); // a reason is required
+  await expect(nurse.getByText("Entered for the wrong patient", { exact: true })).toHaveCount(0);
+  await nurse.getByLabel("Why this stay is withdrawn").fill("Meant for another patient with the same surname");
+  await nurse.getByRole("button", { name: "Withdraw this stay" }).click();
+  await expect(nurse.getByText("Entered for the wrong patient", { exact: true })).toBeVisible();
+  await expect(nurse.getByText(/Meant for another patient with the same surname/)).toBeVisible();
+  await expect(nurse.getByRole("button", { name: "Withdraw this stay" })).toHaveCount(0);
+  await nurse.screenshot({ path: "test-results/evidence/stay-withdrawn.png", fullPage: true });
+  expect(await (await nurse.request.get(stayUrl.replace("/wards/stay/", "/api/hl7/adt/"))).text()).toContain("ADT^A11^ADT_A09");
+  // on the chart it is marked, and the patient is not in a bed: they can be admitted
+  await openChart(nurse, "Mehta", "care");
+  await expect(nurse.getByText("entered in error").first()).toBeVisible();
+  await expect(nurse.getByRole("button", { name: "Admit to hospital" })).toBeVisible();
+
+  // the schedule: "Arrived" and "No-show" clicked on the wrong row are undone; a visit that was done offers nothing more
+  const desk = await as(browser, "frontdesk");
+  const later = new Date(Date.now() + 4 * 86_400_000).toLocaleDateString("en-CA");
+  await desk.goto(`/schedule?day=${later}&patient=Mehta`);
+  const book = desk.getByRole("region", { name: "Book an appointment" });
+  await book.getByLabel("Time").fill("03:40");
+  await book.getByLabel("Reason for visit").fill("Wrong click check");
+  await book.getByRole("button", { name: "Book appointment" }).click();
+  const row = desk.getByRole("listitem").filter({ hasText: "Wrong click check" });
+  const press = (name: string) => row.getByRole("button", { name, exact: true }).click();
+  await press("Arrived");
+  // an arrived visit has the most buttons: the row still fits a phone
+  await expect(row.getByRole("button", { name: "Not arrived", exact: true })).toBeVisible();
+  await desk.setViewportSize({ width: 375, height: 812 });
+  expect(await desk.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), "sideways scrolling on a phone").toBeLessThanOrEqual(1);
+  await desk.setViewportSize({ width: 1280, height: 720 });
+  await press("Not arrived");
+  await press("No-show");
+  await press("Undo no-show");
+  await press("Cancel");
+  await press("Book again");
+  await press("Arrived");
+  await press("Visit done");
+  await expect(row.getByRole("button", { name: "Visit done", exact: true })).toHaveCount(0);
+  for (const name of ["Arrived", "Not arrived", "No-show", "Cancel", "Book again"]) await expect(row.getByRole("button", { name, exact: true })).toHaveCount(0);
+  await desk.screenshot({ path: "test-results/evidence/schedule-steps.png", fullPage: true });
+});

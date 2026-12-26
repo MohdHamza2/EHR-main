@@ -106,6 +106,8 @@ describe("HL7 v2 messages we send", () => {
     expect([field(move, "MSH", 9), field(move, "PV1", 6)]).toEqual(["ADT^A02^ADT_A02", "Medical Ward A^^3"]);
     const out = buildAdt({ event: "A03", controlId: "c", at, sender, patient, visit: { ...visit, dischargedAt: new Date("2026-12-24T09:00:00Z"), disposition: "HOME" } });
     expect([field(out, "EVN", 1), field(out, "PV1", 36), field(out, "PV1", 45)]).toEqual(["A03", "HOME", "20261224090000+0000"]);
+    const cancelled = buildAdt({ event: "A11", controlId: "c", at, sender, patient, visit }); // a stay entered for the wrong patient and withdrawn
+    expect([field(cancelled, "MSH", 9), field(cancelled, "EVN", 1), field(cancelled, "PV1", 19)]).toEqual(["ADT^A11^ADT_A09", "A11", "stay1"]);
   });
 
   it("builds a lab order whose placer number is the order id, one request per test", () => {

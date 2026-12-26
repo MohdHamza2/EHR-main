@@ -6,7 +6,7 @@ import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { identityOf } from "@/lib/ai/deidentify";
 import { draftLetter } from "@/lib/ai/tasks";
-import { assertChartAccess } from "./access";
+import { assertChartAccess, assertNotDied } from "./access";
 import { chartFacts, chartForTask } from "./chart";
 
 const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
@@ -23,6 +23,7 @@ export async function createReferral(actor: Actor, patientId: string, raw: unkno
   await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   const i = referralInput.parse(raw);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  await assertNotDied(patientId, "they cannot be referred");
   const r = await db.referral.create({ data: { patientId, ...i, referredById: actor.id, referredByName: actor.name } });
   await audit(actor, { type: "create", action: "referral.create", resourceType: "Referral", resourceId: r.id, patientId, detail: `${i.urgency.toLowerCase()}${i.aiDrafted ? ", letter started from an AI draft" : ""}` });
   return r;

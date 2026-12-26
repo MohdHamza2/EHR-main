@@ -919,12 +919,14 @@ describe("a death on the record", () => {
     expect([...row.cancelledVisitIds].sort()).toEqual([booked.id, asked.id].sort());
     expect((await exported()).deceasedDateTime, "a day, not a time nobody recorded").toBe(said.date);
     const doctor = await db.practitioner.findFirstOrThrow();
+    await db.appointment.update({ where: { id: booked.id }, data: { practitionerId: doctor.id } }); // as every visit booked at the desk has
     await expect(appts.bookAppointment(who.frontdesk, { patientId: p.id, practitionerId: doctor.id, date: day(3), time: "10:00", reason: "Review" })).rejects.toThrow(/having died/);
     await expect(admin.setUserActive(who.admin, portal.id, true), "one administrator does not undo what two people decided").rejects.toEqual(status(409));
     await expect(admin.createUser(who.admin, { name: "Gopal Menon", email: "gopal.second@test.invalid", role: "PATIENT", mrn: "SHDEATH0001" })).rejects.toThrow(/having died/);
     // a cancelled visit is not put back, a request is not given a time, and a visit held before the death can still be marked as it went
     await expect(appts.setAppointmentStatus(who.frontdesk, booked.id, "BOOKED")).rejects.toThrow(/having died/);
-    await expect(appts.setAppointmentStatus(who.frontdesk, booked.id, "ARRIVED"), "nor marked as attended").rejects.toThrow(/having died/);
+    await expect(appts.setAppointmentStatus(who.frontdesk, booked.id, "ARRIVED"), "nor marked as attended").rejects.toThrow(/cannot be changed/);
+    await expect(appts.setAppointmentStatus(who.frontdesk, seen.id, "NOSHOW"), "and the visit she attended stays attended").rejects.toThrow(/cannot be changed/);
     await expect(appts.setAppointmentStatus(who.frontdesk, "no-such-visit", "ARRIVED")).rejects.toEqual(status(404));
     await expect(appts.requestAppointment(self, { date: day(3), reason: "Review" }), "nor asked for, were a session still open").rejects.toThrow(/cannot be requested/);
     const late = await visit(12, "REQUESTED");
@@ -974,6 +976,7 @@ describe("a death on the record", () => {
     expect((await getPatient(who.frontdesk, p.id)).deathRecords.map((r) => r.note).join(""), "nor one click away, on the patient's page").toBe("");
     await db.patient.update({ where: { id: p.id }, data: { restricted: false } });
     // a visit the desk has booked again is no longer on its list of visits to book again
+    await expect(appts.setAppointmentStatus(who.frontdesk, asked.id, "BOOKED"), "a request never had a clinician or a time: it is booked as a new visit, not put back").rejects.toThrow(/never given a clinician/);
     await appts.setAppointmentStatus(who.frontdesk, booked.id, "BOOKED");
     expect((await deaths.deathSteps(who.frontdesk)).decided.find((s) => s.id === taken?.id)?.cancelled.map((v) => v.id)).toEqual([asked.id]);
     for (const actor of outsiders()) await expect(deaths.deathSteps(actor)).rejects.toEqual(status(403));
@@ -1034,7 +1037,8 @@ describe("a death on the record", () => {
     expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ deceasedBoolean: true, dateOfDeath: died });
     // a stay ended as died for a patient the record already shows as died opens nothing new
     await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
-    const second = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Entered twice by mistake" });
+    await expect(ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Entered twice by mistake" }), "a patient whose death is confirmed is not admitted").rejects.toThrow(/cannot be admitted/);
+    const second = await db.admission.create({ data: { patientId: p.id, bedId: bed.id, reason: "Open since before the death was confirmed", attendingName: "Dr Test", admittedByName: "Test", openPatientKey: p.id, openBedKey: bed.id } });
     await ward.discharge(who["dr.rao"], second.id, end);
     expect(await db.deathRecord.count({ where: { patientId: p.id } })).toBe(1);
     expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ dateOfDeath: died });
@@ -1137,5 +1141,131 @@ describe("a death on the record", () => {
     await db.user.deleteMany({ where: { id: { in: all.map((x) => x.portal) } } });
     await db.admission.deleteMany({ where: { patientId: { in: all.map((x) => x.id) } } });
     await db.patient.updateMany({ where: { id: { in: all.map((x) => x.id) } }, data: { deletedAt: new Date(), deceasedBoolean: false, dateOfDeath: null } });
+  });
+});
+
+describe("what the review of the death record left open", () => {
+  const DAY = 86_400_000, day = (offset: number) => new Date(Date.now() + offset * DAY).toLocaleDateString("en-CA");
+
+  it("lets a visit take only the steps the schedule offers: a wrong click is put right, a visit that was held stays held", async () => {
+    const appts = await import("@/server/appointments");
+    const doctor = await db.practitioner.findFirstOrThrow(), start = new Date(Date.now() + 40 * DAY);
+    start.setHours(10, 0, 0, 0);
+    const v = await db.appointment.create({ data: { patientId: pt.arjun, practitionerId: doctor.id, start, reason: "Review", status: "BOOKED" } });
+    const now = async () => (await db.appointment.findUniqueOrThrow({ where: { id: v.id } })).status;
+    const step = (to: string) => appts.setAppointmentStatus(who.frontdesk, v.id, to);
+    await expect(step("FULFILLED"), "not done without having arrived").rejects.toThrow(/cannot be changed/);
+    await step("ARRIVED");
+    await step("ARRIVED"); // a second click changes nothing
+    await step("BOOKED"); // "Arrived" was clicked on the wrong row
+    await step("NOSHOW");
+    const taken = await db.appointment.create({ data: { patientId: pt.sunita, practitionerId: doctor.id, start, reason: "Review", status: "BOOKED" } });
+    await expect(step("BOOKED"), "the slot of a no-show may have been given away too").rejects.toEqual(status(409));
+    await db.appointment.delete({ where: { id: taken.id } });
+    await step("BOOKED"); // and so was "No-show"
+    await step("ARRIVED");
+    await step("CANCELLED"); // arrived by a wrong click, and not coming: cancelled without going back to booked
+    await step("BOOKED");
+    await step("CANCELLED");
+    await expect(step("ARRIVED")).rejects.toThrow(/cancelled, so it cannot be changed/);
+    // the slot was given to someone else while this visit was cancelled
+    const other = await db.appointment.create({ data: { patientId: pt.sunita, practitionerId: doctor.id, start, reason: "Review", status: "BOOKED" } });
+    await expect(step("BOOKED")).rejects.toEqual(status(409));
+    expect(await now()).toBe("CANCELLED");
+    await db.appointment.delete({ where: { id: other.id } });
+    await step("BOOKED");
+    await step("ARRIVED");
+    await step("FULFILLED");
+    for (const to of ["NOSHOW", "CANCELLED", "BOOKED", "ARRIVED"]) await expect(step(to), `done, then ${to}`).rejects.toThrow(/done, so it cannot be changed/);
+    expect(await now()).toBe("FULFILLED");
+    await db.appointment.delete({ where: { id: v.id } });
+  });
+
+  it("withdraws a stay entered for the wrong patient, only while nothing is charted in it; the stay then counts for nothing", async () => {
+    const deaths = await import("@/server/deaths"), nursing = await import("@/server/nursing"), { fhirEverything } = await import("@/server/fhir");
+    const p = await db.patient.create({ data: { mrn: "SHGAP0001", firstName: "Meena", lastName: "Joseph", dateOfBirth: new Date("1939-09-09"), gender: "FEMALE" } });
+    const bed = (await ward.freeBeds(who["nurse.priya"]))[0], why = { reason: "Wrong patient chosen: meant for the other Meena Joseph" };
+    const stay = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Fall at home" });
+    const said = { date: day(-1), time: "", note: "Son, by telephone", checked: "yes" };
+    await expect(deaths.recordDeath(who.frontdesk, p.id, said), "she died yesterday, and today's wrong admission says otherwise").rejects.toThrow(/admitted to a ward/);
+    for (const actor of [who.frontdesk, who.admin, who.pharmacy, who["asha.verma"]]) await expect(ward.withdrawStay(actor, stay.id, why)).rejects.toEqual(status(403));
+    await expect(ward.withdrawStay(who["nurse.priya"], stay.id, { reason: "" })).rejects.toThrow(/Say why/);
+    // once something is charted it belongs to someone: the stay is not withdrawn
+    const fluid = await nursing.recordFluid(who["nurse.priya"], stay.id, { route: "ORAL", volumeMl: "200" });
+    await expect(ward.withdrawStay(who["nurse.priya"], stay.id, why)).rejects.toThrow(/charted/);
+    await db.fluidEntry.delete({ where: { id: fluid.id } });
+    await ward.withdrawStay(who["nurse.priya"], stay.id, why);
+    expect(await db.admission.findUniqueOrThrow({ where: { id: stay.id } })).toMatchObject({ status: "WITHDRAWN", openPatientKey: null, openBedKey: null, withdrawnByName: who["nurse.priya"].name, withdrawnReason: why.reason, dischargedAt: null });
+    await expect(ward.withdrawStay(who["nurse.priya"], stay.id, why)).rejects.toEqual(status(409));
+    await expect(nursing.recordFluid(who["nurse.priya"], stay.id, { route: "ORAL", volumeMl: "200" }), "nothing more is charted in it").rejects.toEqual(status(409));
+    await expect(ward.discharge(who["dr.rao"], stay.id, { disposition: "HOME", dischargeSummary: "Recovered and well. Sent home with advice on fluids." })).rejects.toThrow();
+    expect((await ward.freeBeds(who["nurse.priya"])).some((b) => b.id === bed.id), "the bed is free at once, for the patient who is really in it").toBe(true);
+    expect((await ward.staysOf(who["dr.rao"], p.id)).map((s) => s.status), "kept on the record, marked").toEqual(["WITHDRAWN"]);
+    // exported as a mistake, and told to other systems as a cancelled admission
+    const exported = (await fhirEverything(who["dr.rao"], p.id)).entry.map((e) => e.resource as Record<string, unknown>).find((r) => r.id === stay.id);
+    expect(exported?.status).toBe("entered-in-error");
+    expect((await ward.adtMessage(who["nurse.priya"], stay.id)).body).toContain("ADT^A11^ADT_A09");
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "inpatient.stay.withdraw", patientId: p.id } })).outcomeDescription).toContain("Wrong patient chosen");
+    // a stay that has ended carries a physician's signed summary: a physician withdraws it, and the summary stays readable
+    const ended = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Fall at home" });
+    await ward.discharge(who["dr.rao"], ended.id, { disposition: "HOME", dischargeSummary: "Observed overnight after a fall. No injury found. Sent home." });
+    await expect(ward.withdrawStay(who["nurse.priya"], ended.id, why)).rejects.toEqual(status(403));
+    await db.patient.update({ where: { id: p.id }, data: { restricted: true } });
+    const colleague: Actor = { ...who["dr.rao"], id: "another-physician", name: "Dr. Another" };
+    await expect(ward.withdrawStay(colleague, ended.id, why), "a restricted record is opened with a reason first").rejects.toEqual(status(RESTRICTED));
+    await db.patient.update({ where: { id: p.id }, data: { restricted: false } });
+    await ward.withdrawStay(who["dr.rao"], ended.id, why);
+    expect(await ward.getStay(who["dr.rao"], ended.id)).toMatchObject({ status: "WITHDRAWN", dischargeSummary: expect.stringContaining("Observed overnight"), dischargedByName: who["dr.rao"].name });
+    await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
+    // and neither stay says any longer that the patient was alive today
+    const step = await deaths.recordDeath(who.frontdesk, p.id, said);
+    await deaths.decideDeath(who["dr.rao"], step.id, "CONFIRMED");
+    // a stay that ended with a death still on the record is not withdrawn from under it
+    const died = await db.admission.create({ data: { patientId: p.id, bedId: bed.id, reason: "Earlier stay", attendingName: "Dr Test", admittedByName: "Test", admittedAt: new Date(Date.now() - 30 * DAY), status: "DISCHARGED", dischargedAt: new Date(Date.now() - 29 * DAY), disposition: "DIED" } });
+    await expect(ward.withdrawStay(who["dr.rao"], died.id, why)).rejects.toThrow(/death record/);
+    await db.admission.delete({ where: { id: died.id } });
+    await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } });
+  });
+
+  it("starts nothing new once a death is confirmed: no hand-over, no sample, no prescription, no test, no admission; a sample already taken is still reported", async () => {
+    const deaths = await import("@/server/deaths"), lab = await import("@/server/lab"), appts = await import("@/server/appointments");
+    const bench = Object.values(who).find((a) => a.role === "LAB_TECH")!, doctor = await db.practitioner.findFirstOrThrow();
+    const p = await db.patient.create({ data: { mrn: "SHGAP0002", firstName: "Thomas", lastName: "Kurian", dateOfBirth: new Date("1941-01-01"), gender: "MALE" } });
+    expect((await prescribe(who["dr.rao"], p.id, { drug: "Cetirizine 10 mg tablet", instructions: "1 tablet at night", duration: "10 days" })).ok).toBe(true);
+    const toTake = await orderLabs(who["dr.rao"], p.id, { tests: ["Potassium"], priority: "ROUTINE" }), taken = await orderLabs(who["dr.rao"], p.id, { tests: ["Urine culture and sensitivity"], priority: "ROUTINE" });
+    await lab.markCollected(bench, taken.id);
+    const came = await db.appointment.create({ data: { patientId: p.id, practitionerId: doctor.id, start: new Date(Date.now() - 60_000), reason: "Review", status: "ARRIVED" } }); // "Arrived" clicked on the wrong row this morning
+    const rx = async () => (await pharmacy.dispenseQueue(who.pharmacy)).find((o) => o.patientId === p.id);
+    const onBench = async () => (await lab.labQueue(bench)).filter((o) => o.patientId === p.id).map((o) => o.id).sort();
+    const order = (await rx())!, both = [toTake.id, taken.id].sort();
+    expect(order).toBeTruthy();
+    expect(await onBench()).toEqual(both);
+    // reported by one person: care goes on until a second person confirms
+    const step = await deaths.recordDeath(who.frontdesk, p.id, { date: day(0), time: "", note: "Wife, at the front desk", checked: "yes" });
+    expect(await rx()).toBeTruthy();
+    expect(await onBench()).toEqual(both);
+    await deaths.decideDeath(who["dr.rao"], step.id, "CONFIRMED");
+    expect(await rx(), "off the pharmacy's list").toBeUndefined();
+    expect(await onBench(), "both stay on the bench: a sample drawn before the death is still reported").toEqual(both);
+    expect((await lab.labQueue(bench)).filter((o) => o.patientId === p.id).every((o) => o.died), "and the bench is told").toBe(true);
+    await expect(pharmacy.dispense(who.pharmacy, order.id, { quantity: "10 tablets" })).rejects.toThrow(/having died, so this medicine is not handed over/);
+    await expect(lab.markCollected(bench, toTake.id)).rejects.toThrow(/having died/);
+    await expect(prescribe(who["dr.rao"], p.id, { drug: "Paracetamol 500 mg tablet", instructions: "1 tablet when needed", duration: "3 days" })).rejects.toThrow(/having died/);
+    await expect(orderLabs(who["dr.rao"], p.id, { tests: ["Potassium"], priority: "ROUTINE" })).rejects.toThrow(/having died/);
+    const bed = (await ward.freeBeds(who["nurse.priya"]))[0];
+    await expect(ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Chest pain" })).rejects.toThrow(/having died, so they cannot be admitted/);
+    await expect(referrals.createReferral(who["dr.rao"], p.id, { specialty: "Cardiology", reason: "Chest pain on exertion, for assessment", urgency: "ROUTINE", letter: "Dear colleague, please assess this patient for chest pain on exertion." })).rejects.toThrow(/having died/);
+    // the wrong "Arrived" cannot go back to booked now, and is cancelled instead
+    await expect(appts.setAppointmentStatus(who.frontdesk, came.id, "BOOKED")).rejects.toThrow(/having died/);
+    await appts.setAppointmentStatus(who.frontdesk, came.id, "CANCELLED");
+    // blood drawn before the death and never ticked as collected: its result is still entered, from the same row
+    await lab.enterResults(bench, toTake.id, { "value:Potassium": "4.2" });
+    expect(await onBench()).toEqual([taken.id]);
+    // taken back by two people: everything is as it was
+    const back = await deaths.requestDeathCorrection(who["nurse.priya"], p.id, { kind: "RETRACTION", note: "The wrong Thomas Kurian was chosen" });
+    await deaths.decideDeath(who["dr.rao"], back.id, "CONFIRMED");
+    expect(await rx()).toBeTruthy();
+    expect((await lab.labQueue(bench)).filter((o) => o.patientId === p.id).some((o) => o.died)).toBe(false);
+    await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } });
   });
 });

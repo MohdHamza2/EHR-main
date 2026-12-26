@@ -553,7 +553,7 @@ async function CareTab({ chart, actor }: TabProps) {
               {stays.map((s) => (
                 <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span><span className="font-medium">{formatDate(s.admittedAt)}{s.dischargedAt ? ` to ${formatDate(s.dischargedAt)}` : ""}</span> · {s.bed.ward.name} · {s.reason}</span>
-                  <span className="flex items-center gap-2">{s.status === "ADMITTED" ? <Pill tone="blue">in hospital</Pill> : <Pill tone="slate">discharged</Pill>}<Link href={`/wards/stay/${s.id}`} className="font-medium text-primary hover:underline">{s.status === "ADMITTED" ? "Open" : "Summary"}</Link></span>
+                  <span className="flex items-center gap-2">{s.status === "ADMITTED" ? <Pill tone="blue">in hospital</Pill> : s.status === "WITHDRAWN" ? <Pill tone="amber">entered in error</Pill> : <Pill tone="slate">discharged</Pill>}<Link href={`/wards/stay/${s.id}`} className="font-medium text-primary hover:underline">{s.status === "DISCHARGED" ? "Summary" : "Open"}</Link></span>
                 </li>
               ))}
             </ul>

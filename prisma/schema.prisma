@@ -1420,7 +1420,10 @@ model Admission {
   admittedByName    String
   expectedDischarge DateTime?
 
-  status           String    @default("ADMITTED") // ADMITTED | DISCHARGED
+  status           String    @default("ADMITTED") // ADMITTED | DISCHARGED | WITHDRAWN (entered for the wrong patient)
+  withdrawnAt      DateTime?
+  withdrawnByName  String?
+  withdrawnReason  String?
   dischargedAt     DateTime?
   dischargedByName String?
   disposition      String? // HOME | TRANSFERRED | LEFT_AGAINST_ADVICE | DIED

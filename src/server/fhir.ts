@@ -77,7 +77,7 @@ async function everything(patientId: string): Promise<Resource[]> {
       identifier: [{ value: e.identifier }], type: e.type ? [{ text: e.type }] : undefined, period: { start: e.periodStart.toISOString(), end: e.periodEnd?.toISOString() },
     })),
     ...p.admissions.map((a) => ({
-      resourceType: "Encounter", id: a.id, subject, status: a.status === "ADMITTED" ? "in-progress" : "finished", class: act("IMP", "inpatient encounter"),
+      resourceType: "Encounter", id: a.id, subject, status: a.status === "ADMITTED" ? "in-progress" : a.status === "WITHDRAWN" ? "entered-in-error" : "finished", class: act("IMP", "inpatient encounter"),
       period: { start: a.admittedAt.toISOString(), end: a.dischargedAt?.toISOString() }, reasonCode: [{ text: a.reason }],
       location: [{ location: { display: `${a.bed.ward.name}, bed ${a.bed.label}` } }],
       hospitalization: a.disposition ? { dischargeDisposition: { text: a.disposition.toLowerCase().replace(/_/g, " ") } } : undefined,
