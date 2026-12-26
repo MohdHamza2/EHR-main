@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.12.0 (26 December 2026): a proper record of a death
+
+### Added
+
+- **A death is recorded as a deliberate step.** On the patient's page, staff who keep registration details (front desk, nurse, physician) record the date of death, the time if known, and who told the clinic and how, and tick that they checked it is the right patient. A date in the future, before the date of birth, or before a visit the patient attended is refused.
+- **Reminders stop at once; the rest waits for a second person.** As soon as one person records it, reminder calls and messages and the recall list stop for that patient, and staff cannot start a portal message. The portal account and booked visits are left as they are until a different person confirms.
+- **Two people, one of them clinical.** The person who confirms or refuses is never the person who recorded it, and at least one of the two is a physician or a nurse. A death a physician or a nurse recorded can be refused only by a physician or a nurse. The person who recorded a step can withdraw it.
+- **Confirming closes the portal and cancels visits.** The patient's portal account is closed and its open sessions end, visits requested or booked for the future are cancelled, and new visits are refused: booking, giving a portal request a time, and putting a cancelled visit back. An administrator cannot reopen the account or open a new one, and staff cannot write to the patient through the portal, while the record shows the death.
+- **Correcting needs two people too.** "The patient has not died" and "the date or time is wrong" are asked for by one person and confirmed by a different one, under the same rule. Taking a death back clears it, reopens exactly the accounts the death closed and shows the desk which visits were cancelled, so they can be booked again. Nothing is rewritten: every step stays on the record with who recorded it and who decided it.
+- **Ending a hospital stay as died opens the same step.** The physician can give the time of death (otherwise it is taken as now). Reminders stop at once and a second person confirms on the patient's record. A stay cannot be ended as died while another step on the same record is waiting, so no report is passed over in silence.
+- **A list of steps waiting.** "Death records" appears in the menu, with a count, while a step waits that the signed-in person may decide. The page lists steps waiting and those decided in the last 30 days, with the visits a death cancelled. For a restricted record it shows the name and the step only.
+- **The exported record says so.** A confirmed death is in the FHIR export as `deceasedDateTime`: the time when it is known, the day alone when only the day is. A report nobody has confirmed is not exported.
+
+### Changed
+
+- **Ending a stay as died no longer sets the date of death by itself.** In 1.11.0 one person's choice of "Died" at discharge marked the patient with that moment as the date. It now opens the step above.
+- **The upgrade brings older records into line.** A patient whose stay ended as died before 1.11.0 is marked as having died with the time the stay ended. Every death already on the record gets a step that says so, its portal account is closed and visits still booked are cancelled, exactly as a confirmed death now does; taking it back reopens them. Where the record contradicts itself (a stay ended as died, yet the patient was admitted or seen on a later day), the upgrade decides nothing: reminders stop and a step waits for a physician or a nurse to confirm or refuse.
+- **The recall list reads the patient's own record only**, not old hospital stays, so a patient whose death was taken back is listed again when a visit is due.
+
+### Not in this change
+
+- **A single-clinician clinic still needs a second member of staff** to confirm. Until then reminders have stopped but the portal stays open and visits stay booked.
+- **Open prescriptions, laboratory orders and unpaid bills are left as they are** when a death is confirmed. The pharmacy can still hand over a medicine prescribed before the death.
+- **Cancelled visits are not booked again by themselves** when a death is taken back, and their list is shown for 30 days.
+- **No death certificate, cause of death or notification to an authority.** This is the clinic's own record that a patient has died.
+- **The family's access to the record** after a death is by asking staff, who can print or export it; there is no account for a relative.
+- **A wrongly reported death can be recorded again straight after it is refused**; each attempt is in the audit trail.
+- **Two staff accounts held by one person would count as two people.** Staff accounts are opened by an administrator under the two-person rule of 1.5.0; nothing here checks further.
+
 ## 1.11.0 (26 December 2026): the recall list, for patients due a visit with none booked
 
 ### Added
@@ -19,7 +48,7 @@
 - **A prescription with no length recorded** is not seen as running out; prescriptions written in words only are not on the list.
 - **Restricted records are left off the list**; their clinician sees what is due in the chart.
 - **Overdue checks are worked out for at most 200 patients** with a long-term condition, and kept for five minutes, so a result filed a moment ago can take that long to remove someone.
-- **Recording a death is still thin.** It happens only by ending a hospital stay as "died"; the portal account stays open and booked visits are not cancelled; one recorded in error needs a change in the database.
+- **Recording a death is still thin.** It happens only by ending a hospital stay as "died"; the portal account stays open and booked visits are not cancelled; one recorded in error needs a change in the database. (Done properly in 1.12.0.)
 - **A walk-in is not known to have been seen**: only an appointment counts as a visit.
 
 ## 1.10.0 (26 December 2026): reminders by SMS and WhatsApp, only with the patient's agreement
