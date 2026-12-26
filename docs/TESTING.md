@@ -4,10 +4,10 @@ Five layers, each with one command. All of them run in CI on every pull request.
 
 | Layer | Command | What it proves |
 | --- | --- | --- |
-| Lint, types, unit tests (380) | `npm run check` | Clinical rules, scores, dose timing, fluid balance, unit conversion, HL7, DICOM, multipart, money, mobile numbers and the reminder text, sign-in logic. Pure code, no database. |
-| Database tests (78) | `bash scripts/test-db.sh` | Wards, stays, the medicines round, fluid chart, handover, prescription sheet, unit conversion, billing, stock, supplier invoices and credit notes, agreement to reminders by message, referrals, restricted records, imaging uploads and machine-sent studies against a real PostgreSQL, including races and "only once" rules. |
-| Browser tests (40) | `npm run test:e2e` | The seven everyday workflows, every role's access, phone, tablet and desktop layouts, accessibility and keyboard use, in Chrome against the production build. |
-| Access test (105 checks) | `node --env-file=.env scripts/smoke.mjs` | Every role over plain HTTP against a running server: what each can and cannot reach, security headers, sign-in rate limit. With `--two-step-required`, against a server started as installed, it checks only that staff without two-step sign-in are held at their account page; CI runs that first. |
+| Lint, types, unit tests (388) | `npm run check` | Clinical rules, scores, dose timing, fluid balance, unit conversion, HL7, DICOM, multipart, money, mobile numbers, the reminder text, when a medicine runs out, sign-in logic. Pure code, no database. |
+| Database tests (79) | `bash scripts/test-db.sh` | Wards, stays, the medicines round, fluid chart, handover, prescription sheet, unit conversion, billing, stock, supplier invoices and credit notes, agreement to reminders by message, the recall list, referrals, restricted records, imaging uploads and machine-sent studies against a real PostgreSQL, including races and "only once" rules. |
+| Browser tests (42) | `npm run test:e2e` | The seven everyday workflows, every role's access, phone, tablet and desktop layouts, accessibility and keyboard use, in Chrome against the production build. |
+| Access test (108 checks) | `node --env-file=.env scripts/smoke.mjs` | Every role over plain HTTP against a running server: what each can and cannot reach, security headers, sign-in rate limit. With `--two-step-required`, against a server started as installed, it checks only that staff without two-step sign-in are held at their account page; CI runs that first. |
 | AI evaluation | `npx tsx --env-file=.env scripts/eval-ai.ts` | Triage, note drafts and the reference library on a small fictional set, with the local model. Not part of CI: it needs a model. |
 
 The database and browser tests each create their own throwaway database, load the demo data, and drop the database at the end. They never touch the database in `.env`. The database tests refuse to run on a database whose name does not end in `_test` or `_e2e`.
@@ -35,6 +35,7 @@ The database and browser tests each create their own throwaway database, load th
 17. The visit summary, discharge summary and bill print for the patient and for staff; another patient gets "not found"; the front desk cannot read the clinical papers and the doctor cannot read the bill.
 18. The bench types a culture report against an order (a sensitivity with no organism is refused in words); the doctor reads it and marks it read.
 19. The front desk records a patient's yes to WhatsApp reminders (nothing preselected); the schedule then offers a WhatsApp link, not SMS, whose text has no name and no reason for the visit; the reminder is recorded; the patient stops WhatsApp and turns SMS on in the portal and sees it in the access log; the desk sees the change and the earlier answer; a new mobile number ends the agreement.
+20. The front desk opens the recall list from the schedule and sees a patient is due a visit, but not the medicine or the reason; records an unanswered call (nothing preselected), then that the family was reached, and the patient moves to "contacted"; a nurse sees which medicine; the laboratory has no list; "Book a visit" opens the booking form on that patient.
 
 Plus: admission to paid bill, restricted records, referrals, each role's menu and refusals, no sideways scrolling at 375, 768 and 1440 pixels, no serious or critical accessibility finding from axe (WCAG 2.1 A and AA) on 22 screens, keyboard-only sign-in with visible focus, and page timings.
 

@@ -748,7 +748,7 @@ describe("the recall list", () => {
     await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "SMS" }), "the other channel").rejects.toThrow(/has not agreed to SMS messages about a visit/);
 
     // an unanswered call keeps the patient on the list; a message sent takes them off it for 14 days
-    await recall.recordRecall(who.frontdesk, p.id, { outcome: "NO_ANSWER", note: "rang twice" });
+    expect(JSON.stringify(await recall.recordRecall(who.frontdesk, p.id, { outcome: "NO_ANSWER", note: "rang twice" })), "the reply to the desk's browser carries no reason").not.toMatch(/REFILL|CHECK|reasons/);
     expect(await find()).toMatchObject({ done: false, contacts: [{ outcome: "NO_ANSWER", note: "rang twice", byName: who.frontdesk.name }] });
     const both = await Promise.allSettled([1, 2].map(() => recall.recordRecall(who.frontdesk, p.id, { outcome: "WHATSAPP" })));
     expect(both.filter((x) => x.status === "fulfilled"), "two desks at once record one message").toHaveLength(1);
@@ -782,25 +782,34 @@ describe("the recall list", () => {
     await appts.setAppointmentStatus(who.frontdesk, visit.id, "CANCELLED");
     expect(await find()).toBeDefined();
     // which visits count: one waiting for a slot, one within 30 days, one held in the last 14 days
-    const withVisit = async (status: "REQUESTED" | "BOOKED" | "ARRIVED" | "FULFILLED" | "NOSHOW", days: number) => {
-      const a = await db.appointment.create({ data: { patientId: p.id, practitionerId: dr.id, start: new Date(Date.now() + days * DAY), durationMin: 20, reason: "Review", status, type: "IN_PERSON" } });
+    const withVisit = async (status: "REQUESTED" | "BOOKED" | "ARRIVED" | "FULFILLED" | "NOSHOW", days: number, askedDaysAgo = 0) => {
+      const a = await db.appointment.create({ data: { patientId: p.id, practitionerId: dr.id, start: new Date(Date.now() + days * DAY), durationMin: 20, reason: "Review", status, type: "IN_PERSON", createdAt: ago(askedDaysAgo) } });
       const listed = !!(await find());
       await db.appointment.delete({ where: { id: a.id } });
       return listed;
     };
     expect([await withVisit("BOOKED", 29), await withVisit("BOOKED", 60), await withVisit("BOOKED", -3), await withVisit("NOSHOW", -1)], "booked in 29 days, in 60 days, three days ago and never marked, a no-show yesterday").toEqual([false, true, true, true]);
-    expect([await withVisit("REQUESTED", -5), await withVisit("REQUESTED", 90)], "a portal request still waiting, whatever day was asked for").toEqual([false, false]);
+    expect([await withVisit("REQUESTED", -5), await withVisit("REQUESTED", 90), await withVisit("REQUESTED", 5, 40)], "a portal request still waiting, whatever day was asked for; one left unanswered for forty days").toEqual([false, false, true]);
     expect([await withVisit("FULFILLED", -10), await withVisit("FULFILLED", -20), await withVisit("ARRIVED", 0)], "seen ten days ago, seen twenty days ago, in the clinic now").toEqual([false, true, false]);
-    // a medicine given on the ward and never handed over at the pharmacy is not a supply that runs out at home
+    // an order written during a stay and given on the ward is not a supply that runs out at home; a home medicine the ward charted a dose of still is
     const bed = await db.bed.findFirstOrThrow({ where: { status: "AVAILABLE", admissions: { none: { openBedKey: { not: null } } } } });
     const summary = { disposition: "HOME", dischargeSummary: "Admitted during a test; no treatment given." };
     const first = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Observation" });
     expect(await find(), "in a bed").toBeUndefined();
-    await db.medicationAdministration.create({ data: { admissionId: first.id, patientId: p.id, medicationRequestId: metformin.id, drug: "Metformin 500 mg tablet", status: "GIVEN", recordedByName: "Test" } });
+    await db.admission.update({ where: { id: first.id }, data: { admittedAt: ago(27) } }); // after the tablets were prescribed, before the injection was
+    const wardOrder = await rx("Ceftriaxone 1 g injection", 25, 30);
+    for (const o of [metformin, wardOrder]) await db.medicationAdministration.create({ data: { admissionId: first.id, patientId: p.id, medicationRequestId: o.id, drug: o.medicationDisplay, status: "HELD", recordedByName: "Test" } });
     await ward.discharge(who["dr.rao"], first.id, summary);
     await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
-    expect(await clinical(), "given on the ward only: HbA1c still brings her in, the tablets do not").toMatchObject({ reasons: ["CHECK"] });
+    expect((await clinical())!.detail, "the home tablets still count, the ward injection does not").toEqual(["Metformin 500 mg tablet", "HbA1c is due"]);
+    await db.medicationAdministration.deleteMany({ where: { medicationRequestId: wardOrder.id } });
+    expect((await clinical())!.detail, "with no ward record it would have counted as bought elsewhere").toContain("Ceftriaxone 1 g injection");
     await db.medicationAdministration.deleteMany({ where: { patientId: p.id } });
+    await db.medicationRequest.delete({ where: { id: wardOrder.id } });
+    // left off the list (asked not to be rung, no agreed message): recording answers as for someone who is not due
+    await db.patient.update({ where: { id: p.id }, data: { noReminders: true } });
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "REACHED" }, soon)).rejects.toThrow(/not on the recall list/);
+    await db.patient.update({ where: { id: p.id }, data: { noReminders: false } });
     // the same medicine prescribed again at another strength is a renewal
     await db.condition.deleteMany({ where: { patientId: p.id } });
     const renewed = await rx("Metformin 1000 mg tablet", 0, 30);
@@ -818,10 +827,10 @@ describe("the recall list", () => {
     await db.admission.update({ where: { id: last.id }, data: { disposition: "HOME" } });
     await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
     // restricted, died, no longer registered, removed: not on the list
-    for (const off of [{ restricted: true }, { deceasedBoolean: true }, { status: "INACTIVE" as const }, { deletedAt: new Date() }]) {
+    for (const off of [{ restricted: true }, { deceasedBoolean: true }, { dateOfDeath: new Date() }, { status: "INACTIVE" as const }, { deletedAt: new Date() }]) {
       await db.patient.update({ where: { id: p.id }, data: off });
       expect(await find(), JSON.stringify(off)).toBeUndefined();
-      await db.patient.update({ where: { id: p.id }, data: { restricted: false, deceasedBoolean: false, status: "ACTIVE", deletedAt: null } });
+      await db.patient.update({ where: { id: p.id }, data: { restricted: false, deceasedBoolean: false, dateOfDeath: null, status: "ACTIVE", deletedAt: null } });
     }
     expect(await clinical()).toMatchObject({ reasons: ["REFILL"] });
     await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } }); // the other tests' patient lists stay as they were

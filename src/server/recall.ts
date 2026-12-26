@@ -25,7 +25,7 @@ const eligible = (now: Date): Prisma.PatientWhereInput => ({
   deletedAt: null, deceasedBoolean: false, dateOfDeath: null, status: "ACTIVE", restricted: false,
   admissions: { none: { OR: [{ openPatientKey: { not: null } }, { disposition: "DIED" }] } },
   appointments: { none: { OR: [
-    { status: "REQUESTED" }, // a request from the portal is waiting for a slot, whatever day was asked for
+    { status: "REQUESTED", createdAt: { gte: new Date(now.getTime() - BOOKED_AHEAD_DAYS * DAY) } }, // a request from the portal is waiting for a slot, whatever day was asked for; one nobody answered for a month no longer counts
     { status: { in: ["BOOKED", "ARRIVED"] }, start: { gte: new Date(now.getTime() - DAY), lte: new Date(now.getTime() + BOOKED_AHEAD_DAYS * DAY) } },
     { status: { in: ["ARRIVED", "FULFILLED"] }, start: { gte: new Date(now.getTime() - SEEN_DAYS * DAY) } },
   ] } },
@@ -49,9 +49,9 @@ async function due(now: Date, only?: string[]) {
   const patient = { ...eligible(now), ...(only ? { id: { in: only } } : {}) };
   const [orders, chronic] = await Promise.all([
     db.medicationRequest.findMany({
-      // a medicine given on the ward and never handed over at the pharmacy was not a supply to take home
-      where: { status: "ACTIVE", asNeeded: false, authoredOn: { gte: new Date(now.getTime() - (365 + REFILL_STALE_DAYS) * DAY) }, patient, OR: [{ dispenses: { some: {} } }, { administrations: { none: {} } }] },
-      select: { patientId: true, medicationDisplay: true, medicationCode: true, genericName: true, durationDays: true, authoredOn: true, dispenses: { select: { dispensedAt: true }, take: 1 } },
+      where: { status: "ACTIVE", asNeeded: false, authoredOn: { gte: new Date(now.getTime() - (365 + REFILL_STALE_DAYS) * DAY) }, patient },
+      select: { patientId: true, medicationDisplay: true, medicationCode: true, genericName: true, durationDays: true, authoredOn: true, dispenses: { select: { dispensedAt: true }, take: 1 },
+        administrations: { orderBy: { recordedAt: "asc" }, take: 1, select: { admission: { select: { admittedAt: true } } } } },
     }),
     // shortcut: overdue care is worked out on each view for at most CHECK_LIMIT patients with a long-term condition, longest registered first; store it nightly when a clinic has more
     db.patient.findMany({ where: { ...patient, conditions: { some: { clinicalStatus: { in: ["ACTIVE", "RECURRENCE", "RELAPSE"] } } } }, orderBy: { createdAt: "asc" }, take: CHECK_LIMIT + 1, select: { id: true } }),
@@ -63,7 +63,10 @@ async function due(now: Date, only?: string[]) {
   // shortcut: a name with a digit in it (Vitamin B12, B6) is cut at the digit by the shared ingredient reader, so two such medicines can be taken as one and a refill missed; fix it there, with the safety tests, when a clinic prescribes them for months at a time
   const contains = (o: { genericName: string | null; medicationDisplay: string; medicationCode: string }) =>
     [...new Set((o.genericName ? o.genericName.split(/[+/,]/) : [o.medicationDisplay]).flatMap(ingredients))].sort().join("+") || o.medicationCode;
-  const supplies = orders.map((o) => ({ patientId: o.patientId, medicine: o.medicationDisplay, key: contains(o), durationDays: o.durationDays, start: o.dispenses[0]?.dispensedAt ?? o.authoredOn }));
+  // an order written during a hospital stay, given on the ward and never handed over at the pharmacy was not a supply to take home.
+  // A medicine the patient already took at home stays, even when the ward charted a dose of it
+  const taken = orders.filter((o) => o.dispenses.length || !o.administrations[0] || o.authoredOn < o.administrations[0].admission.admittedAt);
+  const supplies = taken.map((o) => ({ patientId: o.patientId, medicine: o.medicationDisplay, key: contains(o), durationDays: o.durationDays, start: o.dispenses[0]?.dispensedAt ?? o.authoredOn }));
   for (const [id, refills] of refillsDue(supplies, now)) at(id).refills = refills;
   const ids = chronic.slice(0, CHECK_LIMIT).map((p) => p.id);
   for (let n = 0; n < ids.length; n += 10) {
@@ -93,7 +96,7 @@ export async function recallList(actor: Actor, now = new Date()) {
   authorize(actor, "schedule:write");
   await audit(actor, { type: "read", action: "recall.list.view", resourceType: "Patient" });
   const clinical = can(actor, "clinical:read"), { byPatient, capped } = await due(now);
-  const soonest = (id: string) => Math.min(Infinity, ...byPatient.get(id)!.refills.map((r) => r.runsOut.getTime())); // the order of the list, also for the desk, which is not shown the dates
+  const soonest = (id: string) => Math.min(Infinity, ...byPatient.get(id)!.refills.map((r) => r.runsOut.getTime()));
   const patients = await db.patient.findMany({ where: { id: { in: [...byPatient.keys()] } }, orderBy: [{ lastName: "asc" }, { firstName: "asc" }], select: contact(now) });
   const rows = patients.map((p) => {
     const d = byPatient.get(p.id)!, w = ways(p);
@@ -106,10 +109,12 @@ export async function recallList(actor: Actor, now = new Date()) {
       contacts: p.recallContacts, done: settled(p.recallContacts[0], now),
     };
   }).filter((r) => r.call || r.messages.length || !r.phone); // a patient who asked not to be rung and has not agreed to messages is left alone; one with no number stays, so it can be added
-  return { toContact: rows.filter((r) => !r.done).sort((a, b) => soonest(a.patient.id) - soonest(b.patient.id)), contacted: rows.filter((r) => r.done), capped };
+  const toContact = rows.filter((r) => !r.done);
+  // soonest to run out first for people who may know why; for the desk the list stays in name order, so the order says nothing about the reason
+  return { toContact: clinical ? toContact.sort((a, b) => soonest(a.patient.id) - soonest(b.patient.id)) : toContact, contacted: rows.filter((r) => r.done), capped };
 }
 
-/** Record one call or message to a patient on the recall list. A patient who asked not to be rung is not rung, and a message goes only where the patient agreed to it. */
+/** Record one call or message to a patient on the recall list. The reply carries no reason: it goes back to the browser of whoever recorded it. A patient who asked not to be rung is not rung, and a message goes only where the patient agreed to it. */
 export async function recordRecall(actor: Actor, patientId: string, raw: unknown, now = new Date()) {
   authorize(actor, "schedule:write");
   const i = reminderInput.parse(raw);
@@ -119,8 +124,9 @@ export async function recordRecall(actor: Actor, patientId: string, raw: unknown
     const p = await tx.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: contact(now) });
     if (!p) throw notFound("Patient not found.");
     if (p.deceasedBoolean) throw new AppError("This patient has died, so no contact is recorded.", 409);
-    if (!d) throw new AppError("This patient is not on the recall list now. A visit may have been booked since the list was opened.", 409);
     const w = ways(p), byMessage = i.outcome === "SMS" || i.outcome === "WHATSAPP";
+    // the same answer for a patient who is not due and for one who is due but left off the list (asked not to be rung, no agreed message): the reply must not say which
+    if (!d || (w.phone && !w.call && !w.messages.length)) throw new AppError("This patient is not on the recall list now. A visit may have been booked, or what was due may have been done, since the list was opened.", 409);
     const consent = byMessage ? w.messages.find((c) => c.channel === i.outcome) : undefined;
     if (byMessage && !consent) throw new AppError(`This patient has not agreed to ${MESSAGE_CHANNELS[i.outcome as keyof typeof MESSAGE_CHANNELS]} messages about a visit that is due, at the mobile number on the record.`, 409);
     if (!byMessage && !w.call) throw new AppError(p.noReminders ? "This patient asked not to be telephoned." : "There is no telephone number on the record.", 409);
@@ -128,5 +134,5 @@ export async function recordRecall(actor: Actor, patientId: string, raw: unknown
     return tx.recallContact.create({ data: { patientId, reasons: [...(d.refills.length ? ["REFILL"] : []), ...(d.checks.length ? ["CHECK"] : [])], outcome: i.outcome, note: i.note, consentId: consent?.id, byId: actor.id, byName: actor.name } });
   });
   await audit(actor, { type: "create", action: "recall.contact", resourceType: "Patient", resourceId: patientId, patientId, detail: i.outcome.toLowerCase().replace("_", " ") }); // the outcome only: the note stays on the list
-  return row;
+  return { id: row.id }; // not the row: it holds the reason, which the desk is not told
 }

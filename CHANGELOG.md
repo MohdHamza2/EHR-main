@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.11.0 (26 December 2026): the recall list, for patients due a visit with none booked
+
+### Added
+
+- **A list of patients to bring in.** From the schedule, "Recall list" shows patients who are due a visit and have none coming: none waiting as a portal request from the last 30 days, none booked in the next 30 days, and none held in the last 14 days.
+- **Two things put a patient on it.** A continuing medicine about to run out: a supply of 28 days or more, from 7 days before it ends until 90 days after, counted from the day the pharmacy handed it over (or from the prescription when it was bought elsewhere). An order written and given during a hospital stay does not count. And an overdue check a visit settles: HbA1c in diabetes, or blood pressure in hypertension, as the chart's existing care rules already work them out.
+- **The desk learns only that a visit is due.** Staff who may not read the chart see the name, the number and "A visit is due". Which medicine, which check and since when are shown only to people who may read the chart.
+- **Calls are recorded.** Spoke to the patient, left a message or no answer, with an optional note. An unanswered call leaves the patient to contact; someone reached or messaged moves to "Contacted in the last 14 days" and returns to the list after that if still no visit is booked. Booking a visit takes them off.
+- **A message that a visit is due needs its own yes.** The words said to a patient before they agree now cover both appointment reminders and a note that a visit is due. A yes recorded before this version covers appointment reminders only: the record says so, the desk can ask again, and the patient can add it with one button in the portal.
+- **The message says very little.** The clinic's name, that a visit is due, how to book and how to stop the messages. No medicine, no test, no condition, no date.
+- **A death recorded at discharge now marks the patient as having died.** Until now a stay could end as "died" while the patient's record stayed as before, so reminders and this list could still have reached the family. Reminders, messages and the recall list all stop for that patient.
+
+### Not in this change
+
+- **Nothing is sent by the system**, as before: a person rings or sends each message and records it.
+- **Other overdue care does not bring a patient in**: vaccines, and medicines the chart suggests but the clinician has not prescribed, stay on the chart for the next visit.
+- **A prescription with no length recorded** is not seen as running out; prescriptions written in words only are not on the list.
+- **Restricted records are left off the list**; their clinician sees what is due in the chart.
+- **Overdue checks are worked out for at most 200 patients** with a long-term condition, and kept for five minutes, so a result filed a moment ago can take that long to remove someone.
+- **Recording a death is still thin.** It happens only by ending a hospital stay as "died"; the portal account stays open and booked visits are not cancelled; one recorded in error needs a change in the database.
+- **A walk-in is not known to have been seen**: only an appointment counts as a visit.
+
 ## 1.10.0 (26 December 2026): reminders by SMS and WhatsApp, only with the patient's agreement
 
 ### Added

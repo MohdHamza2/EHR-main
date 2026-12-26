@@ -122,7 +122,7 @@ check("lab technician sees the queue and the HL7 import", (await tech.text("/lab
 check("lab technician has no recall list", !(await tech.text("/schedule/recalls")).body.includes("To contact ("));
 const deskRecalls = (await desk.text("/schedule/recalls")).body;
 const nurseRecalls = (await nurse.text("/schedule/recalls")).body, listed = nurseRecalls.includes("Arjun"); // on the list for 90 days after the demo data is loaded
-check("front desk opens the recall list and is told neither the medicine nor the reason", deskRecalls.includes("To contact (") && !deskRecalls.includes("Montelukast") && !deskRecalls.includes("running out") && deskRecalls.includes("Arjun") === listed);
+check("front desk opens the recall list and is told neither the medicine nor the reason", deskRecalls.includes("To contact (") && !deskRecalls.includes("Montelukast") && !/running out|runs out|ran out/.test(deskRecalls) && deskRecalls.includes("Arjun") === listed);
 check("nurse opens the recall list and sees which medicine", nurseRecalls.includes("To contact (") && nurseRecalls.includes("Montelukast") === listed);
 check("lab technician cannot open the clinicians' results list", !(await tech.text("/results")).body.includes("Nothing leaves these lists until a physician acknowledges it"));
 const techChart = await tech.text(`/patients/${ramesh}`);

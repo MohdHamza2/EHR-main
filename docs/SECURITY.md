@@ -296,8 +296,37 @@ The cost of the stricter rules: a ten-digit foreign number such as a Singapore m
 
 Left as it is: an agreement that ended more than twenty answers ago can show as "not asked" instead of "ask again" (nothing can be sent either way).
 
+### Twelfth review, version 1.11.0
+
+Two independent reviewers read the recall list: the first the whole change, the second the fixes. Neither found a way for a role without `schedule:write` to open the list or record a contact, a way to record a message without a current agreement that covers it, or a change to appointment reminders from the new wording.
+
+First reviewer, 11 findings, one high. All fixed except where noted:
+
+- **High: a patient who died in hospital could still be listed.** Nothing in the application set the "has died" flag; a stay could end as "died" and leave the patient's record as before. Ending a stay as "died" now marks the patient as having died, and the list also leaves out any patient with a date of death or a stay that ended that way.
+- Overdue care brought in people a visit cannot settle (a declined vaccine, a medicine the clinician chose not to prescribe), who would have returned to the list for ever. Only an overdue HbA1c in diabetes and blood pressure in hypertension count now.
+- A patient seen two days ago was listed again; a visit booked five months ahead hid a patient whose tablets end this week; a portal request past its date stopped counting. The rule is now: a request waiting (asked in the last 30 days), a visit booked within 30 days, or a visit held in the last 14 days keeps a patient off.
+- A newer short course of the same medicine hid a continuing supply that was ending.
+- A generic name with two ingredients was keyed differently from the same medicine written out, so a renewal was missed.
+- A medicine given on a ward counted as a supply taken home.
+- Each recorded call re-read up to 200 charts. Overdue care per patient is now kept in memory for five minutes; recording a contact always checks afresh.
+- The desk was shown the kind of reason and the date. It now sees only "A visit is due"; the note box says "no clinical detail".
+- Tests that could pass with the behaviour broken were tightened (exact messages, the boundaries of each day count, which visits count).
+- Not changed: a name with a digit in it (Vitamin B12) is cut at the digit by the shared ingredient reader (ROADMAP).
+
+Second reviewer, reading those fixes, 9 findings, one high:
+
+- **High: the ward fix went too far.** A home prescription that a ward nurse charted one dose of (or recorded as held) dropped off the list for good. An order now counts as ward-only when it was written during the stay it was given in and never handed over at the pharmacy; the test covers both cases.
+- **Medium: the reply to "Record call" still carried the reason** (REFILL or CHECK) to the desk's browser. The reply now holds only the record's id, with a test.
+- The order of the list told the desk who was there for a check only: the desk's list is now in name order.
+- Recording for a patient left off the list (asked not to be rung, no agreed message) said so, which revealed they were due: the reply is now the same as for a patient who is not due.
+- A portal request nobody answered kept a patient off for ever: only a request from the last 30 days counts.
+- **Left as they are, and listed in ROADMAP:** after a death is recorded, the patient's portal account stays open, future appointments are not cancelled, and the patient's status still reads "active"; the date of death is the moment the stay was ended; a death recorded in error needs the database to correct (the patient's two fields and the stay's "leaving to"). A patient seen without an appointment (a walk-in) is not known to have been seen. A patient whose sex is not recorded gets no overdue-check reason.
+
+Nobody independent has read the second set of fixes.
+
 ## Known limits
 
+- **The recall list.** The desk learns that a patient is due a visit, which for most patients means a long-term medicine or a long-term condition; it is not told which. A message that a visit is due names nothing clinical, but its arrival on a shared phone says the patient attends the clinic, as an appointment reminder does. Overdue checks are up to five minutes old. A death is known to the system only when a hospital stay is ended as "died".
 Read these before using real data.
 
 - **The medicines round reads a prescription from its fields when it has them, and otherwise from its words.** Since 1.5 a prescription can be written as dose, route, frequency and times of day, and the round then follows those times. One written in words is still read from the words: wording it cannot read is shown as "no timing on the prescription" and is never called due or overdue. A time of day nobody recorded stays on the round for 24 hours until someone records what happened to it; after that only the dose history shows the gap. Records made before 1.6 name no time and are matched to the time whose window had opened when they were written. Nothing here replaces the nurse's check of the prescription.
