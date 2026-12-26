@@ -4,6 +4,8 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
+import { mobileDigits } from "@/lib/patient-messages";
+import { ageOn } from "@/server/chart";
 
 const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
 
@@ -60,7 +62,7 @@ export async function getPatient(actor: Actor, id: string) {
   authorize(actor, "patients:read");
   const patient = await db.patient.findFirst({
     where: { id, deletedAt: null },
-    include: { telecoms: true, addresses: { where: { isPrimary: true }, take: 1 }, primaryPhysician: { select: { firstName: true, lastName: true } } },
+    include: { telecoms: true, addresses: { where: { isPrimary: true }, take: 1 }, primaryPhysician: { select: { firstName: true, lastName: true } }, messageConsents: { orderBy: [{ replacedAt: { sort: "desc", nulls: "first" } }, { at: "desc" }], take: 20 } }, // the current answers first, so they are never cut off
   });
   if (!patient) throw notFound("Patient not found.");
   await audit(actor, { type: "read", action: "patient.view", resourceType: "Patient", resourceId: id, patientId: id });
@@ -104,8 +106,11 @@ export async function updatePatient(actor: Actor, id: string, raw: unknown) {
   const i = patientInput.parse(raw);
   const existing = await db.patient.findFirst({ where: { id, deletedAt: null }, select: { id: true, abhaId: true } });
   if (!existing) throw notFound("Patient not found.");
-  const abhaId = i.abhaId?.replace(/-/g, "") ?? null;
-  await db.$transaction([
+  const abhaId = i.abhaId?.replace(/-/g, "") ?? null, mobile = mobileDigits(i.phone);
+  // a yes to messages is for one number, and a child's yes is a parent's: it ends when the number changes or a corrected date of birth makes an unnamed yes a child's
+  const ended = [...(mobile ? [{ number: { not: mobile } }] : []), ...(ageOn(i.dateOfBirth) < 18 ? [{ givenBy: null }] : [])];
+  const done = await db.$transaction([
+    db.$queryRaw`SELECT id FROM "Patient" WHERE id = ${id} FOR UPDATE`, // two saves, or a save and a new answer about messages, take turns
     db.patientTelecom.deleteMany({ where: { patientId: id } }),
     db.patientAddress.deleteMany({ where: { patientId: id } }),
     db.patient.update({
@@ -119,8 +124,9 @@ export async function updatePatient(actor: Actor, id: string, raw: unknown) {
         addresses: { create: address(i) },
       },
     }),
+    db.messageConsent.updateMany({ where: { patientId: id, replacedAt: null, granted: true, ...(mobile ? { OR: ended } : {}) }, data: { replacedAt: new Date() } }),
   ]);
-  await audit(actor, { type: "update", action: "patient.update", resourceType: "Patient", resourceId: id, patientId: id });
+  await audit(actor, { type: "update", action: "patient.update", resourceType: "Patient", resourceId: id, patientId: id, ...(done[4].count ? { detail: "agreement to reminders by message ended: the mobile number or date of birth changed" } : {}) });
 }
 
 /** Soft delete. The clinical record is retained; the patient disappears from lists and search, and their portal sign-in is closed. */

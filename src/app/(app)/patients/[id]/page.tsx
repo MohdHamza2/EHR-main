@@ -10,6 +10,7 @@ import { ACVPU, LAB_TESTS, VITALS, type VitalKey } from "@/lib/clinical/catalog"
 import { ckdStage } from "@/lib/clinical/scores";
 import { cn, formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
+import { MessageConsent } from "@/components/message-consent";
 import { Callout, Empty, NEWS_TONE, Pill, RESULT_TONE } from "@/components/tone";
 import { PatientFields } from "@/components/patient-fields";
 import { AbhaCheck } from "@/components/abha-check";
@@ -78,7 +79,7 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
         <p className="hint">MRN {p.mrn} · Your role can see and update registration details. Clinical information is limited to the care team.</p>
         <div className="panel">
           {can(actor, "patients:write")
-            ? <><ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm><Abha p={p} /></>
+            ? <><ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm><Abha p={p} /><MessageConsent patientId={id} phone={phoneOf(p, "PHONE")} dateOfBirth={p.dateOfBirth} answers={p.messageConsents} className="mt-4 space-y-3 border-t pt-3" /></>
             : <Empty>You do not have permission to edit this record.</Empty>}
         </div>
         {can(actor, "users:manage") && <ActionButton action={act.archivePatientAction.bind(null, id)} variant="destructive" confirm="Archive this patient? The record is kept but hidden from lists and search.">Archive patient</ActionButton>}
@@ -608,6 +609,8 @@ function RecordTab({ chart, actor }: TabProps) {
           </ActionForm>
         )}
       </section>
+
+      {can(actor, "patients:write") && <MessageConsent patientId={chart.id} phone={phoneOf(chart, "PHONE")} dateOfBirth={chart.dateOfBirth} answers={chart.messageConsents} className="panel space-y-3" />}
 
       {can(actor, "messages:staff") && (
         <section className="panel space-y-3" aria-labelledby="msg">

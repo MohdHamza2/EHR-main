@@ -1,6 +1,6 @@
 # Status
 
-What is finished, how it was checked, and what is still open. Updated 26 December 2026 for version 1.9.0 (branch `feat/supplier-invoices-credits`).
+What is finished, how it was checked, and what is still open. Updated 26 December 2026 for version 1.10.0 (branch `feat/patient-messages-consent`).
 
 "Checked" always means it was actually run, on the development machine, against fictional data, plus (since 1.6) 31 openly licensed, de-identified sample scans for the DICOM reader. Nothing here has been used with real patients, and no compliance or certification is claimed.
 
@@ -41,7 +41,7 @@ What is finished, how it was checked, and what is still open. Updated 26 Decembe
 | AI scribe, brief, triage, result explanations | drafts with evidence check; rules decide triage | evaluation re-run on 23 Dec with unchanged figures; browser test drafts, rates, edits and signs a note with the local model |
 | AI quality page | verdicts and counts per feature and model | browser test |
 | Reference library | documents, search, cited answers | ranking tests, 12-question evaluation |
-| Schedule | day view, booking with a clash check, requests from the portal, arrival and no-show; since 1.8 reminder calls for booked visits (each attempt recorded, done once the patient is reached, never for a patient who asked not to be called) and a count of tomorrow's calls still to make | database and browser tests |
+| Schedule | day view, booking with a clash check, requests from the portal, arrival and no-show; since 1.8 reminder calls for booked visits (each attempt recorded, done once the patient is reached, never for a patient who asked not to be called) and a count of tomorrow's calls still to make; since 1.10 each patient's answer about reminders by SMS and by WhatsApp (every answer kept, one current per channel, for one mobile number, a parent for a child, changed by the patient in the portal), and a reminder sent from the clinic's own phone through a link and recorded only where the patient agreed | unit, database and browser tests |
 | Patient portal | record, results, messages, appointments, bills, discharge summaries and follow-up of ended stays, access log with reasons, download | access test, browser test |
 | Interoperability | FHIR R4 export (12 resource types), HL7 v2 in (ORU) and out (ADT, OML, ACK), DICOMweb store for studies from a gateway, MLLP bridge | unit tests, database tests, browser test posting a study with wrong and right keys, bridge self-test |
 | Layout and accessibility | no sideways scrolling at phone, tablet and desktop widths on 13 screens; no serious or critical axe finding on 22 screens; keyboard sign-in with visible focus | browser tests |
@@ -78,14 +78,14 @@ What is finished, how it was checked, and what is still open. Updated 26 Decembe
 
 | Check | Result |
 | --- | --- |
-| `npm run check` (lint, types, unit tests) | clean, 370 tests passing |
-| `bash scripts/test-db.sh` | 74 of 74 on a freshly created, migrated and seeded database. One earlier run failed in the new code itself (a bill that could not be checked was refused with the wrong reason); fixed and rerun. |
-| `npm run test:e2e` | 40 of 40 in Chrome against the production build of the final 1.9.0 code, including recording, removing and paying a supplier's invoice and recording a credit note |
-| `bash scripts/test-upgrade.sh` | the 1.9 migration applied to a copy of the data on the 1.8 schema (1,534 rows, 8 accounts): no row lost or added, prescriptions unchanged, foreign keys hold |
+| `npm run check` (lint, types, unit tests) | clean, 380 tests passing |
+| `bash scripts/test-db.sh` | 78 of 78 on a freshly created, migrated and seeded database. One earlier run failed in a new test, which relied on a phone number another test removes; the test now sets its own. |
+| `npm run test:e2e` | 41 of 41 in Chrome against the production build of the final 1.10.0 code, including agreeing at the desk, sending from the schedule and changing the answer in the portal. One earlier run failed in the new test itself (a field lookup that matched three fields); fixed and rerun. |
+| `bash scripts/test-upgrade.sh` | the 1.10 migration applied to a copy of the data on the 1.9 schema (1,534 rows, 8 accounts): no row lost or added, prescriptions unchanged, foreign keys hold |
 | `npm run build` | succeeds |
-| `scripts/smoke.mjs` | 105 of 105 on the final 1.9.0 build |
-| Docker (run again for 1.9.0) | image built; all 22 migrations applied on an empty database; app and database healthy; first administrator created; a staff page without sign-in redirects; removed afterwards. Nobody signed in to the containerised app this time |
-| `scripts/backup.sh` (run again for 1.9.0) | encrypted backup restored cleanly (22 migrations, audit receipt beside it) |
+| `scripts/smoke.mjs` | 105 of 105 on the final 1.10.0 build |
+| Docker (run again for 1.10.0) | image built from the final code, 23 migrations on an empty database, healthy, a staff page without sign-in redirects, first administrator created, removed afterwards. Nobody signed in to the containerised app. |
+| `scripts/backup.sh` (run again for 1.10.0) | encrypted backup restored cleanly (23 migrations, audit receipt beside it) |
 | AI handover draft | run once with qwen3:8b on a fictional stay: 35 seconds, situation-background-assessment-recommendation form, times on the clinic's clock, one unsupported statement removed by the evidence check. One run is not a measurement of quality. |
 | `npm audit` | 0 known vulnerabilities |
 | Page timings in the browser test | main screens answered in 17 to 41 ms and loaded in under 100 ms, one user, local machine |
@@ -96,6 +96,7 @@ What is finished, how it was checked, and what is still open. Updated 26 Decembe
 | Security review of the 1.5.0 code | 16 findings, none critical: 13 fixed, 1 partly, 2 open and documented; one more found by the browser tests and fixed; see [SECURITY.md](SECURITY.md) |
 | Review of the 1.6.0 code | two independent reviewers. Security: 10 findings (1 high, 4 medium, 5 low), all fixed. Correctness: findings fixed except one limit, closed in 1.7 (a dose charted late now carries the time it was given). A third reviewer read the fixes themselves (7 more findings) and a fourth read those fixes (3 more); all fixed; see [SECURITY.md](SECURITY.md) |
 | Review of the 1.7.0 code | one independent reviewer on the whole change: 8 findings (3 high, 5 medium), all fixed. A second on the fixes: 5 more (1 of them on the screen), all fixed. A third on those: 3 more (1 high: a name with "%" filed under another strength), all fixed; nobody independent has read those last three fixes; see [SECURITY.md](SECURITY.md) |
+| Review of the 1.10.0 code | one independent reviewer on reminders by message: 10 findings, none high (the current answer could be cut off after twenty later answers; typed numbers could be turned into a different number; an adult's yes survived a corrected date of birth; a child's no needed a name in the browser; the form kept "Agrees" selected; a refusal looked like "not asked"; a link some roles could not use; no check for a patient who has died; the same yes could not be taken again under new wording; a test that could not pass as written), all fixed. A second reviewer on the fixes: 6 more, all in how typed numbers are read, one test and one wording, all fixed. A third, on the rewritten number reader: it could still turn a number with the 91 forgotten into a foreign one, accepted a country code starting with 0 and silently dropped letters; it was replaced by stricter rules with a test for each case, and three weak steps in the browser test were tightened. Nobody independent has read that last replacement. Codex: see the pull request. |
 | Review of the 1.9.0 code | one independent reviewer on supplier invoices and credit notes: 6 findings (an invoice vanished from view when its order was cancelled; the same invoice could get in twice at the same moment; spacing got past the duplicate check; a mistyped invoice could not be corrected; older returns waiting for credit dropped off the list; an over-large amount gave an error page), all fixed with tests. A second reviewer on the fixes: 4 more (a clash between paying and removing gave a crash message; an unusual space character got past the duplicate check; the removal log did not name the invoice; a wrong hint), all fixed with tests. A third reviewer read those four fixes and found no fault in the code; it found three fixes with no test that would fail without them, and those tests were added. Nobody independent has read the added tests. |
 | Review of the 1.8.0 code | one independent reviewer on reminder calls: 4 findings (the count included patients with no number; two desks could both record a call; a missing wording in the patient's access log; the note could not be typed in), all fixed. A second reviewer confirmed the four fixes and found one fault in the new form (an outcome was preselected), fixed; nobody independent has read that last one-line fix |
 | Dictation with the real model | one recording sent from Chrome through the app to the local Whisper server: the right words in the note box in 11 seconds |
@@ -109,7 +110,7 @@ What is finished, how it was checked, and what is still open. Updated 26 Decembe
 - A screen reader used by a person; browsers other than Chrome; printing.
 - Phone usability by real staff (only that pages fit the screen).
 - An upgrade of a real installation. The four 1.7 migrations were applied to a copy of the development database on the 1.6 schema (1,387 rows, checked unchanged) and to empty databases; older versions were not.
-- Docker: nobody signed in to the containerised app (1.9.0 run: built from the final code, 22 migrations on an empty database, healthy, a staff page without sign-in redirects, first administrator created, removed afterwards).
+- Docker: nobody signed in to the containerised app (1.10.0 run: built from the final code, 23 migrations on an empty database, healthy, a staff page without sign-in redirects, first administrator created, removed afterwards).
 - Refunds: nothing is sent to a bank or payment provider; a refund is a record that the money went back. No accountant has reviewed the credit-note and refund rules.
 
 ## Known limitations
@@ -138,7 +139,7 @@ Details and order in [ROADMAP.md](ROADMAP.md).
 - A bundled speech model for dictation
 - Compressed, colour and multi-frame DICOM; receiving studies from a scanner or PACS
 - DICOM query and retrieve; automatic sending of orders and admission messages
-- Whole printed sheets in Hindi or Telugu (only the dosing line is); translation of free text; reminders by SMS or WhatsApp
+- Whole printed sheets in Hindi or Telugu (only the dosing line is); translation of free text; reminders sent by the system itself (a person sends each one), reminders in Hindi or Telugu
 - Insurance claims, tax invoices, refunds, purchase orders, theatre lists, nursing care plans
 - Care-team access, multi-clinic support
 - Monitoring and alerting, off-site copies of backups, password reset by email or SMS (a reset passes through two members of staff instead)

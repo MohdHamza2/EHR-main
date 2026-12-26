@@ -2,8 +2,9 @@ import { requireUser } from "@/lib/auth/session";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Empty, Pill } from "@/components/tone";
-import { cancelOwnAppointmentAction, requestAppointmentAction } from "@/app/actions";
-import { loadOwnChart } from "@/server/chart";
+import { cancelOwnAppointmentAction, requestAppointmentAction, setOwnMessageConsentAction } from "@/app/actions";
+import { ageOn, loadOwnChart } from "@/server/chart";
+import { MESSAGE_CHANNELS, MESSAGE_NOTICE, consentState, mobileDigits, type MessageChannel } from "@/lib/patient-messages";
 
 export const metadata = { title: "Appointments" };
 
@@ -16,6 +17,7 @@ function tomorrowIso() {
 export default async function PortalAppointments() {
   const chart = await loadOwnChart(await requireUser());
   const tomorrow = tomorrowIso();
+  const mobile = mobileDigits(chart.telecoms.find((t) => t.system === "PHONE")?.value), child = ageOn(chart.dateOfBirth) < 18;
   return (
     <div className="space-y-4">
       <h1>Appointments</h1>
@@ -34,6 +36,24 @@ export default async function PortalAppointments() {
             ))}
           </ul>
         )}
+      </section>
+      <section className="panel space-y-2" aria-labelledby="reminders">
+        <h2 id="reminders">Reminders on your phone</h2>
+        <p className="text-sm">{MESSAGE_NOTICE.text}</p>
+        {!mobile ? <p className="hint">The clinic has no mobile number for you, so reminders cannot be turned on here. Ask at the desk to add one.</p>
+          : child ? <p className="hint">For a patient under 18, a parent or guardian turns reminders on at the clinic&apos;s desk.</p> : null}
+        <ul className="divide-y text-sm">
+          {(Object.keys(MESSAGE_CHANNELS) as MessageChannel[]).map((ch) => {
+            const { state, current } = consentState(chart.messageConsents, ch), label = MESSAGE_CHANNELS[ch];
+            return (
+              <li key={ch} className="flex flex-wrap items-center justify-between gap-3 py-2">
+                <span><span className="font-medium">{label}</span>{" "}{state === "agreed" ? <><Pill tone="green">on</Pill> to +{current!.number}, since {formatDate(current!.at)}</> : <><Pill tone="slate">off</Pill>{state === "ask-again" ? " Reminders stopped when the details the clinic holds for you changed." : ""}</>}</span>
+                {state === "agreed" ? <ActionButton action={setOwnMessageConsentAction.bind(null, ch, "no")}>Stop {label} reminders</ActionButton>
+                  : mobile && !child ? <ActionButton action={setOwnMessageConsentAction.bind(null, ch, "yes")}>Send me reminders by {label}</ActionButton> : null}
+              </li>
+            );
+          })}
+        </ul>
       </section>
       <section className="panel space-y-2" aria-labelledby="request">
         <h2 id="request">Ask for an appointment</h2>

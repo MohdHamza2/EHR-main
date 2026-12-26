@@ -130,12 +130,12 @@ test("the front desk sees tomorrow's reminder calls, records each attempt, and d
   await expect(row.getByText(/Reminder call:/)).toBeVisible();
   // from today's page the calls for tomorrow are one link away
   await desk.goto("/schedule");
-  await desk.getByRole("link", { name: /reminder calls? to make for tomorrow/ }).click();
+  await desk.getByRole("link", { name: /reminders? to make for tomorrow/ }).click();
   // nothing is preselected: a call cannot be recorded as answered by a hurried click
   expect(await row.getByLabel(/Outcome of the call/).evaluate((e: HTMLSelectElement) => [e.value, e.checkValidity()])).toEqual(["", false]);
   await row.getByLabel(/Outcome of the call/).selectOption("NO_ANSWER");
   await row.getByRole("button", { name: "Record call" }).click();
-  await expect(row.getByText(/Reminder calls: no answer \(Kavya Reddy/)).toBeVisible();
+  await expect(row.getByText(/Reminders: no answer \(Kavya Reddy/)).toBeVisible();
   await expect(row.getByRole("button", { name: "Record call" }), "still to be called").toBeVisible();
   await row.getByLabel(/Outcome of the call/).selectOption("REACHED");
   await row.getByLabel(/Note on the call/).fill("Will come with her son");
@@ -156,5 +156,86 @@ test("the front desk sees tomorrow's reminder calls, records each attempt, and d
   const second = desk.getByRole("listitem").filter({ hasText: "Dressing change" });
   await expect(second.getByText("Asked not to be telephoned about appointments.")).toBeVisible();
   await expect(second.getByRole("button", { name: "Record call" })).toHaveCount(0);
+  await desk.context().close();
+});
+
+test("a patient agrees to WhatsApp reminders at the desk, one is sent from the schedule, and the patient changes the answer in the portal", async ({ browser }) => {
+  const desk = await as(browser, "frontdesk");
+  const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString("en-CA");
+  const openRecord = async () => { await desk.goto("/patients?q=Verma"); await desk.getByRole("link", { name: /^Verma,/ }).click(); };
+  await openRecord();
+  const panel = desk.getByRole("region", { name: "Reminders by SMS and WhatsApp" });
+  await expect(panel.getByText("not asked")).toHaveCount(2);
+  await expect(panel.getByText(/It never contains test results, diagnoses or medicines/), "the words to say to the patient").toBeVisible();
+  // nothing is preselected: a yes cannot be recorded by a hurried click
+  expect(await panel.getByLabel("Answer", { exact: true }).evaluate((e: HTMLSelectElement) => [e.value, e.checkValidity()])).toEqual(["", false]);
+  await panel.getByLabel("Reminders by").selectOption("WHATSAPP");
+  await panel.getByLabel("Answer", { exact: true }).selectOption("yes");
+  await panel.getByLabel("How the answer was given").selectOption("IN_PERSON");
+  await panel.getByRole("button", { name: "Record answer" }).click();
+  const whatsapp = panel.getByRole("listitem").filter({ hasText: "WhatsApp" }).first();
+  await expect(whatsapp).toContainText("agreed to +919000010001 · in person · recorded by Kavya Reddy");
+  await desk.screenshot({ path: "test-results/evidence/message-consent.png", fullPage: true });
+
+  // tomorrow's visit: the schedule offers WhatsApp, not SMS, with a text that says nothing about the visit
+  await desk.goto(`/schedule?day=${tomorrow}&patient=Verma`);
+  const book = desk.getByRole("region", { name: "Book an appointment" });
+  const visit = async (time: string, reason: string) => {
+    await book.getByLabel("Time").fill(time);
+    await book.getByLabel("Reason for visit").fill(reason);
+    await book.getByRole("button", { name: "Book appointment" }).click();
+    return desk.getByRole("listitem").filter({ hasText: reason });
+  };
+  const row = await visit("01:20", "Diabetes review");
+  const href = await row.getByRole("link", { name: "open WhatsApp with the reminder for Asha Verma" }).getAttribute("href");
+  expect(href).toMatch(/^https:\/\/wa\.me\/919000010001\?text=/);
+  const text = decodeURIComponent(href!.split("text=")[1]);
+  expect(text).toMatch(/^Sanativa Health: a reminder of your appointment on .* 1:20 am\. /i);
+  expect(text, "the right day").toContain(new Date(Date.now() + 86_400_000).toLocaleString("en-IN", { day: "numeric", month: "long" }));
+  expect(text, "no name and no reason for the visit").not.toMatch(/Diabetes|Asha|Verma/);
+  await expect(row.getByRole("button", { name: "Record SMS sent" })).toHaveCount(0);
+  await desk.screenshot({ path: "test-results/evidence/message-reminder.png", fullPage: true });
+  await row.getByRole("button", { name: "Record WhatsApp sent" }).click();
+  await expect(row.getByText(/Reminders: sent a WhatsApp message \(Kavya Reddy/)).toBeVisible();
+  await expect(row.getByRole("button", { name: "Record call" }), "reminded: nothing more to do").toHaveCount(0);
+  const second = await visit("01:50", "Foot check");
+  await expect(second.getByRole("link", { name: /open WhatsApp/ })).toBeVisible();
+
+  // the patient stops WhatsApp and turns SMS on, in the portal
+  const patient = await as(browser, "asha");
+  await patient.goto("/portal/appointments");
+  const mine = patient.getByRole("region", { name: "Reminders on your phone" });
+  await expect(mine.getByRole("listitem").filter({ hasText: "WhatsApp" })).toContainText("to +919000010001");
+  await mine.getByRole("button", { name: "Stop WhatsApp reminders" }).click();
+  await expect(mine.getByRole("button", { name: "Send me reminders by WhatsApp" })).toBeVisible();
+  await mine.getByRole("button", { name: "Send me reminders by SMS" }).click();
+  await expect(mine.getByRole("button", { name: "Stop SMS reminders" })).toBeVisible();
+  await patient.screenshot({ path: "test-results/evidence/portal-reminders.png", fullPage: true });
+  // what the desk recorded is in the patient's list of who touched the record (her own changes are not listed there)
+  await patient.goto("/portal/access");
+  await expect(patient.getByRole("row").filter({ hasText: "Recorded your answer about reminders by SMS or WhatsApp" }).first()).toContainText("Kavya Reddy");
+  await patient.context().close();
+
+  await desk.reload();
+  await expect(second.getByRole("link", { name: /open WhatsApp/ }), "stopped by the patient").toHaveCount(0);
+  expect(await second.getByRole("link", { name: "open SMS with the reminder for Asha Verma" }).getAttribute("href")).toMatch(/^sms:\+919000010001\?&body=Sanativa/);
+  for (const r of [row, second]) { // leave her portal as the other tests expect it, and see each cancellation land before moving on
+    await r.getByRole("button", { name: "Cancel" }).click();
+    await expect(r.getByText("cancelled", { exact: true })).toBeVisible();
+  }
+  await openRecord();
+  await expect(whatsapp).toContainText("does not agree in the patient portal · recorded by Asha Verma");
+  await panel.getByText("Earlier answers").click();
+  await expect(panel.getByText(/WhatsApp: agreed to \+919000010001, in person · recorded by Kavya Reddy/)).toBeVisible();
+  // a new mobile number ends the agreement to SMS: the patient is asked again
+  await desk.getByLabel("Mobile number").fill("98765 43210");
+  await desk.getByRole("button", { name: "Save details" }).click();
+  await expect(desk.getByText("Details saved.")).toBeVisible();
+  await expect(panel.getByRole("listitem").filter({ hasText: "SMS" }).first()).toContainText("ask again");
+  await desk.getByLabel("Mobile number").fill("+91 90000 10001");
+  // "Details saved." is still on the page from the save before, so wait for this save itself and read the number back
+  await Promise.all([desk.waitForResponse((r) => r.request().method() === "POST"), desk.getByRole("button", { name: "Save details" }).click()]);
+  await desk.reload();
+  await expect(desk.getByLabel("Mobile number")).toHaveValue("+91 90000 10001");
   await desk.context().close();
 });
