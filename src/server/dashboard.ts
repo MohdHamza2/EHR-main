@@ -48,7 +48,8 @@ export async function deterioratingPatients(actor: Actor) {
 /** Counts for the home screen. Each number is only computed for people allowed to act on it. */
 export async function workCounts(actor: Actor) {
   const startOfDay = new Date(new Date().toDateString());
-  const [accountRequests, appointmentsToday, requests, openThreads, urgentThreads, abnormal, unfiled, draftNotes] = await Promise.all([
+  const [deathSteps, accountRequests, appointmentsToday, requests, openThreads, urgentThreads, abnormal, unfiled, draftNotes] = await Promise.all([
+    can(actor, "patients:write") ? db.deathRecord.count({ where: { openKey: { not: null }, requestedById: { not: actor.id }, patient: { deletedAt: null }, ...(can(actor, "death:confirm") ? {} : { requestedByClinical: true }) } }) : null, // steps on a death record that this person may decide
     can(actor, "users:approve") ? db.accountRequest.count({ where: { decidedAt: null, requestedById: { not: actor.id }, userId: { not: actor.id } } }) : null,
     can(actor, "schedule:read") ? db.appointment.count({ where: { start: { gte: startOfDay, lt: new Date(startOfDay.getTime() + DAY) }, status: { in: ["BOOKED", "ARRIVED"] } } }) : null,
     can(actor, "schedule:read") ? db.appointment.count({ where: { status: "REQUESTED" } }) : null,
@@ -59,5 +60,5 @@ export async function workCounts(actor: Actor) {
     can(actor, "notes:write") ? db.clinicalNote.count({ where: { status: "DRAFT", authorId: actor.id } }) : null,
   ]);
   const unackResults = abnormal === null ? null : abnormal + (unfiled ?? 0); // one number in the menu: results waiting for a person, filed or not
-  return { appointmentsToday, requests, openThreads, urgentThreads, unackResults, draftNotes, accountRequests };
+  return { appointmentsToday, requests, openThreads, urgentThreads, unackResults, draftNotes, accountRequests, deathSteps };
 }

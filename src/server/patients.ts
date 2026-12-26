@@ -2,8 +2,9 @@ import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { authorize, type Actor } from "@/lib/auth/session";
+import { authorize, can, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
+import { closedRecords } from "./access";
 import { mobileDigits } from "@/lib/patient-messages";
 import { ageOn } from "@/server/chart";
 
@@ -62,11 +63,14 @@ export async function getPatient(actor: Actor, id: string) {
   authorize(actor, "patients:read");
   const patient = await db.patient.findFirst({
     where: { id, deletedAt: null },
-    include: { telecoms: true, addresses: { where: { isPrimary: true }, take: 1 }, primaryPhysician: { select: { firstName: true, lastName: true } }, messageConsents: { orderBy: [{ replacedAt: { sort: "desc", nulls: "first" } }, { at: "desc" }], take: 20 } }, // the current answers first, so they are never cut off
+    include: { telecoms: true, addresses: { where: { isPrimary: true }, take: 1 }, primaryPhysician: { select: { firstName: true, lastName: true } }, deathRecords: { orderBy: { requestedAt: "desc" }, take: 50 }, messageConsents: { orderBy: [{ replacedAt: { sort: "desc", nulls: "first" } }, { at: "desc" }], take: 20 } }, // the current answers first, so they are never cut off
   });
   if (!patient) throw notFound("Patient not found.");
   await audit(actor, { type: "read", action: "patient.view", resourceType: "Patient", resourceId: id, patientId: id });
-  return patient;
+  // who told the clinic, and why a record was changed, are for the people who keep the record: an administrator sees the steps without them
+  // and on a restricted record, for those who have opened it with a reason, as in the list of steps
+  const veiled = !can(actor, "patients:write") || (patient.restricted && (await closedRecords(actor, [id])).has(id));
+  return veiled ? { ...patient, deathRecords: patient.deathRecords.map((r) => ({ ...r, note: "" })) } : patient;
 }
 
 const telecoms = (i: PatientInput) => [

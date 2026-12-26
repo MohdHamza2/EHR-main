@@ -50,6 +50,7 @@ async function readChart(patientId: string) {
     where: { id: patientId, deletedAt: null },
     include: {
       telecoms: true,
+      deathRecords: { orderBy: { requestedAt: "desc" }, take: 50 }, // shortcut: the 50 newest steps, read the step in force by itself if a record ever has more
       messageConsents: { orderBy: [{ replacedAt: { sort: "desc", nulls: "first" } }, { at: "desc" }], take: 20 }, // the current answers first, so they are never cut off
       addresses: { where: { isPrimary: true }, take: 1 },
       observations: { where: { category: "vital-signs", status: "FINAL" }, orderBy: { effectiveDateTime: "desc" }, take: 300 },
@@ -188,7 +189,7 @@ export async function loadOwnChart(actor: Actor) {
   const chart = await readChart(patientId);
   await audit(actor, { type: "read", action: "portal.chart.view", resourceType: "Patient", resourceId: patientId, patientId });
   // Draft notes are the clinician's working copy and are not part of what the patient sees.
-  return { ...chart, notes: chart.notes.filter((n) => n.status === "SIGNED") };
+  return { ...chart, deathRecords: [], notes: chart.notes.filter((n) => n.status === "SIGNED") }; // the death record is the staff's: none of it travels to the portal
 }
 
 /** Chart read for a write path or AI task that has already authorized and will write its own audit row. */

@@ -12,6 +12,8 @@ import { buildAdt } from "@/lib/hl7";
 import { identityOf } from "@/lib/ai/deidentify";
 import { draftLetter } from "@/lib/ai/tasks";
 import { assertChartAccess, closedRecords } from "./access";
+import { dayOf } from "@/lib/death";
+import { reportWardDeath } from "./deaths";
 import { chartFacts, chartForTask, toScoreInput, toVitalSets } from "./chart";
 
 export const WARD_KINDS = { GENERAL: "General", ICU: "Intensive care", MATERNITY: "Maternity", PAEDIATRIC: "Paediatric", ISOLATION: "Isolation" } as const;
@@ -148,6 +150,7 @@ const dischargeInput = z.object({
   dischargeSummary: z.string().trim().min(20, "Write the discharge summary before ending the stay").max(8000),
   followUp: optional(600),
   aiDrafted: z.preprocess((v) => v === "true" || v === true, z.boolean()),
+  diedAt: z.preprocess((v) => (v === "" || v == null ? undefined : v), z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "Give the time of death as a date and a time").optional()),
 });
 
 /** End the stay. The summary is the physician's: an AI draft only fills the box, and discharging is what signs it. */
@@ -157,19 +160,23 @@ export async function discharge(actor: Actor, id: string, raw: unknown) {
   const stay = await openStay(id);
   if (!stay) throw new AppError("This stay has already ended.", 409);
   await assertChartAccess(actor, stay.patientId);
+  const now = new Date(), diedAt = i.disposition === "DIED" && i.diedAt ? new Date(`${i.diedAt}:00`) : now;
+  // the field gives whole minutes, so the stay's start is taken to the minute too; a day that does not exist is not rolled into the next month
+  if (Number.isNaN(diedAt.getTime()) || diedAt > now || diedAt.getTime() < Math.floor(stay.admittedAt.getTime() / 60_000) * 60_000 || (i.disposition === "DIED" && i.diedAt && dayOf(diedAt) !== i.diedAt.slice(0, 10))) throw new AppError("The time of death has to be during this stay, and not in the future.", 400);
   // One step, and only if the patient is still in the bed we read: a move in between must not leave the wrong bed marked for cleaning
-  const count = await db.$transaction(async (tx) => {
+  const { count, death } = await db.$transaction(async (tx) => {
     const ended = await tx.admission.updateMany({
       where: { id, status: "ADMITTED", openBedKey: stay.bedId },
       data: { status: "DISCHARGED", openPatientKey: null, openBedKey: null, dischargedAt: new Date(), dischargedByName: actor.name, disposition: i.disposition, dischargeSummary: i.dischargeSummary, followUp: i.followUp, summaryAiDrafted: i.aiDrafted },
     });
     if (ended.count) await tx.bed.update({ where: { id: stay.bedId }, data: { status: "CLEANING" } });
-    // a death recorded here is the only place the record learns of it: reminders, messages and the recall list all stop for this patient
-    if (ended.count && i.disposition === "DIED") await tx.patient.update({ where: { id: stay.patientId }, data: { deceasedBoolean: true, dateOfDeath: new Date() } });
-    return ended.count;
+    // reminders, messages and the recall list stop for this patient now; the portal account and booked visits wait for a second person to confirm
+    const death = ended.count && i.disposition === "DIED" ? await reportWardDeath(tx, actor, stay.patientId, diedAt) : null;
+    return { count: ended.count, death };
   });
   if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);
   await audit(actor, { type: "update", action: "inpatient.discharge", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: `${i.disposition}${i.aiDrafted ? ", summary started from an AI draft" : ""}` });
+  if (death) await audit(actor, { type: "create", action: "death.record", resourceType: "DeathRecord", resourceId: death.id, patientId: stay.patientId, detail: `died ${dayOf(diedAt)}, from the hospital stay; waiting for a second person` });
 }
 
 /** One stay with its moves, for the stay page and the printed summary. */
