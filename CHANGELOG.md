@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.14.0 (26 December 2026): care-team access
+
+### Added
+
+- **Care-team access, as a clinic setting.** With `CARE_TEAM_ACCESS=true` on the server, a physician, nurse or medical assistant opens a chart freely only when on the patient's care team. Anyone else is asked why, as for a restricted record: the reason opens the record for four hours, is recorded, and is shown to the patient in "Who has seen my record". The setting is off unless the clinic turns it on, and then nothing changes: every clinician opens every chart, as before.
+- **The team is worked out from the record, so nobody keeps a list for it to work.** On the team: the clinician of a visit in the last 12 months or coming up; nurses and medical assistants on the day of a visit; while the patient is in hospital, the nurses and the physician who admitted them or is attending; the patient's own physician where one is recorded; and anyone named by hand. A visit a clinician booked themself does not count.
+- **Names added by hand.** On the chart's Record tab a physician or nurse who is on the team names a colleague, or takes a name off. The patient sees who was added, by whom, and who was taken off.
+- **Lists follow the rule.** Results to review, reports, the bed board and the recall list show a patient outside the reader's teams by name only; the detail needs the chart to be opened.
+- **The administrator sees which way the clinic is set**, on the System tab.
+
+### Changed
+
+- A row a reader may not see in a list now reads "Not shown: open the chart first, with a reason" (it said "Restricted record").
+- A stated reason is now written to the audit log before the record opens, so a record never opens without its trace.
+
+### Not in this change
+
+- **The shared lists stay shared.** The schedule (with each visit's reason), the patient inbox, the deteriorating-patients list and the patient search show every patient to every clinician, as they do for a restricted record.
+- **No ward rosters.** During a hospital stay every nurse is on the team, and the attending physician is matched by the name written on the stay.
+- **No screen sets "the patient's own physician" yet**, so that rule applies only where the field was filled by an import.
+- The front desk, the laboratory bench, the pharmacy counter and the administrator are untouched: they never open a chart.
+
 ## 1.13.1 (26 December 2026): two timing gaps around a death
 
 ### Added

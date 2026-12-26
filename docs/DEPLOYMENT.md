@@ -17,6 +17,7 @@ How to run Sanativa on one server. Read [SECURITY.md](SECURITY.md) and the "Need
 
 3. `docker compose up -d --build`
 4. `docker compose logs app` shows the first administrator's one-time password once. Sign in, change it, turn on two-step sign-in, and create the other accounts from Administration. Two-step sign-in is required for staff unless `REQUIRE_STAFF_2FA=false` is set, which the System tab then shows as a warning. Create a second administrator, or a physician, early: from then on a new account, a password reset and removing two-step sign-in each need a second person to confirm (see "Accounts and recovery" below).
+   - **Who opens a chart.** As installed, every physician, nurse and medical assistant can open every chart, and each opening is in the audit log. Add `CARE_TEAM_ACCESS=true` to `.env` to limit this to each patient's care team (see [SECURITY.md](SECURITY.md)); the System tab of the administrator's page shows which way it is set. Decide this with the clinicians first: with it on, a clinician with no visit, stay or named tie to a patient is asked for a reason every four hours.
 5. `docker compose exec ollama ollama pull qwen3:8b` downloads the default AI model (about 5 GB, once). Without it everything works except the AI drafts.
 6. Put a TLS-terminating reverse proxy (Caddy or nginx) in front of port 3000. The app listens only on the server itself.
 
