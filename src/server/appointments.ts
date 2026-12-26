@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { canStep, VISIT_WORDS } from "@/lib/visit-status";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -147,9 +148,15 @@ const statusInput = z.enum(["BOOKED", "ARRIVED", "FULFILLED", "CANCELLED", "NOSH
 export async function setAppointmentStatus(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "schedule:write");
   const status = statusInput.parse(raw);
-  const now = await db.appointment.findUnique({ where: { id }, select: { patientId: true, status: true } });
+  const now = await db.appointment.findUnique({ where: { id }, select: { patientId: true, status: true, practitionerId: true, start: true, durationMin: true } });
   if (!now) throw notFound("Appointment not found.");
+  if (now.status === status) return; // a second click on the same button
+  if (!canStep(now.status, status)) throw new AppError(`This visit is ${VISIT_WORDS[now.status]}, so it cannot be changed to ${VISIT_WORDS[status]}.`, 409);
+  const clinician = now.practitionerId;
+  if (status === "BOOKED" && !clinician) throw new AppError("This was a request that was never given a clinician and a time, so it cannot be booked again. Book a new visit instead.", 409);
   const change = async (client: Prisma.TransactionClient) => {
+    // a cancelled or missed slot may have been given to someone else since
+    if (status === "BOOKED" && now.status !== "ARRIVED") await assertFree(clinician!, now.start, now.durationMin, id, client);
     // only from the status this was decided on: a death confirmed a moment ago has cancelled the visit
     const { count } = await client.appointment.updateMany({ where: { id, status: now.status }, data: { status } });
     if (!count) throw new AppError("This appointment was changed a moment ago. Reload the schedule and try again.", 409);
