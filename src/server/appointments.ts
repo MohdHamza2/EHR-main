@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { canStep, VISIT_WORDS } from "@/lib/visit-status";
+import { afterDeath } from "@/lib/death";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -36,7 +37,7 @@ export async function listAppointments(actor: Actor, day: string) {
     where: { start: { gte: from, lt: to }, patient: { deletedAt: null } },
     orderBy: { start: "asc" },
     include: {
-      patient: { select: { id: true, firstName: true, lastName: true, mrn: true, preferredLanguage: true, noReminders: true, deceasedBoolean: true, telecoms: PRIMARY_PHONE, messageConsents: { where: { replacedAt: null }, select: { channel: true, granted: true, number: true } } } },
+      patient: { select: { id: true, firstName: true, lastName: true, mrn: true, preferredLanguage: true, noReminders: true, deceasedBoolean: true, dateOfDeath: true, telecoms: PRIMARY_PHONE, messageConsents: { where: { replacedAt: null }, select: { channel: true, granted: true, number: true } } } },
       practitioner: { select: { id: true, firstName: true, lastName: true, prefix: true } },
       reminders: { orderBy: { at: "asc" }, select: { outcome: true, note: true, byName: true, at: true } },
     },
@@ -105,13 +106,14 @@ async function assertFree(practitionerId: string, start: Date, durationMin: numb
 }
 
 const DIED = "This patient is recorded as having died, so a visit cannot be booked. If that is wrong, ask for a correction on the patient's record.";
+const NOT_ATTENDED = "This patient is recorded as having died before the day of this visit, so it cannot be marked as attended. Cancel the visit, or if the record is wrong ask for a correction on the patient's record.";
 /** Book, confirm or put back a visit in turn with a death being confirmed: the visit is either refused here or cancelled there, never neither. */
-const alive = <T>(patientId: string, change: (tx: Prisma.TransactionClient) => Promise<T>, refusal = DIED) =>
+const alive = <T>(patientId: string, change: (tx: Prisma.TransactionClient) => Promise<T>, refusal = DIED, refuses: (died: Date) => boolean = () => true) =>
   db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Patient" WHERE id = ${patientId} FOR UPDATE`;
     const p = await tx.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { dateOfDeath: true } });
     if (!p) throw notFound("Patient not found.");
-    if (p.dateOfDeath) throw new AppError(refusal, 409);
+    if (p.dateOfDeath && refuses(p.dateOfDeath)) throw new AppError(refusal, 409);
     return change(tx);
   });
 
@@ -161,8 +163,11 @@ export async function setAppointmentStatus(actor: Actor, id: string, raw: unknow
     const { count } = await client.appointment.updateMany({ where: { id, status: now.status }, data: { status } });
     if (!count) throw new AppError("This appointment was changed a moment ago. Reload the schedule and try again.", 409);
   };
-  // a cancelled visit is not put back, to any status, once the record shows a death; a visit held before the death can still be marked as it went
-  await (status === "BOOKED" || now.status === "CANCELLED" ? alive(now.patientId, change) : change(db));
+  // a cancelled visit is not put back, to any status, once the record shows a death; a visit held before the death can still be marked as it went,
+  // but one on a later day was not attended (by the day: a visit's time is when it was booked for, not when the patient came)
+  await (status === "BOOKED" || now.status === "CANCELLED" ? alive(now.patientId, change)
+    : status === "ARRIVED" || status === "FULFILLED" ? alive(now.patientId, change, NOT_ATTENDED, (died) => afterDeath(now.start, died, false))
+    : change(db));
   await audit(actor, { type: "update", action: `appointment.${status.toLowerCase()}`, resourceType: "Appointment", resourceId: id, patientId: now.patientId });
 }
 
