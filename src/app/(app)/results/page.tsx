@@ -49,7 +49,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: Prom
                 {results.rows.map((r) => (
                   <tr key={r.id}>
                     <td className="py-2"><Link href={`/patients/${r.patient.id}?tab=results`} className="font-medium text-primary hover:underline">{r.patient.firstName} {r.patient.lastName}</Link><div className="hint">{r.patient.mrn}</div></td>
-                    <td>{r.hidden ? <span className="hint">Restricted record: open the chart to see this result</span> : r.testName}</td>
+                    <td>{r.hidden ? <span className="hint">Not shown: open the chart first, with a reason</span> : r.testName}</td>
                     <td>{!r.hidden && <strong>{r.value} {r.unit}</strong>} <Pill tone={RESULT_TONE[r.interpretation]}>{r.interpretation}</Pill></td>
                     <td className="hint">{r.referenceLow ?? "–"} to {r.referenceHigh ?? "–"}</td>
                     <td>{formatDate(r.collectedAt)}</td>
@@ -83,7 +83,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: Prom
               {unfiled.rows.map((u) => (
                 <li key={u.id} className="space-y-2 py-3">
                   <p><Link href={`/patients/${u.patient.id}?tab=results`} className="font-medium text-primary hover:underline">{u.patient.firstName} {u.patient.lastName}</Link> <span className="hint">{u.patient.mrn} · received {formatDate(u.receivedAt)}{u.facility ? ` from ${u.facility}` : ""}</span></p>
-                  {u.hidden ? <p className="hint">Restricted record: open the chart to see what is waiting.</p> : <p><strong>{u.testName}</strong>: {u.reason}</p>}
+                  {u.hidden ? <p className="hint">Not shown: open the chart first, with a reason.</p> : <p><strong>{u.testName}</strong>: {u.reason}</p>}
                   {mayAct && !u.hidden && (
                     <ActionForm action={resolveUnfiledAction.bind(null, u.id)} submit="Mark as dealt with" variant="outline" className="flex flex-wrap items-end gap-2">
                       <input name="resolution" required minLength={5} maxLength={300} aria-label={`What was done about ${u.testName} for ${u.patient.firstName} ${u.patient.lastName}`} className="field min-w-64 flex-1" placeholder="What was done: entered by hand, repeat requested, not needed" />

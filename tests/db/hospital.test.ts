@@ -111,7 +111,7 @@ describe("restricted records", () => {
     const bed = (await ward.freeBeds(who["nurse.priya"]))[0].id;
     const stay = await ward.admit(who["nurse.priya"], pt.lakshmi, { bedId: bed, reason: "Diabetic ketoacidosis" });
     const seen = (await ward.bedBoard(dr)).flatMap((w) => w.beds).find((b) => b.id === bed)?.stay;
-    expect([seen?.patient.id, seen?.reason]).toEqual([pt.lakshmi, "Restricted record"]);
+    expect([seen?.patient.id, seen?.reason]).toEqual([pt.lakshmi, "Not shown: open the chart first, with a reason"]);
     const summary = { disposition: "HOME", dischargeSummary: "Ketoacidosis treated with fluids and insulin. Eating and drinking. Sugars stable.", followUp: "Diabetes clinic in one week" };
     const spare = (await ward.freeBeds(who["nurse.priya"]))[0].id;
     await expect(ward.transfer(dr, stay.id, { bedId: spare })).rejects.toEqual(status(RESTRICTED));

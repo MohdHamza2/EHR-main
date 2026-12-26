@@ -32,6 +32,7 @@ Sanativa holds health records, so this page is written to be checked, not admire
 | Secrets | `.env`, validated at start; a placeholder `NEXTAUTH_SECRET` is refused in production. | `src/lib/env.ts` |
 | Dependencies | `npm audit`: 0 known vulnerabilities on 23 Dec 2026. CI fails on high-severity advisories. | `.github/workflows/ci.yml` |
 | Restricted records | A physician can restrict a record. After that anyone, including that physician, must type a reason to open it; access lasts 4 hours, is audited, and the patient sees the reason. The chart, every chart write, prescribing checks, AI drafts, images, stays, referrals, FHIR and HL7 downloads all ask the same question. Lifting the restriction needs a reason too. | `src/server/access.ts` |
+| Care-team access (1.14) | Off unless the clinic sets `CARE_TEAM_ACCESS=true`. When on, a physician, nurse or medical assistant opens a chart freely only when on the patient's care team: the clinician of a visit in the last 12 months or coming up (not one they booked themself), nurses and medical assistants on the day of a visit, the nurses and the admitting or attending physician during a hospital stay, the patient's own physician, or a person named by hand by someone on the team. Anyone else types a reason, as for a restricted record: four hours, audited before the record opens, and shown to the patient with the reason. Lists show such a patient by name only. A restricted record still asks everyone. `src/server/access.ts` |
 | Lists and restricted records | The ward board shows who is in a bed and their early-warning score but not why they were admitted; the results list shows whose result waits and how serious, not the test or value. | `closedRecords()` in `src/server/access.ts` |
 | Recovery codes | Ten single-use codes for two-step sign-in, stored encrypted with the same key as the two-step secret. | `src/lib/auth/recovery.ts` |
 | Key for stored secrets | `DATA_KEY` is required in production; the server refuses to start without it. | `src/lib/env.ts` |
@@ -379,6 +380,30 @@ One independent read of the whole change (a visit after the day of death, and th
 - **A test that would fail if run in the hour after midnight**, a misplaced code comment, and a hint not tied to its field for screen readers.
 
 Left as they are, and listed in ROADMAP: results arriving by HL7, a "sample collected" tick made between a death and its confirmation, and sample times already filed when a date of death is changed. Not tested: the schedule hiding the two buttons (the server's refusal is tested).
+
+### Sixteenth review, version 1.14.0
+
+Two independent security reads: the whole change, then the fixes. Nothing critical or high. Four medium findings in the change, all fixed:
+
+- **A clinician could join any team by booking a visit.** Booking needs no chart, so a physician or nurse could book a visit under their own name (or any visit today), open the chart with no reason asked, and cancel. A visit the reader booked themself no longer counts. Database test.
+- **The recall list named medicines and overdue checks of patients outside the reader's teams.** It now shows such a patient as the desk sees them: that a visit is due. Database test.
+- **One stated reason was enough to add oneself to the team for good**, or to strike the real team. Names are now added and taken off only by a physician or nurse who is on the team; a reason opens the record for four hours and nothing more. The patient is shown who was added and taken off, by name. Database test.
+- **The setting did not reach a Docker installation**, because the compose file lists its variables one by one. Added there and to `.env.example`.
+
+Low points done: the audit row is written before the grant, so a record cannot open without its trace; the browser tests pin the setting off for the usual server.
+
+Left as they are, and listed in ROADMAP:
+
+- **The shared lists** (schedule with visit reasons, the patient inbox and its threads, the deteriorating-patients list) follow neither care-team access nor a restriction. This was so for restricted records before this change.
+- **The attending physician is matched by name.** Two accounts with the same name would both be on the team, and a name typed differently on the stay leaves the real attending to give a reason. During a stay every nurse is on the team.
+- **No screen sets the patient's own physician**, so that rule applies only to imported records.
+
+A second independent read, of those fixes, found one more medium gap and four low ones, all fixed:
+
+- **Medium: a clinician could confirm a patient's portal request to themself** and so be on the team with no reason asked, because the request was booked by the patient. Whoever confirms a request, or puts a cancelled visit back, is now recorded as having booked it. Database test.
+- **Low:** the recall list's order still hinted at when a hidden patient's medicine runs out (hidden rows now sort last); a nurse on the team only for the day could name herself for good (nobody names themself); taking a name off now deletes exactly the row that was found.
+
+Those last fixes were read by nobody independent.
 
 ## Known limits
 

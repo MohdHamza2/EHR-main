@@ -25,7 +25,8 @@ import * as act from "@/app/actions";
 import { LetterEditor } from "@/components/chart/letter-editor";
 import { DicomViewer } from "@/components/chart/dicom-viewer";
 import { speechReady } from "@/lib/ai/speech";
-import { RESTRICTED } from "@/server/access";
+import { careTeam, NOT_ON_TEAM, RESTRICTED, TEAM_REASONS, TEAM_VISIT_MONTHS } from "@/server/access";
+import { ROLE_LABEL } from "@/lib/auth/roles";
 import { freeBeds, staysOf } from "@/server/inpatient";
 import { reportsFor, unfiledHistory, unfiledResults } from "@/server/lab";
 import { REPORT_TESTS } from "@/lib/labReport";
@@ -101,11 +102,12 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
     chart = await load(() => loadChart(actor, id));
   } catch (e) {
     if (!(e instanceof AppError) || e.status !== RESTRICTED) throw e;
+    const outside = e.message === NOT_ON_TEAM;
     return (
       <div className="mx-auto max-w-xl space-y-4">
         <Link href="/patients" className="text-sm font-medium text-primary hover:underline">← Patients</Link>
-        <h1>Restricted record</h1>
-        <Callout tone="amber" title="Opening this record needs a reason">The patient or the clinic has asked for extra privacy on this record. You can open it for their care. Your name, the time and the reason you give are recorded, and the patient can see them.</Callout>
+        <h1>{outside ? "Not on this patient’s care team" : "Restricted record"}</h1>
+        <Callout tone="amber" title="Opening this record needs a reason">{outside ? "This clinic opens a chart to the patient’s care team, and you are not on it." : "The patient or the clinic has asked for extra privacy on this record."} You can open it for their care. Your name, the time and the reason you give are recorded, and the patient can see them.</Callout>
         <div className="panel">
           <ActionForm action={act.breakGlassAction.bind(null, id)} submit="Open the record">
             <div><label className="label" htmlFor="reason">Why do you need this record?</label><input id="reason" name="reason" required minLength={10} maxLength={300} className="field" placeholder="Seeing the patient in clinic today" /></div>
@@ -603,7 +605,8 @@ async function CareTab({ chart, actor }: TabProps) {
   );
 }
 
-function RecordTab({ chart, actor }: TabProps) {
+async function RecordTab({ chart, actor }: TabProps) {
+  const team = await careTeam(actor, chart.id);
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="panel space-y-3" aria-labelledby="imms">
@@ -648,6 +651,29 @@ function RecordTab({ chart, actor }: TabProps) {
           <h2 id="privacy">Extra privacy</h2>
           <p className="hint">{chart.restricted ? "This record is restricted: anyone opening it must give a reason, which is recorded and shown to the patient." : "Restrict this record for a staff member, a public figure or anyone who asks. It can still be opened for care, but only by giving a reason that is recorded and shown to the patient."}</p>
           <ActionButton action={act.setRestrictedAction.bind(null, chart.id, !chart.restricted)} confirm={chart.restricted ? "Remove the restriction from this record?" : "Restrict this record? You will be asked for a reason the next time you open it."}>{chart.restricted ? "Remove the restriction" : "Restrict this record"}</ActionButton>
+        </section>
+      )}
+
+      {team && (
+        <section className="panel space-y-3 lg:col-span-2" aria-labelledby="team">
+          <h2 id="team">Care team</h2>
+          <p className="text-sm">{team.mine ? `You open this record without giving a reason because ${TEAM_REASONS[team.mine]}.` : "You are not on this patient’s care team: you opened the record by giving a reason."}</p>
+          {team.members.length === 0 ? <Empty>Nobody is named by hand.</Empty> : (
+            <ul className="divide-y text-sm" aria-label="Named on the care team">
+              {team.members.map((m) => (
+                <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span><span className="font-medium">{m.user.name}</span> · {ROLE_LABEL[m.user.role]}{m.user.isActive ? "" : " · account closed"} <span className="hint">· added by {m.addedByName} on {formatDate(m.addedAt)}</span></span>
+                  {team.manage && <ActionButton action={act.removeFromCareTeamAction.bind(null, chart.id, m.id)} confirm={`Take ${m.user.name} off this care team?`}>Take off</ActionButton>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {team.manage && team.staff.length > 0 && (
+            <ActionForm action={act.addToCareTeamAction.bind(null, chart.id)} submit="Add to the care team">
+              <div className="max-w-sm"><label className="label" htmlFor="team-person">Person</label><select id="team-person" name="userId" required defaultValue="" className="field"><option value="" disabled>Choose a person</option>{team.staff.filter((u) => u.id !== actor.id).map((u) => <option key={u.id} value={u.id}>{u.name} · {ROLE_LABEL[u.role]}</option>)}</select></div>
+            </ActionForm>
+          )}
+          <p className="hint">On the team without being named: the patient’s own physician; the clinician of a visit in the last {TEAM_VISIT_MONTHS} months or coming up; nurses and medical assistants on the day of a visit; and, while the patient is in hospital, the nurses and the physician who admitted them or is attending. A visit you booked yourself does not count. Anyone else gives a reason to open the record, and the patient can see who did, when and why. Names are added and taken off by a physician or nurse who is on the team.</p>
         </section>
       )}
 

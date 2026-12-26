@@ -369,5 +369,5 @@ export async function systemHealth(actor: Actor) {
     db.user.count({ where: { isActive: true, role: { not: "PATIENT" }, totpEnabledAt: null } }),
     db.aiInteraction.groupBy({ by: ["task", "outcome"], where: { createdAt: { gte: week } }, _count: true, _avg: { latencyMs: true }, _sum: { ungrounded: true } }),
   ]);
-  return { ai, patients, users, byTask, twoStepRequired: env().REQUIRE_STAFF_2FA, staffWithoutTwoStep };
+  return { ai, patients, users, byTask, twoStepRequired: env().REQUIRE_STAFF_2FA, careTeamAccess: env().CARE_TEAM_ACCESS, staffWithoutTwoStep };
 }
