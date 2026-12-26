@@ -128,6 +128,8 @@ async function assertOnTeam(actor: Actor, patientId: string) {
 export async function addToCareTeam(actor: Actor, patientId: string, raw: unknown) {
   await assertOnTeam(actor, patientId);
   const { userId } = z.object({ userId: z.string().min(1, "Choose a person") }).parse(raw);
+  // being on the team for a day (a visit today, a stay on the ward) is not turned into being on it for good by one's own hand
+  if (userId === actor.id) throw new AppError("You cannot name yourself on a care team. Ask a colleague who is on it.", 400);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
   const person = await db.user.findFirst({ where: { id: userId, isActive: true, role: { in: [...CLINICAL_ROLES] } }, select: { name: true, role: true } });
   if (!person) throw new AppError("Choose a physician, a nurse or a medical assistant with an open account.", 400);
@@ -138,9 +140,9 @@ export async function addToCareTeam(actor: Actor, patientId: string, raw: unknow
 
 export async function removeFromCareTeam(actor: Actor, patientId: string, memberId: string) {
   await assertOnTeam(actor, patientId);
-  const member = await db.careTeamMember.findFirst({ where: { id: memberId, patientId }, select: { user: { select: { name: true } } } });
+  const member = await db.careTeamMember.findFirst({ where: { id: z.string().parse(memberId), patientId }, select: { id: true, user: { select: { name: true } } } });
   if (!member) throw notFound("That name is no longer on the care team.");
-  await db.careTeamMember.deleteMany({ where: { id: memberId, patientId } });
+  await db.careTeamMember.deleteMany({ where: { id: member.id } });
   await audit(actor, { type: "update", action: "careteam.remove", resourceType: "Patient", resourceId: patientId, patientId, detail: `Removed ${member.user.name}` });
 }
 

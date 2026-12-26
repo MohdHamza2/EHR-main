@@ -670,7 +670,7 @@ async function RecordTab({ chart, actor }: TabProps) {
           )}
           {team.manage && team.staff.length > 0 && (
             <ActionForm action={act.addToCareTeamAction.bind(null, chart.id)} submit="Add to the care team">
-              <div className="max-w-sm"><label className="label" htmlFor="team-person">Person</label><select id="team-person" name="userId" required defaultValue="" className="field"><option value="" disabled>Choose a person</option>{team.staff.map((u) => <option key={u.id} value={u.id}>{u.name} · {ROLE_LABEL[u.role]}</option>)}</select></div>
+              <div className="max-w-sm"><label className="label" htmlFor="team-person">Person</label><select id="team-person" name="userId" required defaultValue="" className="field"><option value="" disabled>Choose a person</option>{team.staff.filter((u) => u.id !== actor.id).map((u) => <option key={u.id} value={u.id}>{u.name} · {ROLE_LABEL[u.role]}</option>)}</select></div>
             </ActionForm>
           )}
           <p className="hint">On the team without being named: the patient’s own physician; the clinician of a visit in the last {TEAM_VISIT_MONTHS} months or coming up; nurses and medical assistants on the day of a visit; and, while the patient is in hospital, the nurses and the physician who admitted them or is attending. A visit you booked yourself does not count. Anyone else gives a reason to open the record, and the patient can see who did, when and why. Names are added and taken off by a physician or nurse who is on the team.</p>

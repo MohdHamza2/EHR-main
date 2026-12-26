@@ -114,8 +114,10 @@ export async function recallList(actor: Actor, now = new Date()) {
     };
   }).filter((r) => r.call || r.messages.length || !r.phone); // a patient who asked not to be rung and has not agreed to messages is left alone; one with no number stays, so it can be added
   const toContact = rows.filter((r) => !r.done);
-  // soonest to run out first for people who may know why; for the desk the list stays in name order, so the order says nothing about the reason
-  return { toContact: clinical ? toContact.sort((a, b) => soonest(a.patient.id) - soonest(b.patient.id)) : toContact, contacted: rows.filter((r) => r.done), capped };
+  // soonest to run out first for people who may know why; for the desk the list stays in name order, so the order says nothing about the reason.
+  // A row closed to the reader carries no date, so it sorts last with those that have none.
+  const key = (r: (typeof rows)[number]) => r.runsOut?.getTime() ?? Infinity;
+  return { toContact: clinical ? toContact.sort((a, b) => key(a) - key(b)) : toContact, contacted: rows.filter((r) => r.done), capped };
 }
 
 /** Record one call or message to a patient on the recall list. The reply carries no reason: it goes back to the browser of whoever recorded it. A patient who asked not to be rung is not rung, and a message goes only where the patient agreed to it. */

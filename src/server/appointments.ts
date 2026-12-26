@@ -139,7 +139,8 @@ export async function confirmRequest(actor: Actor, id: string, raw: unknown) {
   await alive(a.patientId, async (tx) => {
     await assertFree(i.practitionerId, start, a.durationMin, id, tx);
     // still a request: a death confirmed a moment ago has cancelled it
-    const { count } = await tx.appointment.updateMany({ where: { id, status: "REQUESTED" }, data: { start, practitionerId: i.practitionerId, status: "BOOKED" } });
+    // booked by whoever confirms it: for care-team access a visit counts as a tie only when someone else booked it
+    const { count } = await tx.appointment.updateMany({ where: { id, status: "REQUESTED" }, data: { start, practitionerId: i.practitionerId, status: "BOOKED", createdById: actor.id } });
     if (!count) throw notFound("Request not found.");
   });
   await audit(actor, { type: "update", action: "appointment.confirm", resourceType: "Appointment", resourceId: id, patientId: a.patientId });
@@ -160,7 +161,8 @@ export async function setAppointmentStatus(actor: Actor, id: string, raw: unknow
     // a cancelled or missed slot may have been given to someone else since
     if (status === "BOOKED" && now.status !== "ARRIVED") await assertFree(clinician!, now.start, now.durationMin, id, client);
     // only from the status this was decided on: a death confirmed a moment ago has cancelled the visit
-    const { count } = await client.appointment.updateMany({ where: { id, status: now.status }, data: { status } });
+    // a cancelled visit put back is booked afresh, by whoever puts it back (see confirmRequest)
+    const { count } = await client.appointment.updateMany({ where: { id, status: now.status }, data: { status, ...(now.status === "CANCELLED" ? { createdById: actor.id } : {}) } });
     if (!count) throw new AppError("This appointment was changed a moment ago. Reload the schedule and try again.", 409);
   };
   // a cancelled visit is not put back, to any status, once the record shows a death; a visit held before the death can still be marked as it went,

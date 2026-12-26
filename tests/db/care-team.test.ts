@@ -9,6 +9,7 @@ import * as ward from "@/server/inpatient";
 import { accessLog } from "@/server/portal";
 import { unacknowledgedResults } from "@/server/clinical";
 import { recallList } from "@/server/recall";
+import { confirmRequest, setAppointmentStatus } from "@/server/appointments";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
@@ -75,6 +76,18 @@ describe("care-team access", () => {
     await db.appointment.update({ where: { id: next.id }, data: { createdById: null } });
     expect(await why(doctor, p.id)).toBe("VISIT");
     await db.appointment.delete({ where: { id: next.id } });
+    // the same for a visit the patient asked for through the portal, and for a cancelled visit put back: who confirms it or puts it back has booked it
+    const asked = (day: number) => db.appointment.create({ data: { patientId: p.id, start: new Date(Date.now() + day * DAY), reason: "Review", status: "REQUESTED", createdById: "the-patient" } });
+    const on = (day: number) => ({ date: new Date(Date.now() + day * DAY).toLocaleDateString("en-CA"), time: "03:10", practitionerId: mine });
+    await confirmRequest(doctor, (await asked(8)).id, on(8));
+    expect(await why(doctor, p.id), "confirmed to herself").toBeNull();
+    const byDesk = await asked(9);
+    await confirmRequest(who.frontdesk, byDesk.id, on(9));
+    expect(await why(doctor, p.id), "confirmed by the desk").toBe("VISIT");
+    await setAppointmentStatus(who.frontdesk, byDesk.id, "CANCELLED");
+    await setAppointmentStatus(doctor, byDesk.id, "BOOKED");
+    expect(await why(doctor, p.id), "cancelled, and put back by herself").toBeNull();
+    await db.appointment.deleteMany({ where: { patientId: p.id } });
     await db.patient.update({ where: { id: p.id }, data: { primaryPhysicianId: mine } });
     expect(await why(doctor, p.id)).toBe("PRIMARY");
   });
@@ -118,6 +131,7 @@ describe("care-team access", () => {
     await expect(access.addToCareTeam(assistant, p.id, { userId: nurse.id })).rejects.toEqual(status(403));
     await expect(access.addToCareTeam(doctor, p.id, { userId: who.frontdesk.id }), "only people who read charts").rejects.toEqual(status(400));
     await expect(access.addToCareTeam(doctor, p.id, { userId: "nobody" })).rejects.toEqual(status(400));
+    await expect(access.addToCareTeam(doctor, p.id, { userId: doctor.id }), "a tie that may pass is not made lasting by one's own hand").rejects.toEqual(status(400));
     await access.addToCareTeam(doctor, p.id, { userId: nurse.id });
     await expect(access.addToCareTeam(doctor, p.id, { userId: nurse.id })).rejects.toEqual(status(409));
     await db.chartAccessGrant.deleteMany({ where: { patientId: p.id } });
@@ -129,6 +143,8 @@ describe("care-team access", () => {
     // an outsider who gave a reason cannot strike the team either
     await db.chartAccessGrant.create({ data: { patientId: p.id, userId: stranger.id, reason: "Looking in", expiresAt: new Date(Date.now() + 3600_000) } });
     await expect(access.removeFromCareTeam(stranger, p.id, team.members[0].id)).rejects.toEqual(status(403));
+    await expect(access.removeFromCareTeam(doctor, p.id, { not: "" } as unknown as string), "one name at a time, by its id").rejects.toThrow();
+    expect(await db.careTeamMember.count({ where: { patientId: p.id } })).toBe(1);
     await access.removeFromCareTeam(doctor, p.id, team.members[0].id);
     await expect(access.removeFromCareTeam(doctor, p.id, team.members[0].id)).rejects.toEqual(status(404));
     expect(await why(nurse, p.id)).toBeNull();
