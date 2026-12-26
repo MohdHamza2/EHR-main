@@ -370,6 +370,16 @@ Left as they are:
 - **The check after a death is a read before the write**, not under the lock that booking uses: an order placed in the same instant as the confirmation can get through.
 - **Not tested:** the refusal for a stay that is on a bill, and the count of doses and handovers (only a fluid entry is exercised).
 
+### Fifteenth review, version 1.13.1
+
+One independent read of the whole change (a visit after the day of death, and the time a sample was taken). Nothing of medium or higher severity. Its low points, all done:
+
+- **A result typed into the chart by hand** had no check against the date of death. It now has the same one, by the day.
+- **A blank sample time could be filed as "now" just after a death was confirmed**, because the patient was read without the lock a confirmation takes. The read is now under that lock.
+- **A test that would fail if run in the hour after midnight**, a misplaced code comment, and a hint not tied to its field for screen readers.
+
+Left as they are, and listed in ROADMAP: results arriving by HL7, a "sample collected" tick made between a death and its confirmation, and sample times already filed when a date of death is changed. Not tested: the schedule hiding the two buttons (the server's refusal is tested).
+
 ## Known limits
 
 - **The death record.** It is the clinic's own note that a patient has died, recorded by one member of staff and confirmed by another on what they were told; nothing checks it against a certificate or a registry. Until the second person acts, reminders have stopped but the portal is open and visits are booked. A clinic with one clinician and no other staff cannot confirm at all. The dates compare by the server's calendar day (`TZ`).
