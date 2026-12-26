@@ -100,25 +100,35 @@ const admitInput = z.object({
   reason: z.string().trim().min(3, "Give the reason for admission").max(300),
   diagnosis: optional(200),
   attendingName: optional(100),
+  attendingId: optional(40),
   expectedDischarge: z.preprocess((v) => v || undefined, z.coerce.date().optional()),
 });
+
+/** Physicians with an account, to choose the attending physician from when a patient is admitted. */
+export async function attendingChoices(actor: Actor) {
+  authorize(actor, "inpatient:manage");
+  return db.user.findMany({ where: { role: "PHYSICIAN", isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
 
 export async function admit(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
   await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
-  const i = admitInput.parse(raw);
+  const { attendingId: chosen, ...i } = admitInput.parse(raw);
+  // the attending by account: the physician chosen, or, as before, whoever admits when no name was given. So a stay made here always stores an account, and only a name sent in words is matched by name.
+  const attending = chosen ? await db.user.findFirst({ where: { id: chosen, role: "PHYSICIAN", isActive: true }, select: { id: true, name: true } }) : !i.attendingName ? { id: actor.id, name: actor.name } : null;
+  if (chosen && !attending) throw new AppError("Choose the attending physician from the list.", 400);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
   await assertNotDied(patientId, "they cannot be admitted");
   const bed = await db.bed.findFirst({ where: { id: i.bedId, status: "AVAILABLE", ward: { isActive: true } }, include: { ward: { select: { name: true } } } });
   if (!bed) throw new AppError("That bed is not available. Choose another.", 409);
   const stay = await db.admission.create({
-    data: { patientId, ...i, attendingName: i.attendingName ?? actor.name, admittedById: actor.id, admittedByName: actor.name, openPatientKey: patientId, openBedKey: i.bedId },
+    data: { patientId, ...i, attendingName: attending?.name ?? i.attendingName ?? actor.name, attendingId: attending?.id ?? null, admittedById: actor.id, admittedByName: actor.name, openPatientKey: patientId, openBedKey: i.bedId },
   }).catch((e) => {
     if (unique(e, "openPatientKey")) throw new AppError("This patient is already admitted. Open the current stay to move or discharge them.", 409);
     if (unique(e, "openBedKey")) throw new AppError("That bed has just been taken. Choose another.", 409);
     throw e;
   });
-  await audit(actor, { type: "create", action: "inpatient.admit", resourceType: "Admission", resourceId: stay.id, patientId, detail: `${bed.ward.name} bed ${bed.label}` });
+  await audit(actor, { type: "create", action: "inpatient.admit", resourceType: "Admission", resourceId: stay.id, patientId, detail: `${bed.ward.name} bed ${bed.label} · attending ${stay.attendingName}` });
   return stay;
 }
 

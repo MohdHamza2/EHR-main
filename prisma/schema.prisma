@@ -1418,6 +1418,7 @@ model Admission {
   reason            String
   diagnosis         String?
   attendingName     String
+  attendingId       String? // the attending physician's account, when chosen from the list; older stays have the name only
   admittedAt        DateTime  @default(now())
   admittedById      String?
   admittedByName    String
