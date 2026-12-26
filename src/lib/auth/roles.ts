@@ -32,6 +32,7 @@ export type Permission =
   | "inpatient:discharge" // write the discharge summary and end the stay
   | "wards:manage" // create wards and beds. No patient data.
   | "referrals:write"
+  | "death:confirm" // a physician or a nurse: one of the two people on every step of a death record must hold this
   | "patients:restrict" // mark a record as restricted, so opening it needs a stated reason
   | "billing:manage" // invoices and payments. No clinical data.
   | "billing:prices" // the price list
@@ -44,8 +45,8 @@ const SCHEDULING: Permission[] = ["patients:read", "patients:write", "schedule:r
 // Least privilege: administrators run the system but do not open clinical charts.
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
   ADMIN: ["patients:read", "users:manage", "users:approve", "audit:read", "knowledge:read", "wards:manage", "billing:prices", "ai:monitor"], // registration details only: no schedule, no clinical data; what the library quotes is a clinical decision, so physicians manage it
-  PHYSICIAN: [...SCHEDULING, "clinical:read", "clinical:write", "meds:prescribe", "meds:administer", "notes:write", "notes:sign", "labs:write", "labs:acknowledge", "labs:order", "users:approve", "imaging:read", "imaging:write", "imaging:report", "messages:staff", "ai:use", "fhir:read", "knowledge:read", "knowledge:manage", "inpatient:read", "inpatient:manage", "inpatient:discharge", "referrals:write", "patients:restrict", "ai:monitor"],
-  NURSE: [...SCHEDULING, "clinical:read", "clinical:write", "meds:administer", "notes:write", "labs:write", "labs:order", "imaging:read", "imaging:write", "messages:staff", "ai:use", "knowledge:read", "inpatient:read", "inpatient:manage"],
+  PHYSICIAN: [...SCHEDULING, "clinical:read", "clinical:write", "meds:prescribe", "meds:administer", "notes:write", "notes:sign", "labs:write", "labs:acknowledge", "labs:order", "users:approve", "death:confirm", "imaging:read", "imaging:write", "imaging:report", "messages:staff", "ai:use", "fhir:read", "knowledge:read", "knowledge:manage", "inpatient:read", "inpatient:manage", "inpatient:discharge", "referrals:write", "patients:restrict", "ai:monitor"],
+  NURSE: [...SCHEDULING, "clinical:read", "clinical:write", "meds:administer", "notes:write", "labs:write", "labs:order", "imaging:read", "imaging:write", "messages:staff", "ai:use", "knowledge:read", "inpatient:read", "inpatient:manage", "death:confirm"],
   MEDICAL_ASSISTANT: ["patients:read", "schedule:read", "schedule:write", "clinical:read", "clinical:write", "knowledge:read", "inpatient:read"],
   FRONT_DESK: [...SCHEDULING, "billing:manage"],
   PATIENT: ["portal:self"],

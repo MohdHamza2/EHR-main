@@ -6,6 +6,7 @@ import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
 import { BRAND } from "@/lib/brand";
 import { LOCAL_SYSTEM } from "@/lib/clinical/catalog";
+import { dayOf } from "@/lib/death";
 import { assertChartAccess } from "./access";
 
 const LOINC = "http://loinc.org";
@@ -17,7 +18,7 @@ type Resource = { resourceType: string; id: string } & Record<string, unknown>;
 async function everything(patientId: string): Promise<Resource[]> {
   const p = await db.patient.findFirst({
     where: { id: patientId, deletedAt: null },
-    include: { telecoms: true, addresses: true, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true,
+    include: { telecoms: true, addresses: true, deathRecords: { where: { outcome: "CONFIRMED", diedAt: { not: null } }, orderBy: { decidedAt: "desc" }, take: 1, select: { timeKnown: true } }, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true,
       encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true,
       imagingStudies: { include: { images: { select: { id: true, sopInstanceUid: true, instanceNumber: true } } } } },
   });
@@ -33,6 +34,8 @@ async function everything(patientId: string): Promise<Resource[]> {
       identifier: [{ system: `${LOCAL_SYSTEM.replace("/CodeSystem/observation", "")}/mrn`, value: p.mrn }, ...(p.abhaId ? [{ system: "https://healthid.ndhm.gov.in", value: p.abhaId }] : [])],
       name: [{ use: "official", family: p.lastName, given: [p.firstName] }],
       gender: p.gender.toLowerCase(), birthDate: date(p.dateOfBirth),
+      // a confirmed death only; a day alone is given as a day, never as a time nobody recorded
+      ...(p.dateOfDeath ? { deceasedDateTime: p.deathRecords[0]?.timeKnown === false ? dayOf(p.dateOfDeath) : p.dateOfDeath.toISOString() } : {}),
       telecom: p.telecoms.map((t) => ({ system: t.system.toLowerCase(), value: t.value })),
       address: p.addresses.map((a) => ({ line: [a.line1], city: a.city, state: a.state, postalCode: a.postalCode, country: a.country })),
       communication: [{ language: { coding: [{ system: "urn:ietf:bcp:47", code: p.preferredLanguage }] } }],

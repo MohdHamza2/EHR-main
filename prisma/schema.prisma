@@ -199,6 +199,7 @@ model Patient {
   noReminders             Boolean                 @default(false) // the patient asked not to be telephoned about appointments
   messageConsents         MessageConsent[]
   recallContacts          RecallContact[]
+  deathRecords            DeathRecord[]
 
   // Status
   status     PatientStatus @default(ACTIVE)
@@ -1829,4 +1830,35 @@ model LabReport {
 
   @@index([acknowledgedAt, reportedAt])
   @@index([patientId, reportedAt])
+}
+
+/// A death on the record, and each later change to it. One person records a step and a different person decides it,
+/// and at least one of the two is a physician or a nurse. A decided row is never rewritten: a change is a new row.
+model DeathRecord {
+  id        String  @id @default(cuid())
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  kind      String // DEATH | RETRACTION (the patient has not died) | DATE_CHANGE
+
+  diedAt    DateTime? // DEATH, DATE_CHANGE
+  timeKnown Boolean   @default(false) // false: only the day is known, and diedAt is noon on that day
+  source    String? // DEATH: WARD (a hospital stay ended as died) | REPORTED
+  note      String // who told the clinic and how, or why the record is being changed
+
+  requestedById       String
+  requestedByName     String
+  requestedByClinical Boolean // a physician or a nurse recorded it
+  requestedAt         DateTime @default(now())
+  openKey             String?  @unique // the patient's id while the step waits for its second person: one open step a patient
+
+  decidedById   String?
+  decidedByName String?
+  decidedAt     DateTime?
+  outcome       String? // CONFIRMED | REFUSED | WITHDRAWN
+
+  closedUserIds     String[] // DEATH confirmed: the portal accounts it closed, so taking the death back reopens exactly those
+  cancelledVisitIds String[] // DEATH confirmed: the visits it cancelled, listed for rebooking if the death is taken back
+
+  @@index([patientId, requestedAt])
+  @@index([decidedAt])
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
@@ -92,9 +93,9 @@ export async function listPractitioners(actor: Actor) {
   return db.practitioner.findMany({ where: { active: true }, orderBy: { lastName: "asc" }, select: { id: true, firstName: true, lastName: true, prefix: true, specialty: true } });
 }
 
-async function assertFree(practitionerId: string, start: Date, durationMin: number, ignoreId?: string) {
+async function assertFree(practitionerId: string, start: Date, durationMin: number, ignoreId?: string, client: Prisma.TransactionClient = db) {
   const end = start.getTime() + durationMin * MIN;
-  const nearby = await db.appointment.findMany({
+  const nearby = await client.appointment.findMany({
     where: { practitionerId, status: { in: [...LIVE] }, id: ignoreId ? { not: ignoreId } : undefined, start: { gte: new Date(start.getTime() - 240 * MIN), lt: new Date(end) } },
     select: { start: true, durationMin: true },
   });
@@ -102,13 +103,25 @@ async function assertFree(practitionerId: string, start: Date, durationMin: numb
     throw new AppError("That clinician already has an appointment at this time.", 409);
 }
 
+const DIED = "This patient is recorded as having died, so a visit cannot be booked. If that is wrong, ask for a correction on the patient's record.";
+/** Book, confirm or put back a visit in turn with a death being confirmed: the visit is either refused here or cancelled there, never neither. */
+const alive = <T>(patientId: string, change: (tx: Prisma.TransactionClient) => Promise<T>, refusal = DIED) =>
+  db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Patient" WHERE id = ${patientId} FOR UPDATE`;
+    const p = await tx.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { dateOfDeath: true } });
+    if (!p) throw notFound("Patient not found.");
+    if (p.dateOfDeath) throw new AppError(refusal, 409);
+    return change(tx);
+  });
+
 export async function bookAppointment(actor: Actor, raw: unknown) {
   authorize(actor, "schedule:write");
   const i = bookingInput.parse(raw);
   const start = new Date(`${i.date}T${i.time}:00`);
-  if (!(await db.patient.findFirst({ where: { id: i.patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
-  await assertFree(i.practitionerId, start, i.durationMin);
-  const a = await db.appointment.create({ data: { patientId: i.patientId, practitionerId: i.practitionerId, start, durationMin: i.durationMin, reason: i.reason, type: i.type, createdById: actor.id } });
+  const a = await alive(i.patientId, async (tx) => {
+    await assertFree(i.practitionerId, start, i.durationMin, undefined, tx);
+    return tx.appointment.create({ data: { patientId: i.patientId, practitionerId: i.practitionerId, start, durationMin: i.durationMin, reason: i.reason, type: i.type, createdById: actor.id } });
+  });
   await audit(actor, { type: "create", action: "appointment.book", resourceType: "Appointment", resourceId: a.id, patientId: i.patientId });
   return a;
 }
@@ -120,8 +133,12 @@ export async function confirmRequest(actor: Actor, id: string, raw: unknown) {
   const a = await db.appointment.findUnique({ where: { id } });
   if (!a || a.status !== "REQUESTED") throw notFound("Request not found.");
   const start = new Date(`${i.date}T${i.time}:00`);
-  await assertFree(i.practitionerId, start, a.durationMin, id);
-  await db.appointment.update({ where: { id }, data: { start, practitionerId: i.practitionerId, status: "BOOKED" } });
+  await alive(a.patientId, async (tx) => {
+    await assertFree(i.practitionerId, start, a.durationMin, id, tx);
+    // still a request: a death confirmed a moment ago has cancelled it
+    const { count } = await tx.appointment.updateMany({ where: { id, status: "REQUESTED" }, data: { start, practitionerId: i.practitionerId, status: "BOOKED" } });
+    if (!count) throw notFound("Request not found.");
+  });
   await audit(actor, { type: "update", action: "appointment.confirm", resourceType: "Appointment", resourceId: id, patientId: a.patientId });
 }
 
@@ -130,8 +147,16 @@ const statusInput = z.enum(["BOOKED", "ARRIVED", "FULFILLED", "CANCELLED", "NOSH
 export async function setAppointmentStatus(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "schedule:write");
   const status = statusInput.parse(raw);
-  const a = await db.appointment.update({ where: { id }, data: { status } });
-  await audit(actor, { type: "update", action: `appointment.${status.toLowerCase()}`, resourceType: "Appointment", resourceId: id, patientId: a.patientId });
+  const now = await db.appointment.findUnique({ where: { id }, select: { patientId: true, status: true } });
+  if (!now) throw notFound("Appointment not found.");
+  const change = async (client: Prisma.TransactionClient) => {
+    // only from the status this was decided on: a death confirmed a moment ago has cancelled the visit
+    const { count } = await client.appointment.updateMany({ where: { id, status: now.status }, data: { status } });
+    if (!count) throw new AppError("This appointment was changed a moment ago. Reload the schedule and try again.", 409);
+  };
+  // a cancelled visit is not put back, to any status, once the record shows a death; a visit held before the death can still be marked as it went
+  await (status === "BOOKED" || now.status === "CANCELLED" ? alive(now.patientId, change) : change(db));
+  await audit(actor, { type: "update", action: `appointment.${status.toLowerCase()}`, resourceType: "Appointment", resourceId: id, patientId: now.patientId });
 }
 
 // ─── Patient portal ───────────────────────────────────────────────────────────
@@ -146,8 +171,10 @@ export async function requestAppointment(actor: Actor, raw: unknown) {
   const i = requestInput.parse(raw);
   const start = new Date(`${i.date}T09:00:00`); // preferred day; staff set the real time on confirmation
   if (start.getTime() < Date.now() - 24 * 60 * MIN) throw new AppError("Choose a date in the future.", 400);
-  if ((await db.appointment.count({ where: { patientId, status: "REQUESTED" } })) >= 3) throw new AppError("You already have 3 requests waiting. The clinic will contact you soon.", 429);
-  const a = await db.appointment.create({ data: { patientId, start, reason: i.reason, type: i.type, status: "REQUESTED", createdById: actor.id } });
+  const a = await alive(patientId, async (tx) => {
+    if ((await tx.appointment.count({ where: { patientId, status: "REQUESTED" } })) >= 3) throw new AppError("You already have 3 requests waiting. The clinic will contact you soon.", 429);
+    return tx.appointment.create({ data: { patientId, start, reason: i.reason, type: i.type, status: "REQUESTED", createdById: actor.id } });
+  }, "Appointments cannot be requested on this account. Please contact the clinic.");
   await audit(actor, { type: "create", action: "portal.appointment.request", resourceType: "Appointment", resourceId: a.id, patientId });
 }
 

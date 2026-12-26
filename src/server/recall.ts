@@ -23,7 +23,7 @@ const RECALL_GAPS = new Set(["dm-hba1c", "bp"]);
 /** Patients the clinic may contact about a visit: alive, registered, not in a bed, record not restricted, and no visit waiting, coming up or just held. */
 const eligible = (now: Date): Prisma.PatientWhereInput => ({
   deletedAt: null, deceasedBoolean: false, dateOfDeath: null, status: "ACTIVE", restricted: false,
-  admissions: { none: { OR: [{ openPatientKey: { not: null } }, { disposition: "DIED" }] } },
+  admissions: { none: { openPatientKey: { not: null } } },
   appointments: { none: { OR: [
     { status: "REQUESTED", createdAt: { gte: new Date(now.getTime() - BOOKED_AHEAD_DAYS * DAY) } }, // a request from the portal is waiting for a slot, whatever day was asked for; one nobody answered for a month no longer counts
     { status: { in: ["BOOKED", "ARRIVED"] }, start: { gte: new Date(now.getTime() - DAY), lte: new Date(now.getTime() + BOOKED_AHEAD_DAYS * DAY) } },

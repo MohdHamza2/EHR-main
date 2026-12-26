@@ -2,7 +2,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
-import { forbidden, notFound } from "@/lib/errors";
+import { AppError, forbidden, notFound } from "@/lib/errors";
 import { identityOf } from "@/lib/ai/deidentify";
 import { aiTriage, draftReply } from "@/lib/ai/tasks";
 import { mergeTriage, prioritiesBelow, triageByRules, type Triage } from "@/lib/ai/triage";
@@ -92,6 +92,7 @@ export async function reply(actor: Actor, threadId: string, raw: unknown): Promi
   const patientId = staff ? undefined : ownPatientId(actor);
   const thread = await db.messageThread.findFirst({ where: { id: threadId, patientId } });
   if (!thread) throw notFound("Conversation not found.");
+  if (staff && (await db.patient.count({ where: { id: thread.patientId, deceasedBoolean: true } }))) throw new AppError("This patient is recorded as having died, so no message is sent to the portal.", 409);
 
   // A new patient message can make a quiet thread urgent; a reply never lowers the priority.
   const triage = staff ? undefined : triageByRules(body);
@@ -111,7 +112,9 @@ export async function reply(actor: Actor, threadId: string, raw: unknown): Promi
 export async function messagePatient(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "messages:staff");
   const i = threadInput.parse(raw);
-  if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  const p = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { deceasedBoolean: true } });
+  if (!p) throw notFound("Patient not found.");
+  if (p.deceasedBoolean) throw new AppError("This patient is recorded as having died, so no message is sent to the portal.", 409); // the family may be the ones reading it
   const thread = await db.messageThread.create({
     data: { patientId, subject: i.subject, triagedBy: "staff", messages: { create: { senderId: actor.id, senderName: actor.name, fromPatient: false, body: i.body } } },
   });

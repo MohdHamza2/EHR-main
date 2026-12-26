@@ -31,6 +31,7 @@ import * as billing from "@/server/billing";
 import * as formulary from "@/server/formulary";
 import * as abdm from "@/server/abdm";
 import * as consent from "@/server/consent";
+import * as deaths from "@/server/deaths";
 import * as recall from "@/server/recall";
 
 type S<T = unknown> = ActionState<T>;
@@ -257,6 +258,16 @@ export const confirmRequestAction = async (appointmentId: string, _: S, fd: Form
   attempt((a) => appointments.confirmRequest(a, appointmentId, fields(fd)), { revalidate: "/schedule", message: "Request confirmed." });
 export const recordReminderAction = async (appointmentId: string, _: S, fd: FormData): Promise<S> => attempt((a) => appointments.recordReminder(a, appointmentId, fields(fd)), { revalidate: "/schedule" });
 export const recordRecallAction = async (patientId: string, _: S, fd: FormData): Promise<S> => attempt((a) => recall.recordRecall(a, patientId, fields(fd)), { revalidate: "/schedule/recalls" });
+// ─── Death records ────────────────────────────────────────────────────────────
+// "/patients" as a layout: the patient's own page and the list of steps both show the result
+export const recordDeathAction = async (patientId: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await deaths.recordDeath(a, patientId, fields(fd))), { revalidate: "/patients", message: "Recorded. Reminders have stopped. A different person now has to confirm it." });
+export const correctDeathAction = async (patientId: string, _: S, fd: FormData): Promise<S> =>
+  attempt(async (a) => void (await deaths.requestDeathCorrection(a, patientId, fields(fd))), { revalidate: "/patients", message: "Asked. Nothing changes until a different person confirms it." });
+export const decideDeathAction = async (id: string, outcome: string): Promise<S> => {
+  const r = await attempt((a) => deaths.decideDeath(a, id, outcome), { revalidate: "/patients" });
+  return r.ok && r.data ? { ok: true, message: r.data.message } : { error: r.error };
+};
 export const setAppointmentStatusAction = async (appointmentId: string, status: string): Promise<S> =>
   attempt((a) => appointments.setAppointmentStatus(a, appointmentId, status), { revalidate: "/schedule" });
 

@@ -320,12 +320,42 @@ Second reviewer, reading those fixes, 9 findings, one high:
 - The order of the list told the desk who was there for a check only: the desk's list is now in name order.
 - Recording for a patient left off the list (asked not to be rung, no agreed message) said so, which revealed they were due: the reply is now the same as for a patient who is not due.
 - A portal request nobody answered kept a patient off for ever: only a request from the last 30 days counts.
-- **Left as they are, and listed in ROADMAP:** after a death is recorded, the patient's portal account stays open, future appointments are not cancelled, and the patient's status still reads "active"; the date of death is the moment the stay was ended; a death recorded in error needs the database to correct (the patient's two fields and the stay's "leaving to"). A patient seen without an appointment (a walk-in) is not known to have been seen. A patient whose sex is not recorded gets no overdue-check reason.
+- **Left as they were in 1.11.0 (the portal and visits were done in 1.12.0, see the thirteenth review):** after a death is recorded, the patient's portal account stays open, future appointments are not cancelled, and the patient's status still reads "active"; the date of death is the moment the stay was ended; a death recorded in error needs the database to correct (the patient's two fields and the stay's "leaving to"). A patient seen without an appointment (a walk-in) is not known to have been seen. A patient whose sex is not recorded gets no overdue-check reason.
 
 A third reviewer read the second set of fixes only and found nothing serious: all five hold. It asked for a missing test (the desk's name order; added) and for the limits of the ward rule to be written down (ROADMAP). The last commit adds only that test, a comment and these notes.
 
+### Thirteenth review, version 1.12.0
+
+Five independent reads of the death record: two of the whole change (one for correctness, one for security), then three in turn, each of the fixes made after the one before. None found a way for a role without `patients:write` to record or decide a step, for one person to both record and confirm, or for a patient's portal session to read any of it. The last read, of the final fixes, found nothing of medium or higher severity; its three small points are done (the first statement of the upgrade made safe to run twice, a test that depended on the time zone, a limit written down).
+
+First reads of the whole change (correctness: 8 findings, one high; security: none critical or high, 3 medium, 6 low). All fixed except where noted:
+
+- **High: a death on the ward could be passed over and then undone.** If the desk had already recorded a report, ending the stay as died opened nothing and said nothing, and refusing the desk's report then cleared the mark. A stay now cannot be ended as died while a step waits (the whole discharge is refused, and says why). Database test.
+- **Medium: the front desk could refuse a death a physician recorded**, putting a patient who died on the ward back on the reminder and recall lists. A death recorded by a physician or a nurse can be refused only by a physician or a nurse. Database test.
+- **Medium: visits could be put back after a confirmed death** by giving a portal request a time, or by setting a cancelled visit back to booked, and a booking made at the same moment as a confirmation could slip past it. Booking, confirming a request, putting a visit back and a portal request now take the same lock on the patient as the confirmation, and are refused once the record shows a death. Database test.
+- **Medium: the upgrade marked older records with no safeguard, and the screen claimed more than was done.** See the upgrade below.
+- **Low:** a death recorded on the ward had no audit entry of its own (it has one, and a confirmation's entry lists the account closed and the visits cancelled); who told the clinic could reach an administrator or travel in the portal's own data (removed from both); the list of steps showed the note and visits of a restricted record (it shows the name and the step only, as does the patient's page); identifiers from the browser were not checked to be text; a ward time of death on a day that does not exist was accepted; staff could still write to the patient through the portal (refused, for a new conversation and a reply).
+
+The next two reads, each of the fixes before it (2 medium and 6 low; then 2 medium and 5 low):
+
+- **Medium: the upgrade could skip a real death in silence**, or close the portal of a patient the record shows alive. It now does one of three things to every older record. A stay ended as died, with nothing after it: marked, portal closed, visits cancelled, one row saying what was closed, so taking it back reopens exactly that. A date of death already on the record, with nothing after it: the same. A record that contradicts itself (ended as died or given a date of death, yet admitted or seen afterwards): nothing is closed, reminders stop, the date moves off the patient onto a step, and a physician or a nurse must confirm or refuse it. Ten kinds of older record are replayed in a database test, twice, to show a second run adds nothing.
+- **Medium: one clinician could confirm a death dated before a later ward admission.** A date of death before the patient's latest admission is refused, as one before an attended visit already was: such a step can only be refused and the death recorded again with the right date. Unit and database tests.
+- **Medium: a check that could never fire.** A guard against one person holding both accounts read who opened each account; only administrators open accounts and they cannot record a death, so it was removed, and the limit is stated below.
+- **Low:** a visit's status is changed only from the status it was read at (a death confirmed in between is not overwritten); a visit booked again is no longer listed as "still cancelled"; the prompt for adding a date says that it closes the portal; the test that replays the upgrade reads the file whatever its line endings.
+
+Left as they are:
+
+- **Two staff accounts held by one person count as two people.** Staff accounts are opened by an administrator under the two-person rule of 1.5.0; nothing here checks further.
+- **Any visit status can be set from any other by a direct call** (a held visit marked "did not attend"), which lets someone with the schedule get round the check that the patient attended a visit after the date. Listed in ROADMAP.
+- **A report can be recorded again straight after it is refused.** Each attempt is in the audit trail.
+- **One person stops reminders alone**, by design: a wrong report costs a missed reminder until a second person refuses it; a wrong confirmation would close a living patient's portal, so that needs two.
+- **The audit entry is written after the change is saved**, as everywhere in the application: a crash between the two leaves the step itself (who recorded, who decided, when) but no audit line. Its detail is cut at 500 characters, so a death that cancels more than about fifteen visits lists only the first of them there; the step holds them all.
+- **An admission entered for the wrong patient blocks an earlier date of death for good**, because an admission cannot be withdrawn. Listed in ROADMAP.
+- **Open prescriptions, laboratory orders and unpaid bills are untouched** when a death is confirmed, and a stay that ended as "died" still reads so after the death is taken back.
+
 ## Known limits
 
+- **The death record.** It is the clinic's own note that a patient has died, recorded by one member of staff and confirmed by another on what they were told; nothing checks it against a certificate or a registry. Until the second person acts, reminders have stopped but the portal is open and visits are booked. A clinic with one clinician and no other staff cannot confirm at all. The dates compare by the server's calendar day (`TZ`).
 - **The recall list.** The desk learns that a patient is due a visit, which for most patients means a long-term medicine or a long-term condition; it is not told which. A message that a visit is due names nothing clinical, but its arrival on a shared phone says the patient attends the clinic, as an appointment reminder does. Overdue checks are up to five minutes old. A death is known to the system only when a hospital stay is ended as "died".
 Read these before using real data.
 

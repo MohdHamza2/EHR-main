@@ -80,8 +80,9 @@ export async function createUser(actor: Actor, raw: unknown): Promise<Issued> {
 
   let patientId: string | undefined;
   if (i.role === "PATIENT") {
-    const patient = i.mrn ? await db.patient.findFirst({ where: { mrn: i.mrn, deletedAt: null }, select: { id: true, portalUser: { select: { id: true } } } }) : null;
+    const patient = i.mrn ? await db.patient.findFirst({ where: { mrn: i.mrn, deletedAt: null }, select: { id: true, deceasedBoolean: true, portalUser: { select: { id: true } } } }) : null;
     if (!patient) throw new AppError("Enter the MRN of the patient record this portal account belongs to.", 400);
+    if (patient.deceasedBoolean) throw new AppError("This patient is recorded as having died, so no portal account is opened.", 409);
     if (patient.portalUser.length) throw new AppError("This patient already has a portal account.", 409);
     patientId = patient.id;
   }
@@ -109,6 +110,8 @@ export async function createUser(actor: Actor, raw: unknown): Promise<Issued> {
 export async function setUserActive(actor: Actor, id: string, active: boolean) {
   authorize(actor, "users:manage");
   if (id === actor.id) throw new AppError("You cannot deactivate your own account.", 400);
+  // closing the account was part of confirming the death: one administrator must not undo what two people decided
+  if (active && (await db.user.count({ where: { id, patient: { deceasedBoolean: true } } }))) throw new AppError("This account belongs to a patient recorded as having died. It reopens if that record is corrected.", 409);
   await db.user.update({ where: { id }, data: { isActive: active, sessionVersion: { increment: 1 } } });
   await audit(actor, { type: "update", action: active ? "user.activate" : "user.deactivate", resourceType: "User", resourceId: id });
 }

@@ -81,6 +81,7 @@ export default async function StayPage({ params }: { params: Promise<{ id: strin
             <div className="grid gap-3 sm:grid-cols-2">
               <div><label className="label" htmlFor="disposition">Leaving to</label><select id="disposition" name="disposition" required className="field">{Object.entries(DISPOSITIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
               <div><label className="label" htmlFor="followUp">Follow-up <span className="hint">(optional)</span></label><input id="followUp" name="followUp" maxLength={600} className="field" placeholder="Clinic review in 2 weeks" /></div>
+              <div className="sm:col-span-2"><label className="label" htmlFor="diedAt">Time of death <span className="hint">(only if the patient died; left empty, it is taken as now)</span></label><input id="diedAt" name="diedAt" type="datetime-local" className="field max-w-xs" /><p className="hint mt-1">Ending a stay as died stops reminders and messages at once. A different person then confirms the death on the patient&apos;s record, which closes the portal account and cancels booked visits.</p></div>
             </div>
           </LetterEditor>
         </section>

@@ -27,7 +27,7 @@ async function decide(actor: Actor, patientId: string, d: Decision) {
     if (!p) throw notFound("Patient not found.");
     const number = d.granted ? mobileDigits(p.telecoms[0]?.value) : null;
     if (d.granted) {
-      if (p.deceasedBoolean) throw new AppError("This patient has died, so no reminders are sent.", 409);
+      if (p.deceasedBoolean) throw new AppError(d.method === "PORTAL" ? "Reminders cannot be turned on for this account at the moment. Please contact the clinic." : "This patient has died, so no reminders are sent.", 409); // a report may be wrong, and the patient may be the one reading
       if (!number) throw new AppError("Reminders need a mobile number on the record. Add or correct it first.", 409);
       if (ageOn(p.dateOfBirth) < 18 && d.method === "PORTAL") throw new AppError("For a patient under 18, a parent or guardian agrees at the clinic's desk.", 403);
       if (ageOn(p.dateOfBirth) < 18 && !d.givenBy) throw new AppError("For a patient under 18, enter the name of the parent or guardian who agreed.", 400);
