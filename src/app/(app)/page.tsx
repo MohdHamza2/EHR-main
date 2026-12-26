@@ -9,6 +9,7 @@ import { listAppointments } from "@/server/appointments";
 import { unacknowledgedResults } from "@/server/clinical";
 import { deterioratingPatients } from "@/server/dashboard";
 import { inbox } from "@/server/messages";
+import { NOT_SHOWN } from "@/server/access";
 
 export const metadata = { title: "Today" };
 const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in the clinic's time zone
@@ -106,8 +107,8 @@ export default async function TodayPage() {
                 {urgent.map((t) => (
                   <li key={t.id} className="flex items-start justify-between gap-3 py-2">
                     <div>
-                      <Link href={`/inbox/${t.id}`} className="font-medium text-primary hover:underline">{t.patient.firstName} {t.patient.lastName}: {t.subject}</Link>
-                      <p className="hint">{t.triageReason}</p>
+                      <Link href={t.hidden ? `/patients/${t.patient.id}` : `/inbox/${t.id}`} className="font-medium text-primary hover:underline">{t.patient.firstName} {t.patient.lastName}{t.hidden ? "" : `: ${t.subject}`}</Link>
+                      <p className="hint">{t.hidden ? `${t.priority === "EMERGENCY" ? "Possible emergency: open the chart now and phone the patient. " : ""}${NOT_SHOWN}` : t.triageReason}</p>
                     </div>
                     <Pill tone={PRIORITY_TONE[t.priority]}>{t.priority.toLowerCase()}</Pill>
                   </li>

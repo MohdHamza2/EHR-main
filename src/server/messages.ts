@@ -7,17 +7,20 @@ import { identityOf } from "@/lib/ai/deidentify";
 import { aiTriage, draftReply } from "@/lib/ai/tasks";
 import { mergeTriage, prioritiesBelow, triageByRules, type Triage } from "@/lib/ai/triage";
 import { chartFacts, chartForTask } from "./chart";
-import { assertChartAccess } from "./access";
+import { assertChartAccess, closedRecords } from "./access";
 
 const threadInput = z.object({ subject: z.string().trim().min(2, "Add a subject").max(120), body: z.string().trim().min(2, "Write your message").max(4000) });
 const bodyInput = z.string().trim().min(1, "Write a message").max(4000);
 
 
-/** Open threads for staff, most urgent first, oldest first within a priority. */
+/**
+ * Open threads for staff, most urgent first, oldest first within a priority. A message from a patient whose chart the reader may not
+ * open without a reason is listed with its urgency, so none is missed; what it says needs the chart to be opened first.
+ */
 export async function inbox(actor: Actor, status: "OPEN" | "CLOSED" = "OPEN") {
   authorize(actor, "messages:staff");
   await audit(actor, { type: "read", action: "inbox.view", resourceType: "MessageThread" });
-  return db.messageThread.findMany({
+  const threads = await db.messageThread.findMany({
     where: { status, patient: { deletedAt: null } },
     orderBy: [{ priority: "desc" }, { updatedAt: "asc" }],
     take: 100,
@@ -27,6 +30,8 @@ export async function inbox(actor: Actor, status: "OPEN" | "CLOSED" = "OPEN") {
       _count: { select: { messages: { where: { fromPatient: true, readAt: null } } } },
     },
   });
+  const closed = await closedRecords(actor, threads.map((t) => t.patientId));
+  return threads.map((t) => (closed.has(t.patientId) ? { ...t, hidden: true, subject: "", triageReason: null, category: "GENERAL" as const, messages: [] as typeof t.messages } : { ...t, hidden: false }));
 }
 
 export async function ownThreads(actor: Actor) {
@@ -39,6 +44,15 @@ export async function ownThreads(actor: Actor) {
   });
 }
 
+/** Whose conversation this is, so the page can send a reader who must first give a reason to the right chart. */
+export async function threadPatient(actor: Actor, id: string) {
+  authorize(actor, "messages:staff");
+  const t = await db.messageThread.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true } });
+  if (!t) throw notFound("Conversation not found.");
+  await audit(actor, { type: "read", action: "message.thread.locate", resourceType: "MessageThread", resourceId: id, patientId: t.patientId });
+  return t.patientId;
+}
+
 /** A thread with its messages. Staff need messages:staff; a patient can only open their own. */
 export async function getThread(actor: Actor, id: string) {
   const staff = can(actor, "messages:staff");
@@ -48,6 +62,7 @@ export async function getThread(actor: Actor, id: string) {
     include: { messages: { orderBy: { createdAt: "asc" } }, patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } },
   });
   if (!thread) throw notFound("Conversation not found.");
+  if (staff) await assertChartAccess(actor, thread.patientId); // a conversation is part of the record
   await db.message.updateMany({ where: { threadId: id, fromPatient: staff, readAt: null }, data: { readAt: new Date() } });
   await audit(actor, { type: "read", action: staff ? "message.thread.view" : "portal.message.view", resourceType: "MessageThread", resourceId: id, patientId: thread.patientId });
   return thread;
@@ -92,6 +107,7 @@ export async function reply(actor: Actor, threadId: string, raw: unknown): Promi
   const patientId = staff ? undefined : ownPatientId(actor);
   const thread = await db.messageThread.findFirst({ where: { id: threadId, patientId } });
   if (!thread) throw notFound("Conversation not found.");
+  if (staff) await assertChartAccess(actor, thread.patientId);
   if (staff && (await db.patient.count({ where: { id: thread.patientId, deceasedBoolean: true } }))) throw new AppError("This patient is recorded as having died, so no message is sent to the portal.", 409);
 
   // A new patient message can make a quiet thread urgent; a reply never lowers the priority.
@@ -114,6 +130,7 @@ export async function messagePatient(actor: Actor, patientId: string, raw: unkno
   const i = threadInput.parse(raw);
   const p = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { deceasedBoolean: true } });
   if (!p) throw notFound("Patient not found.");
+  await assertChartAccess(actor, patientId);
   if (p.deceasedBoolean) throw new AppError("This patient is recorded as having died, so no message is sent to the portal.", 409); // the family may be the ones reading it
   const thread = await db.messageThread.create({
     data: { patientId, subject: i.subject, triagedBy: "staff", messages: { create: { senderId: actor.id, senderName: actor.name, fromPatient: false, body: i.body } } },
@@ -125,7 +142,10 @@ export async function messagePatient(actor: Actor, patientId: string, raw: unkno
 export async function setThreadStatus(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "messages:staff");
   const status = z.enum(["OPEN", "CLOSED"]).parse(raw);
-  const t = await db.messageThread.update({ where: { id }, data: { status } });
+  const t = await db.messageThread.findUnique({ where: { id }, select: { patientId: true } });
+  if (!t) throw notFound("Conversation not found.");
+  await assertChartAccess(actor, t.patientId);
+  await db.messageThread.update({ where: { id }, data: { status } });
   await audit(actor, { type: "update", action: `message.thread.${status.toLowerCase()}`, resourceType: "MessageThread", resourceId: id, patientId: t.patientId });
 }
 

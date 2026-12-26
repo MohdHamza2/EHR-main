@@ -8,14 +8,21 @@ import { ReplyBox } from "@/components/reply-box";
 import { ThreadView } from "@/components/thread-view";
 import { Callout, Pill, PRIORITY_TONE } from "@/components/tone";
 import { replyAction, setThreadStatusAction, suggestReplyAction } from "@/app/actions";
-import { getThread } from "@/server/messages";
+import { getThread, threadPatient } from "@/server/messages";
+import { RESTRICTED } from "@/server/access";
 
 export const metadata = { title: "Conversation" };
 
 export default async function ThreadPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const actor = await requireUser();
-  const thread = await getThread(actor, id).catch((e) => { if (e instanceof AppError && e.status === 404) notFound(); throw e; });
+  const thread = await getThread(actor, id).catch((e) => { if (e instanceof AppError && e.status === 404) notFound(); if (e instanceof AppError && e.status === RESTRICTED) return null; throw e; });
+  if (!thread) return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <Link href="/inbox" className="text-sm font-medium text-primary hover:underline">← Inbox</Link>
+      <Callout tone="amber" title="This conversation needs the chart opened first">A conversation is part of the patient’s record, and this record opens to you only with a stated reason. <Link href={`/patients/${await threadPatient(actor, id)}`} className="font-medium text-primary hover:underline">Open the patient’s chart</Link>, give the reason, and come back to this page.</Callout>
+    </div>
+  );
   const canDraft = can(actor, "ai:use") && can(actor, "clinical:read");
   return (
     <div className="mx-auto max-w-3xl space-y-4">

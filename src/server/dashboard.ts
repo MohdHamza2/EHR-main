@@ -6,7 +6,11 @@ import { toScoreInput, toVitalSets } from "./chart";
 
 const DAY = 24 * 3600 * 1000;
 
-/** Patients whose most recent vitals (last 24 h) score NEWS2 5 or more, or 3 in a single parameter. */
+/**
+ * Patients whose most recent vitals (last 24 h) score NEWS2 5 or more, or 3 in a single parameter.
+ * Every clinician sees every name here, also for a restricted record or a patient outside their care teams: the list carries a name and
+ * the early-warning score and nothing else, and its whole purpose is that a sick patient is not missed. The vitals need the chart.
+ */
 export async function deterioratingPatients(actor: Actor) {
   authorize(actor, "clinical:read");
   await audit(actor, { type: "read", action: "deterioration.worklist.view", resourceType: "Observation" });
