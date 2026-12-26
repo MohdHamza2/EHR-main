@@ -2,25 +2,28 @@ import { describe, expect, it } from "vitest";
 import { consentState, messageLink, mobileDigits, reminderText } from "./patient-messages";
 
 describe("mobileDigits", () => {
-  it("reads Indian mobiles however they are typed", () => {
-    for (const v of ["98765 43210", "9876543210", "987 654 3210", "09876543210", "098765 43210", "0 98765 43210", "+91 98765-43210", "+919876543210", "919876543210", "91-98765 43210", "(+91) 9876543210", "0091 98765 43210", "+91 (0)98765 43210"])
-      expect(mobileDigits(v), v).toBe("919876543210");
+  const each = (values: (string | null | undefined)[], expected: string | null) => { for (const v of values) expect(mobileDigits(v), String(v)).toBe(expected); };
+  it("reads Indian mobiles however they are typed", () => each([
+    "98765 43210", "9876543210", "987 654 3210", "98765-43210", "09876543210", "098765 43210", "0 98765 43210", "+91 98765-43210", "+919876543210", "+ 91 98765 43210",
+    "919876543210", "91 9876543210", "91-98765 43210", "(+91) 9876543210", "+91 (0)98765 43210", "+91 0 98765 43210", "0091 98765 43210",
+  ], "919876543210"));
+  it("keeps a foreign number of eleven or more digits exactly as typed, without the 0 that is not dialled from abroad", () => {
+    each(["+1 415 555 0100", "+1 (415) 555-0100", "001 415 555 0100", "+1 415 555 (0)100"], "14155550100");
+    each(["0044 7700 900123", "+44 (0)7700 900123", "+44 7700 900123"], "447700900123");
+    expect(mobileDigits("+971 50 123 4567")).toBe("971501234567");
+    expect(mobileDigits("+86 138 0013 8000")).toBe("8613800138000");
   });
-  it("keeps a foreign number written with its country code, without the 0 that is not dialled from abroad", () => {
-    expect(mobileDigits("+1 415 555 0100")).toBe("14155550100");
-    expect(mobileDigits("0044 7700 900123")).toBe("447700900123");
-    expect(mobileDigits("+44 (0)7700 900123")).toBe("447700900123");
-    expect(mobileDigits("+65 8123 4567"), "ten digits like an Indian mobile, but the country code stands apart").toBe("6581234567");
-  });
-  it("refuses landlines, short numbers and nothing", () => {
-    for (const v of ["040 2345 6789", "080 2345 6789", "080 2345 - 6789", "(079) 2345-6789", "80 2345 6789", "+91 80 2345 6789", "+91-79-2345-6789", "91 80 2345 6789", "+91 40 2345 6789", "12345", "5876543210", "", null, undefined, "+12"])
-      expect(mobileDigits(v), String(v)).toBeNull();
-  });
-  it("refuses a number that could be read two ways rather than guess", () => {
-    for (const v of ["+98765 43210", "+9876543210"]) expect(mobileDigits(v), `${v}: the 91 was forgotten, this is not a number in country 98`).toBeNull();
-    expect(mobileDigits("0065 81234567".replace(" ", "")), "Singapore run together, or an Indian mobile: unclear").toBeNull();
-    expect(mobileDigits("+91 91 98765 43210"), "too long for India").toBeNull();
-  });
+  it("refuses a landline where the typing shows one", () => each([
+    "040 2345 6789", "080 2345 6789", "080 2345 - 6789", "(079) 2345-6789", "(080)23456789", "080(2345)6789", "011-23456789", "80 2345 6789", "0 80 2345 6789",
+    "+91 80 2345 6789", "+91-79-2345-6789", "+91(80)23456789", "+91 0 80 2345 6789", "91 80 2345 6789", "+91 40 2345 6789", "+91 11 2345 6789",
+  ], null));
+  it("never turns a mistyped number into someone else's: the 91 forgotten after a +, however it is spaced", () => each([
+    "+98765 43210", "+9876543210", "+987 654 3210", "+987-654-3210", "+98 765 43210", "00987 654 3210", "0065 8123 4567", "+65 8123 4567",
+  ], null));
+  it("refuses a country code that starts with 0, a wrong length, and anything that is not a number", () => each([
+    "+0 98765 43210", "+09876543210", "000 98765 43210", "+0091 98765 43210", "++91 98765 43210", "+91 91 98765 43210", "+91 98765 4321", "+91 98765 432100", "971501234567",
+    "Tel: +65 8123 4567", "\u202a+91 98765 43210", "+1 415 555 0100 ext 12", "+1 415 555 O100", "12345", "5876543210", "00", "+12", "9".repeat(5000), "   ", "", null, undefined,
+  ], null));
 });
 
 describe("reminderText and messageLink", () => {

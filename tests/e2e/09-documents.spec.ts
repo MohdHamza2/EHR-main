@@ -191,6 +191,7 @@ test("a patient agrees to WhatsApp reminders at the desk, one is sent from the s
   expect(href).toMatch(/^https:\/\/wa\.me\/919000010001\?text=/);
   const text = decodeURIComponent(href!.split("text=")[1]);
   expect(text).toMatch(/^Sanativa Health: a reminder of your appointment on .* 1:20 am\. /i);
+  expect(text, "the right day").toContain(new Date(Date.now() + 86_400_000).toLocaleString("en-IN", { day: "numeric", month: "long" }));
   expect(text, "no name and no reason for the visit").not.toMatch(/Diabetes|Asha|Verma/);
   await expect(row.getByRole("button", { name: "Record SMS sent" })).toHaveCount(0);
   await desk.screenshot({ path: "test-results/evidence/message-reminder.png", fullPage: true });
@@ -210,14 +211,18 @@ test("a patient agrees to WhatsApp reminders at the desk, one is sent from the s
   await mine.getByRole("button", { name: "Send me reminders by SMS" }).click();
   await expect(mine.getByRole("button", { name: "Stop SMS reminders" })).toBeVisible();
   await patient.screenshot({ path: "test-results/evidence/portal-reminders.png", fullPage: true });
+  // what the desk recorded is in the patient's list of who touched the record (her own changes are not listed there)
   await patient.goto("/portal/access");
-  await expect(patient.getByText("Recorded your answer about reminders by SMS or WhatsApp").first()).toBeVisible();
+  await expect(patient.getByRole("row").filter({ hasText: "Recorded your answer about reminders by SMS or WhatsApp" }).first()).toContainText("Kavya Reddy");
   await patient.context().close();
 
   await desk.reload();
   await expect(second.getByRole("link", { name: /open WhatsApp/ }), "stopped by the patient").toHaveCount(0);
   expect(await second.getByRole("link", { name: "open SMS with the reminder for Asha Verma" }).getAttribute("href")).toMatch(/^sms:\+919000010001\?&body=Sanativa/);
-  for (const r of [row, second]) await r.getByRole("button", { name: "Cancel" }).click(); // leave her portal as the other tests expect it
+  for (const r of [row, second]) { // leave her portal as the other tests expect it, and see each cancellation land before moving on
+    await r.getByRole("button", { name: "Cancel" }).click();
+    await expect(r.getByText("cancelled", { exact: true })).toBeVisible();
+  }
   await openRecord();
   await expect(whatsapp).toContainText("does not agree in the patient portal · recorded by Asha Verma");
   await panel.getByText("Earlier answers").click();

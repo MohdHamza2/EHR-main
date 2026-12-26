@@ -15,19 +15,21 @@ const indianMobile = (d: string) => /^[6-9]\d{9}$/.test(d); // ten digits starti
 
 /**
  * A mobile number as digits with its country code, or null when it does not read as one. Ten digits are taken as Indian.
- * The digits are never rearranged into a number the patient did not give, and when a number could be read two ways the answer is null:
- * a refusal costs a retyped number, a wrong guess messages a stranger.
+ * The rule above all: never return a number other than the one typed. Whatever could be read two ways is refused,
+ * because a refusal costs a retyped number and a wrong guess messages a stranger.
+ * shortcut: a foreign number of ten digits or fewer with its country code (Singapore, +65 8123 4567) is refused, since ten digits after a + are far more often an Indian mobile with the 91 forgotten.
  * shortcut: a landline typed with no gap after its area code (08023456789), or as three digits, a gap and seven (866 234 5678), cannot be told from a mobile.
  */
 export function mobileDigits(value: string | null | undefined): string | null {
-  let t = (value ?? "").trim().replace(/^00/, "+"); // 00 is how + is dialled
-  if (/^\(?\+/.test(t)) t = t.replace("(0)", ""); // +44 (0)7700 900123: that 0 is not dialled from abroad
-  t = t.replace(/[()]/g, "").trim();
+  let t = (value ?? "").trim();
+  if (!/^[+\d\s()-]+$/.test(t)) return null; // a word, an extension, a pasted invisible character: not guessed at
+  t = t.replace(/^00/, "+") // 00 is how + is dialled
+    .replace(/^(\(?\+\d{1,3}\)?[\s-]*)\(0\)/, "$1") // +44 (0)7700 900123: that 0 is not dialled from abroad
+    .replace(/[()]/g, " ").trim(); // a bracket separates, as in (080)23456789
   const d = t.replace(/\D/g, ""), plus = t.startsWith("+");
-  // a foreign number. Ten digits that are also an Indian mobile count only when the country code stands apart (+65 8123 4567): otherwise the 91 was forgotten
-  if (plus && !d.startsWith("91")) return d.length >= 8 && d.length <= 15 && (!indianMobile(d) || /^\+\d{1,3}[\s-]/.test(t)) ? d : null;
+  if (plus && !d.startsWith("91")) return /^[1-9]\d{10,14}$/.test(d) ? d : null; // a foreign number, as typed
   const rest = plus ? t.replace(/^\+\s*91[\s-]*/, "") : d.length === 12 && d.startsWith("91") ? t.replace(/^91[\s-]*/, "") : t;
-  if (/^(0\d{2,4}|\d{2})[\s-]+\d/.test(rest)) return null; // an area code, a gap, then the number (080 2345 6789, +91 80 2345 6789): a landline
+  if (/^(0\d{2,4}|(0[\s-]+)?\d{2})[\s-]+\d/.test(rest)) return null; // an area code, a gap, then the number (080 2345 6789, +91 80 2345 6789): a landline
   const national = rest.replace(/\D/g, "").replace(/^0/, "");
   return indianMobile(national) ? "91" + national : null;
 }
