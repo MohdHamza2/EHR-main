@@ -322,7 +322,7 @@ Second reviewer, reading those fixes, 9 findings, one high:
 - A portal request nobody answered kept a patient off for ever: only a request from the last 30 days counts.
 - **Left as they are, and listed in ROADMAP:** after a death is recorded, the patient's portal account stays open, future appointments are not cancelled, and the patient's status still reads "active"; the date of death is the moment the stay was ended; a death recorded in error needs the database to correct (the patient's two fields and the stay's "leaving to"). A patient seen without an appointment (a walk-in) is not known to have been seen. A patient whose sex is not recorded gets no overdue-check reason.
 
-Nobody independent has read the second set of fixes.
+A third reviewer read the second set of fixes only and found nothing serious: all five hold. It asked for a missing test (the desk's name order; added) and for the limits of the ward rule to be written down (ROADMAP). The last commit adds only that test, a comment and these notes.
 
 ## Known limits
 

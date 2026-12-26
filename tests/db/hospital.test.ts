@@ -732,6 +732,12 @@ describe("the recall list", () => {
     expect(await clinical(), "the flu vaccine she is also due does not bring her in").toMatchObject({ reasons: ["REFILL", "CHECK"], detail: ["Metformin 500 mg tablet", "HbA1c is due"] });
     expect(JSON.stringify(await find())).not.toMatch(/HbA1c|diabetes|CHECK/i);
 
+    // the desk's list is in name order, so its order says nothing about why; people who may read the chart get the soonest first
+    const other = await db.patient.create({ data: { mrn: "SHRECALL0002", firstName: "Anil", lastName: "Aab", dateOfBirth: new Date("1960-01-01"), gender: "MALE", telecoms: { create: { system: "PHONE", value: "+91 90000 10078", isPrimary: true } } } });
+    await db.medicationRequest.create({ data: { patientId: other.id, medicationCode: "amlodipine 5 mg tablet", medicationDisplay: "Amlodipine 5 mg tablet", authoredOn: ago(25), durationDays: 30 } }); // runs out after hers
+    const order = async (actor: Actor) => (await recall.recallList(actor)).toContact.map((r) => r.patient.id).filter((id) => id === p.id || id === other.id);
+    expect([await order(who.frontdesk), await order(who["nurse.priya"])]).toEqual([[other.id, p.id], [p.id, other.id]]);
+    await db.patient.update({ where: { id: other.id }, data: { deletedAt: new Date() } });
     // who may record, and what
     for (const actor of outsiders) await expect(recall.recordRecall(actor, p.id, { outcome: "REACHED" })).rejects.toEqual(status(403));
     await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "EMAIL" })).rejects.toThrow();

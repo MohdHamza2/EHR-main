@@ -65,6 +65,7 @@ async function due(now: Date, only?: string[]) {
     [...new Set((o.genericName ? o.genericName.split(/[+/,]/) : [o.medicationDisplay]).flatMap(ingredients))].sort().join("+") || o.medicationCode;
   // an order written during a hospital stay, given on the ward and never handed over at the pharmacy was not a supply to take home.
   // A medicine the patient already took at home stays, even when the ward charted a dose of it
+  // shortcut: a long-term medicine started on the ward and continued at home on the same order, bought outside, is not seen as running out; and an order written before the bed was assigned counts as a home supply. Link a prescription to its stay and mark discharge medicines when wards use this list
   const taken = orders.filter((o) => o.dispenses.length || !o.administrations[0] || o.authoredOn < o.administrations[0].admission.admittedAt);
   const supplies = taken.map((o) => ({ patientId: o.patientId, medicine: o.medicationDisplay, key: contains(o), durationDays: o.durationDays, start: o.dispenses[0]?.dispensedAt ?? o.authoredOn }));
   for (const [id, refills] of refillsDue(supplies, now)) at(id).refills = refills;
