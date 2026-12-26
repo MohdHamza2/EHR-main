@@ -397,6 +397,11 @@ test("a stay entered for the wrong patient is withdrawn and the bed is free at o
   const row = desk.getByRole("listitem").filter({ hasText: "Wrong click check" });
   const press = (name: string) => row.getByRole("button", { name, exact: true }).click();
   await press("Arrived");
+  // an arrived visit has the most buttons: the row still fits a phone
+  await expect(row.getByRole("button", { name: "Not arrived", exact: true })).toBeVisible();
+  await desk.setViewportSize({ width: 375, height: 812 });
+  expect(await desk.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), "sideways scrolling on a phone").toBeLessThanOrEqual(1);
+  await desk.setViewportSize({ width: 1280, height: 720 });
   await press("Not arrived");
   await press("No-show");
   await press("Undo no-show");

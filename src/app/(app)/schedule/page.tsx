@@ -74,7 +74,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
                   <Link href={`/patients/${a.patient.id}`} className="font-medium text-primary hover:underline">{a.patient.firstName} {a.patient.lastName}</Link>
                   <p className="hint">{a.reason} · {a.durationMin} min{a.type === "TELEHEALTH" ? " · video visit" : ""}{a.practitioner ? ` · ${a.practitioner.prefix ?? ""} ${a.practitioner.lastName}` : ""}</p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Pill tone={STATUS_TONE[a.status]}>{a.status === "NOSHOW" ? "no-show" : a.status.toLowerCase()}</Pill>
                   {write && a.status !== "REQUESTED" && VISIT_STEPS[a.status]?.filter(([status]) => status !== "BOOKED" || a.practitionerId).map(([status, label]) => <ActionButton key={status} action={setAppointmentStatusAction.bind(null, a.id, status)}>{label}</ActionButton>)}
                 </div>
