@@ -4,9 +4,10 @@ import { afterDeath } from "@/lib/death";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
+import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { MESSAGE_CHANNELS, mobileDigits } from "@/lib/patient-messages";
+import { closedRecords, NOT_SHOWN } from "./access";
 
 const MIN = 60_000;
 const LIVE = ["REQUESTED", "BOOKED", "ARRIVED"] as const;
@@ -29,11 +30,22 @@ export const dayBounds = (day: string) => {
   return { from, to: new Date(from.getTime() + 24 * 60 * MIN) };
 };
 
+/**
+ * The reason for a visit is clinical: a clinician who may not open the chart without a reason does not read it off the schedule.
+ * The desk, which books the visit and wrote the reason down, still sees it.
+ */
+async function veilReasons<T extends { patientId: string; reason: string; reminders?: { note: string | null }[] }>(actor: Actor, rows: T[]): Promise<T[]> {
+  if (!can(actor, "clinical:read")) return rows;
+  const closed = await closedRecords(actor, rows.map((r) => r.patientId));
+  // the note on a reminder call is free text too ("says the pain is worse")
+  return rows.map((r) => (closed.has(r.patientId) ? { ...r, reason: NOT_SHOWN, ...(r.reminders ? { reminders: r.reminders.map((x) => ({ ...x, note: null })) } : {}) } : r));
+}
+
 export async function listAppointments(actor: Actor, day: string) {
   authorize(actor, "schedule:read");
   const { from, to } = dayBounds(day);
   await audit(actor, { type: "read", action: "schedule.view", resourceType: "Appointment", detail: day });
-  return db.appointment.findMany({
+  return veilReasons(actor, await db.appointment.findMany({
     where: { start: { gte: from, lt: to }, patient: { deletedAt: null } },
     orderBy: { start: "asc" },
     include: {
@@ -41,7 +53,7 @@ export async function listAppointments(actor: Actor, day: string) {
       practitioner: { select: { id: true, firstName: true, lastName: true, prefix: true } },
       reminders: { orderBy: { at: "asc" }, select: { outcome: true, note: true, byName: true, at: true } },
     },
-  });
+  }));
 }
 
 // ─── Reminders ────────────────────────────────────────────────────────────────
@@ -87,7 +99,7 @@ export async function recordReminder(actor: Actor, id: string, raw: unknown) {
 export async function pendingRequests(actor: Actor) {
   authorize(actor, "schedule:read");
   await audit(actor, { type: "read", action: "schedule.requests.view", resourceType: "Appointment" });
-  return db.appointment.findMany({ where: { status: "REQUESTED", patient: { deletedAt: null } }, orderBy: { createdAt: "asc" }, take: 50, include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } });
+  return veilReasons(actor, await db.appointment.findMany({ where: { status: "REQUESTED", patient: { deletedAt: null } }, orderBy: { createdAt: "asc" }, take: 50, include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } }));
 }
 
 export async function listPractitioners(actor: Actor) {

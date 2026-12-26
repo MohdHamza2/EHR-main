@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth/session";
 import { formatDateTime, truncate } from "@/lib/utils";
 import { Empty, Pill, PRIORITY_TONE } from "@/components/tone";
 import { inbox } from "@/server/messages";
+import { NOT_SHOWN } from "@/server/access";
 
 export const metadata = { title: "Inbox" };
 
@@ -25,12 +26,12 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
             {threads.map((t) => (
               <li key={t.id} className="flex items-start justify-between gap-3 py-3">
                 <div className="min-w-0">
-                  <Link href={`/inbox/${t.id}`} className="font-medium text-primary hover:underline">{t.patient.firstName} {t.patient.lastName}: {t.subject}</Link>
+                  <Link href={t.hidden ? `/patients/${t.patient.id}` : `/inbox/${t.id}`} className="font-medium text-primary hover:underline">{t.patient.firstName} {t.patient.lastName}{t.hidden ? "" : `: ${t.subject}`}</Link>
                   {t._count.messages > 0 && <Pill tone="blue" className="ml-2">{t._count.messages} new</Pill>}
-                  <p className="truncate text-sm">{truncate(t.messages[0]?.body ?? "", 140)}</p>
-                  <p className="hint text-xs">{t.triageReason} · {formatDateTime(t.updatedAt)}</p>
+                  {t.hidden ? <p className="text-sm">{t.priority === "EMERGENCY" ? "Possible emergency: open the chart now and phone the patient. " : ""}{NOT_SHOWN}, then come back to this message.</p> : <p className="truncate text-sm">{truncate(t.messages[0]?.body ?? "", 140)}</p>}
+                  <p className="hint text-xs">{t.hidden || !t.triageReason ? "" : `${t.triageReason} · `}{formatDateTime(t.updatedAt)}</p>
                 </div>
-                <div className="flex shrink-0 flex-col items-end gap-1"><Pill tone={PRIORITY_TONE[t.priority]}>{t.priority.toLowerCase()}</Pill><Pill>{t.category.toLowerCase()}</Pill></div>
+                <div className="flex shrink-0 flex-col items-end gap-1"><Pill tone={PRIORITY_TONE[t.priority]}>{t.priority.toLowerCase()}</Pill>{!t.hidden && <Pill>{t.category.toLowerCase()}</Pill>}</div>
               </li>
             ))}
           </ul>

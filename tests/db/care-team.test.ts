@@ -9,7 +9,8 @@ import * as ward from "@/server/inpatient";
 import { accessLog } from "@/server/portal";
 import { unacknowledgedResults } from "@/server/clinical";
 import { recallList } from "@/server/recall";
-import { confirmRequest, setAppointmentStatus } from "@/server/appointments";
+import { confirmRequest, listAppointments, pendingRequests, setAppointmentStatus } from "@/server/appointments";
+import { getThread, inbox, messagePatient, reply, setThreadStatus } from "@/server/messages";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
@@ -171,10 +172,117 @@ describe("care-team access", () => {
     expect(await due(stranger)).toMatchObject({ reasons: undefined, runsOut: undefined, detail: undefined });
   });
 
+  it("matches the attending physician of a stay by the account chosen at admission, and by name only for a stay with no account stored", async () => {
+    const p = await patient(), q = await patient(), doctor = who["dr.rao"], nurse = who["nurse.priya"];
+    await ward.createWard(who.admin, { name: "Roster Test Ward", kind: "GENERAL", beds: 2 });
+    const beds = (await ward.freeBeds(nurse)).filter((b) => b.label.startsWith("Roster Test Ward"));
+    expect((await ward.attendingChoices(nurse)).map((u) => u.id)).toEqual(expect.arrayContaining([doctor.id]));
+    expect((await ward.attendingChoices(nurse)).map((u) => u.id)).not.toContain(nurse.id);
+    await expect(ward.attendingChoices(who.frontdesk)).rejects.toEqual(status(403));
+    await access.breakGlass(nurse, p.id, { reason: "Admitting from the emergency room" });
+    await expect(ward.admit(nurse, p.id, { bedId: beds[0].id, reason: "Pneumonia, for IV antibiotics", attendingId: nurse.id }), "a physician's account").rejects.toEqual(status(400));
+    const stay = await ward.admit(nurse, p.id, { bedId: beds[0].id, reason: "Pneumonia, for IV antibiotics", attendingId: doctor.id });
+    const stored = (id: string) => db.admission.findUnique({ where: { id }, select: { attendingId: true, attendingName: true } });
+    expect(await stored(stay.id)).toEqual({ attendingId: doctor.id, attendingName: doctor.name });
+    expect(await why(doctor, p.id)).toBe("WARD");
+    // a namesake is not the attending once the account is stored; a stay from before it was stored is still matched by the name on it
+    const namesake: Actor = { ...stranger, id: "team-test-namesake", name: doctor.name };
+    expect(await why(namesake, p.id)).toBeNull();
+    await db.admission.update({ where: { id: stay.id }, data: { attendingId: null } });
+    expect(await why(namesake, p.id)).toBe("WARD");
+    // whoever admits is stored as the attending when nobody is chosen, so a stay made here is never matched by name; the trace names the attending
+    await access.breakGlass(nurse, q.id, { reason: "Admitting from the outpatient clinic" });
+    const second = await ward.admit(nurse, q.id, { bedId: beds[1].id, reason: "Cellulitis, for IV antibiotics" });
+    expect(await stored(second.id)).toEqual({ attendingId: nurse.id, attendingName: nurse.name });
+    expect(await why({ ...stranger, id: "team-test-namesake-2", name: nurse.name }, q.id), "a physician who shares the nurse's name").toBeNull();
+    expect((await db.auditEvent.findFirst({ where: { action: "inpatient.admit", resourceId: stay.id }, select: { outcomeDescription: true } }))?.outcomeDescription).toContain(`attending ${doctor.name}`);
+  });
+
+  it("lets the desk, or a clinician on the team for a colleague, record the patient's own physician; nobody names themself; the patient sees it", async () => {
+    const p = await patient(), doctor = who["dr.rao"], nurse = who["nurse.priya"], mine = doctor.practitionerId!;
+    const own = async () => (await db.patient.findUniqueOrThrow({ where: { id: p.id }, select: { primaryPhysicianId: true } })).primaryPhysicianId;
+    await expect(access.setOwnPhysician(doctor, p.id, { practitionerId: mine }), "not without opening the chart").rejects.toEqual(status(access.RESTRICTED));
+    await access.breakGlass(doctor, p.id, { reason: "Reviewing a referral letter" });
+    await expect(access.setOwnPhysician(doctor, p.id, { practitionerId: mine }), "a reason is not the team").rejects.toEqual(status(403));
+    await expect(access.setOwnPhysician(who.pharmacy, p.id, { practitionerId: mine })).rejects.toEqual(status(403));
+    await expect(access.setOwnPhysician(who.frontdesk, p.id, { practitionerId: "nobody" })).rejects.toEqual(status(400));
+    expect(await own()).toBeNull();
+    await access.setOwnPhysician(who.frontdesk, p.id, { practitionerId: mine });
+    await db.chartAccessGrant.deleteMany({ where: { patientId: p.id } });
+    expect([await own(), await why(doctor, p.id)]).toEqual([mine, "PRIMARY"]);
+    // a nurse on the team for today's visit may change it; the physician, still on the team by that visit, may not name herself
+    const noon = new Date(); noon.setHours(12, 0, 0, 0);
+    await visit(p.id, mine, noon);
+    await access.setOwnPhysician(nurse, p.id, { practitionerId: "" });
+    expect([await own(), await why(doctor, p.id)]).toEqual([null, "VISIT"]);
+    await expect(access.setOwnPhysician(doctor, p.id, { practitionerId: mine }), "not herself").rejects.toEqual(status(400));
+    expect(await own()).toBeNull();
+    const seen = await accessLog({ id: "the-patient", name: "Team Check", role: "PATIENT", patientId: p.id });
+    expect(seen.some((e) => e.action === "patient.own-physician.set" && e.reason?.includes("Rao")), "by name").toBe(true);
+    // a restricted record: a clinician needs a stated reason first; the desk, which cannot give one, still keeps this registration detail
+    await db.chartAccessGrant.deleteMany({ where: { patientId: p.id } });
+    await db.patient.update({ where: { id: p.id }, data: { restricted: true } });
+    await expect(access.setOwnPhysician(nurse, p.id, { practitionerId: mine })).rejects.toEqual(status(access.RESTRICTED));
+    await access.setOwnPhysician(who.frontdesk, p.id, { practitionerId: mine });
+    expect(await own()).toBe(mine);
+    await expect(access.assertChartAccess(doctor, p.id), "being her own physician does not open a restricted record").rejects.toEqual(status(access.RESTRICTED));
+    await db.patient.update({ where: { id: p.id }, data: { restricted: false, primaryPhysicianId: null } });
+    // a clinic that does not use care-team access: a physician records herself
+    setting.CARE_TEAM_ACCESS = false;
+    try { await access.setOwnPhysician(doctor, p.id, { practitionerId: mine }); expect(await own()).toBe(mine); } finally { setting.CARE_TEAM_ACCESS = true; }
+  });
+
+  it("hides the reason for a visit and what a message says from a clinician outside the team; the desk and the urgency are untouched", async () => {
+    const p = await patient(), doctor = who["dr.rao"], nurse = who["nurse.priya"];
+    const day = new Date(Date.now() + 40 * DAY); day.setHours(3, 30, 0, 0);
+    const booked = await db.appointment.create({ data: { patientId: p.id, start: day, reason: "Lump in the breast", status: "BOOKED", createdById: who.frontdesk.id } });
+    const asked = await db.appointment.create({ data: { patientId: p.id, start: new Date(day.getTime() + DAY), reason: "A private matter", status: "REQUESTED", createdById: "the-patient" } });
+    await db.appointmentReminder.create({ data: { appointmentId: booked.id, outcome: "REACHED", note: "Says the lump is growing", byId: who.frontdesk.id, byName: who.frontdesk.name } });
+    const row0 = async (actor: Actor) => (await listAppointments(actor, day.toLocaleDateString("en-CA"))).find((a) => a.id === booked.id);
+    const onSchedule = async (actor: Actor) => (await row0(actor))?.reason;
+    const request = async (actor: Actor) => (await pendingRequests(actor)).find((a) => a.id === asked.id)?.reason;
+    expect([await onSchedule(who.frontdesk), await onSchedule(doctor)]).toEqual(["Lump in the breast", access.NOT_SHOWN]);
+    expect([(await row0(who.frontdesk))?.reminders[0].note, (await row0(doctor))?.reminders[0]], "the note on a reminder call").toEqual(["Says the lump is growing", expect.objectContaining({ note: null, outcome: "REACHED" })]);
+    expect([await request(who.frontdesk), await request(nurse)]).toEqual(["A private matter", access.NOT_SHOWN]);
+
+    const t = await db.messageThread.create({ data: { patientId: p.id, subject: "Chest pain since morning", priority: "URGENT", category: "SYMPTOM", triageReason: "Mentions chest pain", triagedBy: "rules", messages: { create: { senderId: "the-patient", senderName: "Team Check", fromPatient: true, body: "It hurts when I breathe in" } } } });
+    const row = async (actor: Actor) => (await inbox(actor)).find((x) => x.id === t.id);
+    expect(await row(doctor), "listed with its urgency, so it is not missed").toMatchObject({ hidden: true, priority: "URGENT", subject: "", triageReason: null, category: "GENERAL", messages: [] });
+    expect(JSON.stringify(await row(doctor))).not.toMatch(/chest|breathe/i);
+    await expect(getThread(doctor, t.id)).rejects.toEqual(status(access.RESTRICTED));
+    expect(await db.message.count({ where: { threadId: t.id, readAt: null } }), "a refused reader does not mark it as read").toBe(1);
+    expect(await (await import("@/server/messages")).threadPatient(doctor, t.id), "the page can still point to the chart").toBe(p.id);
+    await expect(reply(doctor, t.id, "Please come in today")).rejects.toEqual(status(access.RESTRICTED));
+    await expect(setThreadStatus(doctor, t.id, "CLOSED")).rejects.toEqual(status(access.RESTRICTED));
+    await expect(messagePatient(doctor, p.id, { subject: "Your result", body: "All normal" })).rejects.toEqual(status(access.RESTRICTED));
+    // the patient reads and answers her own conversation as before
+    const her: Actor = { id: "the-patient", name: "Team Check", role: "PATIENT", patientId: p.id };
+    expect((await getThread(her, t.id)).messages).toHaveLength(1);
+    await reply(her, t.id, "It is getting worse");
+    expect(await row(doctor)).toMatchObject({ hidden: true, messages: [] });
+
+    await access.breakGlass(doctor, p.id, { reason: "Answering her urgent message" });
+    expect(await row(doctor)).toMatchObject({ hidden: false, subject: "Chest pain since morning", category: "SYMPTOM", triageReason: "Mentions chest pain" });
+    expect((await getThread(doctor, t.id)).messages).toHaveLength(2);
+    await reply(doctor, t.id, "Please come in today");
+    await setThreadStatus(doctor, t.id, "CLOSED");
+    expect([await onSchedule(doctor), await request(nurse)]).toEqual(["Lump in the breast", access.NOT_SHOWN]);
+  });
+
   it("changes nothing while the clinic does not use it", async () => {
     setting.CARE_TEAM_ACCESS = false;
     try {
       const p = await patient();
+      const day = new Date(Date.now() + 41 * DAY); day.setHours(3, 30, 0, 0);
+      const booked = await db.appointment.create({ data: { patientId: p.id, start: day, reason: "Knee pain", status: "BOOKED", createdById: who.frontdesk.id } });
+      const onSchedule = async (actor: Actor) => (await listAppointments(actor, day.toLocaleDateString("en-CA"))).find((a) => a.id === booked.id)?.reason;
+      expect(await onSchedule(stranger)).toBe("Knee pain");
+      // a restricted record is the one case that does change: its visit reason needs a stated reason from a clinician, as the chart does
+      await db.patient.update({ where: { id: p.id }, data: { restricted: true } });
+      expect([await onSchedule(stranger), await onSchedule(who.frontdesk)]).toEqual([access.NOT_SHOWN, "Knee pain"]);
+      const t = await db.messageThread.create({ data: { patientId: p.id, subject: "About my knee", triagedBy: "rules", messages: { create: { senderId: "the-patient", senderName: "Team Check", fromPatient: true, body: "Still swollen" } } } });
+      expect((await inbox(who["dr.rao"])).find((x) => x.id === t.id), "and so does what its messages say").toMatchObject({ hidden: true, subject: "", messages: [] });
+      await db.patient.update({ where: { id: p.id }, data: { restricted: false } });
       await expect(access.assertChartAccess(stranger, p.id)).resolves.toBeUndefined();
       expect(await access.closedRecords(stranger, [p.id])).toEqual(new Set());
       expect(await access.careTeam(stranger, p.id)).toBeNull();

@@ -194,6 +194,7 @@ export const closeReferralAction = async (id: string, referralId: string, _: S, 
 export const breakGlassAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => access.breakGlass(a, id, fields(fd)), { revalidate: care(id) });
 export const setRestrictedAction = async (id: string, restricted: boolean): Promise<S> => attempt((a) => access.setRestricted(a, id, restricted), { revalidate: care(id) });
 export const addToCareTeamAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => access.addToCareTeam(a, id, fields(fd)), { revalidate: care(id), message: "Added to the care team." });
+export const setOwnPhysicianAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => access.setOwnPhysician(a, id, fields(fd)), { revalidate: care(id), message: "Own physician saved." });
 export const removeFromCareTeamAction = async (id: string, memberId: string): Promise<S> => attempt((a) => access.removeFromCareTeam(a, id, memberId), { revalidate: care(id) });
 export const rateAiAction = async (id: string, rating: "useful" | "wrong"): Promise<S> => attempt((a) => ai.rateDraft(a, id, { rating }));
 

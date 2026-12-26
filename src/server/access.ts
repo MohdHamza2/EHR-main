@@ -15,6 +15,8 @@ import { AppError, notFound } from "@/lib/errors";
 const GRANT_HOURS = 4;
 export const RESTRICTED = 423; // the status the chart page looks for
 
+/** What a list shows in place of the detail of a record the reader may not open without a reason. */
+export const NOT_SHOWN = "Not shown: open the chart first, with a reason";
 export const NOT_ON_TEAM = "You are not on this patient's care team. State why you need to open the record.";
 export const TEAM_VISIT_MONTHS = 12;
 /** Why a person is on a patient's care team, most lasting first. */
@@ -42,8 +44,9 @@ export async function onTeams(actor: Actor, patientIds: string[], now = new Date
   const since = new Date(now); since.setMonth(since.getMonth() - TEAM_VISIT_MONTHS);
   const morning = new Date(now); morning.setHours(0, 0, 0, 0);
   const held = { status: { in: ["BOOKED", "ARRIVED", "FULFILLED"] as ("BOOKED" | "ARRIVED" | "FULFILLED")[] }, OR: [{ createdById: null }, { createdById: { not: actor.id } }] };
-  // shortcut: there are no ward rosters and a stay names its attending physician in words, so every nurse is on the team of every patient in hospital and a physician is matched by name; use rosters and an attending id when they exist
-  const stay = actor.role === "NURSE" ? {} : actor.role === "PHYSICIAN" ? { OR: [{ admittedById: actor.id }, { attendingName: actor.name }] } : null;
+  // shortcut: there are no ward rosters, so every nurse is on the team of every patient in hospital; use rosters when they exist.
+  // The attending physician is the account chosen at admission; a stay with no account stored (from before 1.15, or sent with a name only) is matched by the name written on it.
+  const stay = actor.role === "NURSE" ? {} : actor.role === "PHYSICIAN" ? { OR: [{ admittedById: actor.id }, { attendingId: actor.id }, { attendingId: null, attendingName: actor.name }] } : null;
   const none = Promise.resolve([] as { patientId: string }[]);
   const [named, own, visits, today, wards] = await Promise.all([
     db.careTeamMember.findMany({ where: { patientId, userId: actor.id }, select: { patientId: true } }),
@@ -99,6 +102,26 @@ export async function breakGlass(actor: Actor, patientId: string, raw: unknown) 
   // the trace first: if it cannot be written, the record does not open
   await audit(actor, { type: "read", action: p.restricted ? "chart.restricted.open" : "chart.outside-team.open", resourceType: "Patient", resourceId: patientId, patientId, detail: `Reason given: ${reason}` });
   await db.chartAccessGrant.create({ data: { patientId, userId: actor.id, reason, expiresAt: new Date(Date.now() + GRANT_HOURS * 3600_000) } });
+}
+
+/**
+ * The patient's own physician, who is on the care team for as long as they are recorded. The desk sets it, or a clinician for a colleague:
+ * where the clinic uses care-team access, only a clinician on the team changes it, and nobody names themself.
+ */
+export async function setOwnPhysician(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "patients:write");
+  const { practitionerId } = z.object({ practitionerId: z.string().max(40).default("") }).parse(raw);
+  // the desk reads no chart and cannot give a reason; on a restricted record it still keeps this registration detail, which opens nothing there by itself
+  if (can(actor, "clinical:read")) await assertChartAccess(actor, patientId);
+  if (teamOnly(actor)) {
+    if (!(await onTeams(actor, [patientId])).has(patientId)) throw new AppError("Only a person on this patient's care team, or the front desk, can change the patient's own physician.", 403);
+    if (practitionerId && practitionerId === actor.practitionerId) throw new AppError("You cannot name yourself as a patient's own physician. Ask a colleague on the care team, or the front desk.", 400);
+  }
+  const chosen = practitionerId ? await db.practitioner.findFirst({ where: { id: practitionerId, active: true }, select: { id: true, prefix: true, firstName: true, lastName: true } }) : null;
+  if (practitionerId && !chosen) throw new AppError("Choose a clinician from the list.", 400);
+  const { count } = await db.patient.updateMany({ where: { id: patientId, deletedAt: null }, data: { primaryPhysicianId: chosen?.id ?? null } });
+  if (!count) throw notFound("Patient not found.");
+  await audit(actor, { type: "update", action: "patient.own-physician.set", resourceType: "Patient", resourceId: patientId, patientId, detail: chosen ? `Own physician: ${[chosen.prefix, chosen.firstName, chosen.lastName].filter(Boolean).join(" ")}` : "Own physician: none recorded" });
 }
 
 const CLINICAL_ROLES = ["PHYSICIAN", "NURSE", "MEDICAL_ASSISTANT"] as const;
