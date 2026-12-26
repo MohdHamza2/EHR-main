@@ -198,6 +198,7 @@ model Patient {
   communicationPreference CommunicationPreference @default(EMAIL)
   noReminders             Boolean                 @default(false) // the patient asked not to be telephoned about appointments
   messageConsents         MessageConsent[]
+  recallContacts          RecallContact[]
 
   // Status
   status     PatientStatus @default(ACTIVE)
@@ -979,6 +980,7 @@ model MessageConsent {
   replacedAt DateTime?
 
   reminders AppointmentReminder[]
+  recalls   RecallContact[]
 
   @@index([patientId, channel])
 }
@@ -997,6 +999,23 @@ model AppointmentReminder {
   at            DateTime    @default(now())
 
   @@index([appointmentId])
+}
+
+// A patient contacted because a visit is due: a continuing medicine running out, or overdue care. One row per call or message.
+model RecallContact {
+  id        String          @id @default(cuid())
+  patientId String
+  patient   Patient         @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  reasons   String[] // REFILL | CHECK: why the patient was on the list at the time
+  outcome   String // REACHED | MESSAGE_LEFT | NO_ANSWER | SMS | WHATSAPP
+  consentId String? // for SMS and WHATSAPP: the patient's answer this message relied on
+  consent   MessageConsent? @relation(fields: [consentId], references: [id], onDelete: SetNull)
+  note      String?
+  byId      String?
+  byName    String
+  at        DateTime        @default(now())
+
+  @@index([patientId, at])
 }
 
 enum AppointmentType {

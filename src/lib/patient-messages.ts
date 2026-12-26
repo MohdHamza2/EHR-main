@@ -7,8 +7,8 @@ export const CONSENT_METHODS = { IN_PERSON: "in person", PHONE: "by telephone", 
 
 // shortcut: wording written by the developers and not reviewed by a lawyer. Change the version with the text, so every answer shows what the patient was told.
 export const MESSAGE_NOTICE = {
-  version: "2026-12",
-  text: "If you agree, the clinic will send short reminders about your appointments to your mobile number. A reminder gives the date, the time and the clinic's name. It never contains test results, diagnoses or medicines. Staff send it from the clinic's phone; SMS is carried by your mobile operator and WhatsApp by Meta. You can say no, and you can change your mind at any time, at the desk or in the patient portal. Your care is the same either way.",
+  version: "2027-01",
+  text: "If you agree, the clinic will send short messages to your mobile number: a reminder before an appointment, and a note when our records show you are due a visit. A message gives the clinic's name and, for an appointment, the date and time. It never contains test results, diagnoses or medicines. Staff send it from the clinic's phone; SMS is carried by your mobile operator and WhatsApp by Meta. You can say no, and you can change your mind at any time, at the desk or in the patient portal. Your care is the same either way.",
 } as const;
 
 const indianMobile = (d: string) => /^[6-9]\d{9}$/.test(d); // ten digits starting 6 to 9
@@ -39,6 +39,13 @@ export function reminderText(start: Date, clinic: { name: string; phone?: string
   const when = start.toLocaleString("en-IN", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", hour12: true });
   return `${clinic.name}: a reminder of your appointment on ${when}. To change it, ${clinic.phone ? `call ${clinic.phone}` : "please contact the clinic"}. To stop these messages, tell us at any time.`;
 }
+
+/** An answer recorded before this version was told about appointment reminders only, so it does not cover a message that a visit is due. */
+export const coversRecall = (notice: string) => notice >= "2027-01";
+
+/** The message that a visit is due. It names no medicine, test or condition: a phone is read by other people. */
+export const recallText = (clinic: { name: string; phone?: string }) =>
+  `${clinic.name}: our records show you are due a visit. To book one, ${clinic.phone ? `call ${clinic.phone}` : "please contact the clinic"}. To stop these messages, tell us at any time.`;
 
 /** A link that opens the channel on the staff member's device with the number and text filled in. */
 export const messageLink = (channel: MessageChannel, digits: string, text: string) =>

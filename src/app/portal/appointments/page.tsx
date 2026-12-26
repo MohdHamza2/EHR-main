@@ -4,7 +4,7 @@ import { ActionButton, ActionForm } from "@/components/action-form";
 import { Empty, Pill } from "@/components/tone";
 import { cancelOwnAppointmentAction, requestAppointmentAction, setOwnMessageConsentAction } from "@/app/actions";
 import { ageOn, loadOwnChart } from "@/server/chart";
-import { MESSAGE_CHANNELS, MESSAGE_NOTICE, consentState, mobileDigits, type MessageChannel } from "@/lib/patient-messages";
+import { MESSAGE_CHANNELS, MESSAGE_NOTICE, consentState, coversRecall, mobileDigits, type MessageChannel } from "@/lib/patient-messages";
 
 export const metadata = { title: "Appointments" };
 
@@ -47,7 +47,8 @@ export default async function PortalAppointments() {
             const { state, current } = consentState(chart.messageConsents, ch), label = MESSAGE_CHANNELS[ch];
             return (
               <li key={ch} className="flex flex-wrap items-center justify-between gap-3 py-2">
-                <span><span className="font-medium">{label}</span>{" "}{state === "agreed" ? <><Pill tone="green">on</Pill> to +{current!.number}, since {formatDate(current!.at)}</> : <><Pill tone="slate">off</Pill>{state === "ask-again" ? " Reminders stopped when the details the clinic holds for you changed." : ""}</>}</span>
+                <span><span className="font-medium">{label}</span>{" "}{state === "agreed" ? <><Pill tone="green">on</Pill> to +{current!.number}, since {formatDate(current!.at)}{coversRecall(current!.notice) ? "" : " (appointment reminders only)"}</> : <><Pill tone="slate">off</Pill>{state === "ask-again" ? " Reminders stopped when the details the clinic holds for you changed." : ""}</>}</span>
+                {state === "agreed" && !coversRecall(current!.notice) && mobile && !child && <ActionButton action={setOwnMessageConsentAction.bind(null, ch, "yes")}>Also tell me by {label} when a visit is due</ActionButton>}
                 {state === "agreed" ? <ActionButton action={setOwnMessageConsentAction.bind(null, ch, "no")}>Stop {label} reminders</ActionButton>
                   : mobile && !child ? <ActionButton action={setOwnMessageConsentAction.bind(null, ch, "yes")}>Send me reminders by {label}</ActionButton> : null}
               </li>

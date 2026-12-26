@@ -7,8 +7,8 @@ import { MESSAGE_CHANNELS, mobileDigits } from "@/lib/patient-messages";
 
 const MIN = 60_000;
 const LIVE = ["REQUESTED", "BOOKED", "ARRIVED"] as const;
-const PRIMARY_PHONE = { where: { system: "PHONE" as const }, orderBy: { isPrimary: "desc" as const }, take: 1, select: { value: true } };
-const AGREED = { replacedAt: null, granted: true }; // a patient's current yes to messages on a channel
+export const PRIMARY_PHONE = { where: { system: "PHONE" as const }, orderBy: { isPrimary: "desc" as const }, take: 1, select: { value: true } };
+export const AGREED = { replacedAt: null, granted: true }; // a patient's current yes to messages on a channel
 
 // shortcut: date + time are read in the server's time zone, set TZ to the clinic's zone. Upgrade to per-clinic zones when one deployment serves more than one.
 const when = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), time: z.string().regex(/^\d{2}:\d{2}$/) });
@@ -57,7 +57,7 @@ export async function remindersDue(actor: Actor) {
   return { day, count: await db.appointment.count({ where: { ...remindable, start: { gte: from, lt: to } } }) };
 }
 
-const reminderInput = z.object({ outcome: z.enum(["REACHED", "MESSAGE_LEFT", "NO_ANSWER", "SMS", "WHATSAPP"]), note: z.string().trim().max(200).optional().transform((v) => v || undefined) });
+export const reminderInput = z.object({ outcome: z.enum(["REACHED", "MESSAGE_LEFT", "NO_ANSWER", "SMS", "WHATSAPP"]), note: z.string().trim().max(200).optional().transform((v) => v || undefined) });
 
 /** Record one reminder for a booked appointment that has not started. A patient who asked not to be called is not called, and a message goes only to a number the patient agreed to. */
 export async function recordReminder(actor: Actor, id: string, raw: unknown) {

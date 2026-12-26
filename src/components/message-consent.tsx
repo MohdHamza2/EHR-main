@@ -3,9 +3,9 @@ import { Pill } from "@/components/tone";
 import { formatDate } from "@/lib/utils";
 import { recordMessageConsentAction } from "@/app/actions";
 import { ageOn } from "@/server/chart";
-import { CONSENT_METHODS, MESSAGE_CHANNELS, MESSAGE_NOTICE, consentState, mobileDigits, type MessageChannel } from "@/lib/patient-messages";
+import { CONSENT_METHODS, MESSAGE_CHANNELS, MESSAGE_NOTICE, consentState, coversRecall, mobileDigits, type MessageChannel } from "@/lib/patient-messages";
 
-type Answer = { id: string; channel: string; granted: boolean; number: string | null; method: string; givenBy: string | null; byName: string; at: Date; replacedAt: Date | null };
+type Answer = { id: string; channel: string; granted: boolean; number: string | null; notice: string; method: string; givenBy: string | null; byName: string; at: Date; replacedAt: Date | null };
 export const CHANNELS = Object.keys(MESSAGE_CHANNELS) as MessageChannel[];
 const how = (a: Answer) => `${CONSENT_METHODS[a.method as keyof typeof CONSENT_METHODS] ?? a.method}${a.givenBy ? `, answered by ${a.givenBy}` : ""} · recorded by ${a.byName} on ${formatDate(a.at)}`;
 
@@ -21,7 +21,7 @@ export function MessageConsent({ patientId, phone, dateOfBirth, answers, classNa
           return (
             <li key={ch}>
               <span className="font-medium">{MESSAGE_CHANNELS[ch]}</span>{" "}
-              {state === "agreed" ? <><Pill tone="green">agreed</Pill> to +{current!.number} · {how(current!)}</>
+              {state === "agreed" ? <><Pill tone="green">agreed</Pill> to +{current!.number} · {how(current!)}{coversRecall(current!.notice) ? "" : " · appointment reminders only: ask again to include a message when a visit is due"}</>
                 : state === "refused" ? <><Pill tone="slate">does not agree</Pill> {how(current!)}</>
                 : state === "ask-again" ? <><Pill tone="amber">ask again</Pill> An earlier yes ended when the mobile number or date of birth on the record changed.</>
                 : <Pill tone="slate">not asked</Pill>}

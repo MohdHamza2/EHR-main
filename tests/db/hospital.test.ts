@@ -589,7 +589,7 @@ describe("reminders by SMS and WhatsApp", () => {
     const a = await book("02:10");
     await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "WHATSAPP" })).rejects.toThrow(/has not agreed to WhatsApp reminders/);
     const first = await consent.recordMessageConsent(who.frontdesk, pt.sunita, yes);
-    expect(first).toMatchObject({ granted: true, number: "919000010005", method: "IN_PERSON", notice: "2026-12", replacedAt: null, byName: who.frontdesk.name });
+    expect(first).toMatchObject({ granted: true, number: "919000010005", method: "IN_PERSON", notice: "2027-01", replacedAt: null, byName: who.frontdesk.name });
     await expect(consent.recordMessageConsent(who.frontdesk, pt.sunita, yes), "the same answer twice").rejects.toEqual(status(409));
     expect((await appts.listAppointments(who.frontdesk, tomorrow)).find((x) => x.id === a.id)!.patient.messageConsents).toEqual([{ channel: "WHATSAPP", granted: true, number: "919000010005" }]);
     await expect(appts.recordReminder(who.frontdesk, a.id, { outcome: "SMS" }), "agreed to WhatsApp, not SMS").rejects.toEqual(status(409));
@@ -648,7 +648,7 @@ describe("reminders by SMS and WhatsApp", () => {
     await db.messageConsent.deleteMany({ where: { patientId: pt.sunita, channel: "WHATSAPP" } });
     // the same yes is refused as a repeat, but taken again once the wording the patient is told has changed
     await db.messageConsent.updateMany({ where: { patientId: pt.sunita, channel: "SMS", replacedAt: null }, data: { notice: "2025-01" } });
-    expect(await consent.recordMessageConsent(who.frontdesk, pt.sunita, sms)).toMatchObject({ notice: "2026-12" });
+    expect(await consent.recordMessageConsent(who.frontdesk, pt.sunita, sms)).toMatchObject({ notice: "2027-01" });
     // a corrected date of birth makes the patient a child: a yes nobody answered for ends, a parent's yes stays
     const child = { ...details("+91 90000 10005"), dateOfBirth: new Date(Date.now() - 10 * 365 * 86_400_000).toISOString().slice(0, 10) };
     await patients.updatePatient(who.frontdesk, pt.sunita, child);
@@ -689,5 +689,141 @@ describe("reminders by SMS and WhatsApp", () => {
     expect(await consent.setOwnMessageConsent(asha, off)).toMatchObject({ granted: false, method: "PORTAL" });
     await db.patient.update({ where: { id: pt.asha }, data: { dateOfBirth: new Date("1968-03-14") } });
     await db.messageConsent.deleteMany({ where: { patientId: { in: [pt.arjun, pt.asha] } } });
+  });
+});
+
+describe("the recall list", () => {
+  const DAY = 86_400_000, ago = (days: number) => new Date(Date.now() - days * DAY), tomorrow = new Date(Date.now() + DAY).toLocaleDateString("en-CA");
+  const yes = { channel: "WHATSAPP", answer: "yes", method: "IN_PERSON" };
+
+  it("lists a patient whose medicine is running out or whose care is overdue, tells the desk only that a visit is due, and records calls and agreed messages", async () => {
+    const recall = await import("@/server/recall"), consent = await import("@/server/consent"), appts = await import("@/server/appointments");
+    const p = await db.patient.create({ data: { mrn: "SHRECALL0001", firstName: "Meera", lastName: "Nair", dateOfBirth: new Date("1970-02-02"), gender: "FEMALE", telecoms: { create: { system: "PHONE", value: "+91 90000 10077", isPrimary: true } } } });
+    const rx = (drug: string, daysAgo: number, durationDays: number | null, extra: object = {}) => db.medicationRequest.create({ data: { patientId: p.id, medicationCode: drug.toLowerCase(), medicationDisplay: drug, authoredOn: ago(daysAgo), durationDays, ...extra } });
+    const find = async (actor = who.frontdesk, now?: Date) => { const l = await recall.recallList(actor, now); return [...l.toContact, ...l.contacted].find((r) => r.patient.id === p.id); };
+    const outsiders = [who.admin, who.pharmacy, who["asha.verma"]];
+
+    for (const actor of outsiders) await expect(recall.recallList(actor)).rejects.toEqual(status(403));
+    expect(await find(), "nothing is due yet").toBeUndefined();
+    await rx("Amoxicillin 500 mg capsule", 7, 7); // a course that simply ends
+    await rx("Paracetamol 500 mg tablet", 40, 30, { asNeeded: true });
+    await rx("Atorvastatin 10 mg tablet", 40, null); // no length recorded
+    expect(await find(), "a short course, a when-needed medicine and one with no length do not bring a patient in").toBeUndefined();
+    const metformin = await rx("Metformin 500 mg tablet", 29, 30);
+    const desk = await find();
+    expect(desk).toMatchObject({ phone: "+91 90000 10077", call: true, messages: [], done: false });
+    expect([desk!.reasons, desk!.runsOut, desk!.detail], "the desk is told that a visit is due, not why or since when").toEqual([undefined, undefined, undefined]);
+    expect(JSON.stringify(desk)).not.toMatch(/Metformin|REFILL/);
+    const clinical = () => find(who["nurse.priya"]);
+    expect(await clinical()).toMatchObject({ reasons: ["REFILL"], detail: ["Metformin 500 mg tablet"] });
+    expect((await clinical())!.runsOut!.getTime()).toBeCloseTo(Date.now() + DAY, -5);
+    // a short course of the same medicine does not hide it; a brand of it prescribed today is a renewal
+    await rx("Metformin 850 mg tablet", 1, 5);
+    expect(await find(), "a five-day course of it").toBeDefined();
+    const brand = await rx("Glycomet 500 mg tablet", 0, 30, { genericName: "metformin" });
+    expect(await find(), "renewed today under a brand name").toBeUndefined();
+    await db.medicationRequest.delete({ where: { id: brand.id } });
+    // handed over late: the supply is counted from the hand-over
+    const handed = await db.dispense.create({ data: { medicationRequestId: metformin.id, patientId: p.id, quantity: "30 tablets", dispensedByName: "Test", dispensedAt: ago(10) } });
+    expect(await find(), "twenty days of tablets left").toBeUndefined();
+    await db.dispense.delete({ where: { id: handed.id } });
+    // overdue care marked high priority
+    await db.condition.create({ data: { patientId: p.id, code: "E11.9", codeDisplay: "Type 2 diabetes mellitus without complications", category: "problem-list-item", onsetDate: ago(900), recordedById: who["dr.rao"].id } });
+    expect(await clinical(), "the flu vaccine she is also due does not bring her in").toMatchObject({ reasons: ["REFILL", "CHECK"], detail: ["Metformin 500 mg tablet", "HbA1c is due"] });
+    expect(JSON.stringify(await find())).not.toMatch(/HbA1c|diabetes|CHECK/i);
+
+    // who may record, and what
+    for (const actor of outsiders) await expect(recall.recordRecall(actor, p.id, { outcome: "REACHED" })).rejects.toEqual(status(403));
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "EMAIL" })).rejects.toThrow();
+    await expect(recall.recordRecall(who.frontdesk, pt.asha, { outcome: "REACHED" }), "a patient who is not on the list").rejects.toThrow(/not on the recall list/);
+    await expect(recall.recordRecall(who.frontdesk, "nobody", { outcome: "REACHED" })).rejects.toEqual(status(404));
+    // a message needs an agreement, and one given before these messages were explained does not cover them
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "WHATSAPP" })).rejects.toThrow(/has not agreed to WhatsApp messages about a visit/);
+    await consent.recordMessageConsent(who.frontdesk, p.id, yes);
+    await db.messageConsent.updateMany({ where: { patientId: p.id, replacedAt: null }, data: { notice: "2026-12" } });
+    expect((await find())!.messages, "agreed to appointment reminders only").toEqual([]);
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "WHATSAPP" })).rejects.toThrow(/has not agreed to WhatsApp messages about a visit/);
+    const agreed = await consent.recordMessageConsent(who.frontdesk, p.id, yes); // asked again with today's wording
+    expect((await find())!.messages).toEqual(["WHATSAPP"]);
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "SMS" }), "the other channel").rejects.toThrow(/has not agreed to SMS messages about a visit/);
+
+    // an unanswered call keeps the patient on the list; a message sent takes them off it for 14 days
+    await recall.recordRecall(who.frontdesk, p.id, { outcome: "NO_ANSWER", note: "rang twice" });
+    expect(await find()).toMatchObject({ done: false, contacts: [{ outcome: "NO_ANSWER", note: "rang twice", byName: who.frontdesk.name }] });
+    const both = await Promise.allSettled([1, 2].map(() => recall.recordRecall(who.frontdesk, p.id, { outcome: "WHATSAPP" })));
+    expect(both.filter((x) => x.status === "fulfilled"), "two desks at once record one message").toHaveLength(1);
+    expect(await db.recallContact.findMany({ where: { patientId: p.id, outcome: "WHATSAPP" } })).toMatchObject([{ reasons: ["REFILL", "CHECK"], consentId: agreed.id, byName: who.frontdesk.name }]);
+    expect(await find()).toMatchObject({ done: true });
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "REACHED" })).rejects.toThrow(/already been contacted/);
+    expect(await find(who.frontdesk, new Date(Date.now() + 15 * DAY)), "no visit after 14 days: to contact again").toMatchObject({ done: false });
+    const log = await db.auditEvent.findMany({ where: { action: "recall.contact", patientId: p.id }, orderBy: { occurredAt: "asc" } });
+    expect(log.map((l) => l.outcomeDescription), "the outcome only, never the note").toEqual(["no answer", "whatsapp"]);
+    expect(await db.auditEvent.count({ where: { action: "recall.list.view", userId: who.frontdesk.id } })).toBeGreaterThan(0);
+
+    // asked not to be telephoned: a message is still allowed; with neither, the patient is left alone
+    const soon = new Date(Date.now() + 15 * DAY);
+    await db.patient.update({ where: { id: p.id }, data: { noReminders: true } });
+    expect(await find()).toMatchObject({ call: false, messages: ["WHATSAPP"] });
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "REACHED" }, soon)).rejects.toThrow(/asked not to be telephoned/);
+    await consent.recordMessageConsent(who.frontdesk, p.id, { ...yes, answer: "no", method: "PHONE" });
+    expect(await find(), "nobody rings or messages them").toBeUndefined();
+    await db.patient.update({ where: { id: p.id }, data: { noReminders: false } });
+    // no number at all: stays on the list so one can be added, but no call can be recorded
+    await db.patientTelecom.deleteMany({ where: { patientId: p.id } });
+    expect(await find()).toMatchObject({ call: false, phone: undefined });
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "REACHED" }, soon)).rejects.toThrow(/no telephone number/);
+    await db.patientTelecom.create({ data: { patientId: p.id, system: "PHONE", value: "+91 90000 10077", isPrimary: true } });
+
+    // a booked visit takes the patient off the list; cancelling it puts them back
+    const [dr] = await appts.listPractitioners(who.frontdesk);
+    const visit = await appts.bookAppointment(who.frontdesk, { patientId: p.id, practitionerId: dr.id, date: tomorrow, time: "06:10", reason: "Review" });
+    expect(await find()).toBeUndefined();
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "REACHED" })).rejects.toThrow(/not on the recall list/);
+    await appts.setAppointmentStatus(who.frontdesk, visit.id, "CANCELLED");
+    expect(await find()).toBeDefined();
+    // which visits count: one waiting for a slot, one within 30 days, one held in the last 14 days
+    const withVisit = async (status: "REQUESTED" | "BOOKED" | "ARRIVED" | "FULFILLED" | "NOSHOW", days: number) => {
+      const a = await db.appointment.create({ data: { patientId: p.id, practitionerId: dr.id, start: new Date(Date.now() + days * DAY), durationMin: 20, reason: "Review", status, type: "IN_PERSON" } });
+      const listed = !!(await find());
+      await db.appointment.delete({ where: { id: a.id } });
+      return listed;
+    };
+    expect([await withVisit("BOOKED", 29), await withVisit("BOOKED", 60), await withVisit("BOOKED", -3), await withVisit("NOSHOW", -1)], "booked in 29 days, in 60 days, three days ago and never marked, a no-show yesterday").toEqual([false, true, true, true]);
+    expect([await withVisit("REQUESTED", -5), await withVisit("REQUESTED", 90)], "a portal request still waiting, whatever day was asked for").toEqual([false, false]);
+    expect([await withVisit("FULFILLED", -10), await withVisit("FULFILLED", -20), await withVisit("ARRIVED", 0)], "seen ten days ago, seen twenty days ago, in the clinic now").toEqual([false, true, false]);
+    // a medicine given on the ward and never handed over at the pharmacy is not a supply that runs out at home
+    const bed = await db.bed.findFirstOrThrow({ where: { status: "AVAILABLE", admissions: { none: { openBedKey: { not: null } } } } });
+    const summary = { disposition: "HOME", dischargeSummary: "Admitted during a test; no treatment given." };
+    const first = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Observation" });
+    expect(await find(), "in a bed").toBeUndefined();
+    await db.medicationAdministration.create({ data: { admissionId: first.id, patientId: p.id, medicationRequestId: metformin.id, drug: "Metformin 500 mg tablet", status: "GIVEN", recordedByName: "Test" } });
+    await ward.discharge(who["dr.rao"], first.id, summary);
+    await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
+    expect(await clinical(), "given on the ward only: HbA1c still brings her in, the tablets do not").toMatchObject({ reasons: ["CHECK"] });
+    await db.medicationAdministration.deleteMany({ where: { patientId: p.id } });
+    // the same medicine prescribed again at another strength is a renewal
+    await db.condition.deleteMany({ where: { patientId: p.id } });
+    const renewed = await rx("Metformin 1000 mg tablet", 0, 30);
+    expect(await find(), "renewed today").toBeUndefined();
+    await db.medicationRequest.delete({ where: { id: renewed.id } });
+    // a death recorded at discharge marks the patient as having died: no list, no contact, no reminder
+    expect(await find()).toBeDefined();
+    const last = await ward.admit(who["nurse.priya"], p.id, { bedId: bed.id, reason: "Observation" });
+    await ward.discharge(who["dr.rao"], last.id, { ...summary, disposition: "DIED" });
+    expect(await db.patient.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ deceasedBoolean: true, dateOfDeath: expect.any(Date) });
+    expect(await find(), "died in hospital").toBeUndefined();
+    await expect(recall.recordRecall(who.frontdesk, p.id, { outcome: "REACHED" }, soon)).rejects.toThrow(/has died/);
+    await db.patient.update({ where: { id: p.id }, data: { deceasedBoolean: false, dateOfDeath: null } });
+    expect(await find(), "the stay that ended in death still keeps her off").toBeUndefined();
+    await db.admission.update({ where: { id: last.id }, data: { disposition: "HOME" } });
+    await db.bed.update({ where: { id: bed.id }, data: { status: "AVAILABLE" } });
+    // restricted, died, no longer registered, removed: not on the list
+    for (const off of [{ restricted: true }, { deceasedBoolean: true }, { status: "INACTIVE" as const }, { deletedAt: new Date() }]) {
+      await db.patient.update({ where: { id: p.id }, data: off });
+      expect(await find(), JSON.stringify(off)).toBeUndefined();
+      await db.patient.update({ where: { id: p.id }, data: { restricted: false, deceasedBoolean: false, status: "ACTIVE", deletedAt: null } });
+    }
+    expect(await clinical()).toMatchObject({ reasons: ["REFILL"] });
+    await db.patient.update({ where: { id: p.id }, data: { deletedAt: new Date() } }); // the other tests' patient lists stay as they were
   });
 });

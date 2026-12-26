@@ -239,3 +239,42 @@ test("a patient agrees to WhatsApp reminders at the desk, one is sent from the s
   await expect(desk.getByLabel("Mobile number")).toHaveValue("+91 90000 10001");
   await desk.context().close();
 });
+
+test("the recall list tells the desk who is due a visit but not which medicine, and a call is recorded", async ({ browser }) => {
+  const desk = await as(browser, "frontdesk");
+  await desk.goto("/schedule");
+  await desk.getByRole("link", { name: "Recall list" }).click();
+  await expect(desk.getByRole("heading", { name: "Recall list" })).toBeVisible();
+  const row = desk.getByRole("listitem").filter({ hasText: "Arjun Mehta" }); // his demo prescription for 30 days was written 30 days ago
+  await expect(row.getByText("A visit is due")).toBeVisible();
+  await expect(desk.getByText(/Montelukast|running out|ran out/), "the desk is told neither the medicine nor why").toHaveCount(0);
+  await expect(row.getByText(/Has not agreed to messages about a visit that is due/)).toBeVisible();
+  const outcome = row.getByLabel("Outcome of the call to Arjun Mehta");
+  expect(await outcome.evaluate((e: HTMLSelectElement) => [e.value, e.checkValidity()]), "nothing is preselected").toEqual(["", false]);
+  await outcome.selectOption("NO_ANSWER");
+  await row.getByLabel("Note on the call to Arjun Mehta").fill("rang once");
+  await row.getByRole("button", { name: "Record call" }).click();
+  await expect(row).toContainText("Contact so far: no answer (Kavya Reddy");
+  await expect(desk.getByRole("region", { name: /^To contact/ }).getByRole("listitem").filter({ hasText: "Arjun Mehta" }), "an unanswered call leaves him to contact").toHaveCount(1);
+  await desk.screenshot({ path: "test-results/evidence/recall-list.png", fullPage: true });
+
+  // someone who may read the chart sees which medicine
+  const nurse = await as(browser, "nurse");
+  await nurse.goto("/schedule/recalls");
+  await expect(nurse.getByRole("listitem").filter({ hasText: "Arjun Mehta" })).toContainText("A medicine is running out");
+  await expect(nurse.getByRole("listitem").filter({ hasText: "Arjun Mehta" })).toContainText("Montelukast 5 mg chewable tablet");
+  // the laboratory has no recall list
+  const lab = await as(browser, "lab");
+  await lab.goto("/schedule/recalls");
+  await expect(lab.getByText("Arjun Mehta")).toHaveCount(0);
+
+  // once someone is reached, he moves out of the list of people to contact
+  await outcome.selectOption("REACHED");
+  await row.getByRole("button", { name: "Record call" }).click();
+  const contacted = desk.getByRole("region", { name: /^Contacted in the last 14 days/ }).getByRole("listitem").filter({ hasText: "Arjun Mehta" });
+  await expect(contacted).toContainText("spoke to the patient or family (Kavya Reddy");
+  await expect(contacted.getByRole("button", { name: "Record call" }), "no second call is asked for").toHaveCount(0);
+  await contacted.getByRole("link", { name: "Book a visit for Arjun Mehta" }).click();
+  await expect(desk).toHaveURL(/\/schedule\?patient=SH0000000006/);
+  await expect(desk.getByLabel("Patient", { exact: true }).getByRole("option"), "the booking form opens on him").toHaveText(["Mehta, Arjun · SH0000000006"]);
+});
