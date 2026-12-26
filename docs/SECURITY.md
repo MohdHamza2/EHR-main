@@ -383,7 +383,7 @@ Left as they are, and listed in ROADMAP: results arriving by HL7, a "sample coll
 
 ### Sixteenth review, version 1.14.0
 
-One independent security read of the whole change. Nothing critical or high. Four medium findings in the change, all fixed:
+Two independent security reads: the whole change, then the fixes. Nothing critical or high. Four medium findings in the change, all fixed:
 
 - **A clinician could join any team by booking a visit.** Booking needs no chart, so a physician or nurse could book a visit under their own name (or any visit today), open the chart with no reason asked, and cancel. A visit the reader booked themself no longer counts. Database test.
 - **The recall list named medicines and overdue checks of patients outside the reader's teams.** It now shows such a patient as the desk sees them: that a visit is due. Database test.
@@ -396,10 +396,14 @@ Left as they are, and listed in ROADMAP:
 
 - **The shared lists** (schedule with visit reasons, the patient inbox and its threads, the deteriorating-patients list) follow neither care-team access nor a restriction. This was so for restricted records before this change.
 - **The attending physician is matched by name.** Two accounts with the same name would both be on the team, and a name typed differently on the stay leaves the real attending to give a reason. During a stay every nurse is on the team.
-- **A visit a patient asked for through the portal** counts for the clinician who confirms it for themself.
 - **No screen sets the patient's own physician**, so that rule applies only to imported records.
 
-The fixes were read by nobody independent.
+A second independent read, of those fixes, found one more medium gap and four low ones, all fixed:
+
+- **Medium: a clinician could confirm a patient's portal request to themself** and so be on the team with no reason asked, because the request was booked by the patient. Whoever confirms a request, or puts a cancelled visit back, is now recorded as having booked it. Database test.
+- **Low:** the recall list's order still hinted at when a hidden patient's medicine runs out (hidden rows now sort last); a nurse on the team only for the day could name herself for good (nobody names themself); taking a name off now deletes exactly the row that was found.
+
+Those last fixes were read by nobody independent.
 
 ## Known limits
 
