@@ -438,6 +438,22 @@ Accepted and written down as a shortcut in the code: a nurse who opened a chart 
 
 Not proven in a browser: the handover form (the test data has one physician account). The fixes were read by nobody independent.
 
+### Nineteenth review, version 1.17.0
+
+One independent security read of the whole change (the nursing care plan), then a second reader on the fixes. Nothing critical. The first read found:
+
+- **High, fixed:** a stay with care plan needs on it could still be withdrawn as "entered for the wrong patient". The needs would then have stayed on the wrong patient's record, impossible to close, and gone out in that patient's own copy of the record. The withdrawal now refuses, as it does for a dose, a fluid entry or a handover, and the button is not offered. Tested.
+- **Medium, fixed:** a need left open when the stay ended stayed "active" for good, with a red "review due" on a finished stay. Nothing is due once a stay has ended, and the export calls such a need "revoked" with the stay's end as its end; a need dropped before its aim was met is "revoked" too, not "completed". Tested.
+- **Low, fixed:** two people adding the same need in the same instant could both get through, and so could a need added as the stay ended: the stay is now locked while its plan is read and written. The nurse's words reach the handover draft on one line, cut to 500 characters, eight needs at most. Only three reviews could be read anywhere: the rest are now one click away (the newest 50, marked as a shortcut). The note field named no need to a screen reader. "Looked at every shift" read as if it had been done.
+- **Low, accepted:** closing a need has no confirmation and no reopening; the choice says "close", and a need closed by mistake is written again.
+- **Found beside the change, fixed:** in the handover draft the medicines-round and fluid facts used the same labels as the chart's medicine list and a liver score, so a sentence citing one could be checked against the other.
+
+Confirmed sound: both writes check the permission, the restricted-record and care-team rule, and that the stay is open, and leave an audit entry with no free text in it; the bed board gains a count only; an administrator, the front desk and the patient cannot write to a plan.
+
+The second reader approved the fixes: nothing of medium or higher severity, four low points, all fixed. A need could still land on a stay in the instant it was being withdrawn, and a review could be written in the instant a stay ended: withdrawing and reviewing now hold the stay as adding does. The handover draft's line about a need was cut from the end, where "worse" and "review overdue" sat: how the need stands now comes first. Two people adding the same need at once had no test: it has one.
+
+No test: what the handover draft is given about the plan (it needs a running model); a review or a withdrawal racing a write (they need two requests at the same instant). These last fixes were read by nobody independent.
+
 ## Known limits
 
 - **The death record.** It is the clinic's own note that a patient has died, recorded by one member of staff and confirmed by another on what they were told; nothing checks it against a certificate or a registry. Until the second person acts, reminders have stopped but the portal is open and visits are booked. A clinic with one clinician and no other staff cannot confirm at all. The dates compare by the server's calendar day (`TZ`).
