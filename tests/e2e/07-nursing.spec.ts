@@ -49,12 +49,28 @@ test("a nurse runs the medicines round, cannot double a dose, charts fluids and 
   await fluids.getByRole("row").filter({ hasText: "Urine" }).getByRole("button", { name: "Remove" }).click();
   await expect(fluids).toContainText("+500 mL");
 
+  const plan = nurse.getByRole("region", { name: "Nursing care plan" });
+  await plan.getByLabel("Need", { exact: true }).fill("Risk of falling");
+  await plan.getByLabel("Aim", { exact: true }).fill("No fall during this stay");
+  await plan.getByLabel("What is to be done").fill("Call bell within reach, bed at lowest height");
+  await plan.getByRole("button", { name: "Add to care plan" }).click();
+  const needs = plan.getByRole("list", { name: "Open needs" });
+  await expect(needs).toContainText("next review by");
+  await plan.getByLabel(/How is it now: Risk of falling/).selectOption("WORSE");
+  await plan.getByRole("button", { name: "Record review" }).click();
+  await expect(plan.locator('p[role="alert"]')).toContainText("Say in a few words what is worse");
+  await plan.getByLabel(/How is it now: Risk of falling/).selectOption("WORSE");
+  await plan.getByLabel(/^Note/).fill("Unsteady on standing; physician told");
+  await plan.getByRole("button", { name: "Record review" }).click();
+  await expect(needs).toContainText("Unsteady on standing; physician told");
+
   const handover = nurse.getByRole("region", { name: "Shift handover" });
   await handover.getByLabel(/Handover for the next shift/).fill("Situation: admitted after a fall, comfortable. Assessment: observations stable. Recommendation: repeat observations at 22:00.");
   await handover.getByRole("button", { name: "Save handover" }).click();
   await done(nurse, /Handover saved/);
   await nurse.reload(); // the saved handover is in the database, not just on the screen
   await expect(nurse.getByRole("region", { name: "Shift handover" }).getByRole("article")).toContainText("repeat observations at 22:00");
+  await expect(nurse.getByRole("region", { name: "Nursing care plan" }).getByRole("list", { name: "Open needs" })).toContainText(/worse.*Unsteady on standing/);
   await nurse.screenshot({ path: "test-results/evidence/nursing-round.png", fullPage: true });
   expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 }); // accessible, and usable on a phone at the bedside
 

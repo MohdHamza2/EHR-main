@@ -6,6 +6,7 @@ import { addLabResult } from "@/server/clinical";
 import * as ward from "@/server/inpatient";
 import { importHl7 } from "@/server/lab";
 import * as nursing from "@/server/nursing";
+import { breakGlass, setRestricted } from "@/server/access";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
@@ -90,9 +91,9 @@ describe("the medicines round", () => {
     await expect(nursing.recordDose(who["nurse.priya"], stayId, metformin, { status: "HELD" })).rejects.toEqual(status(400));
     // Move every metformin record 14 hours back: twice daily plus the one-hour window has passed.
     await db.medicationAdministration.updateMany({ where: { admissionId: stayId, medicationRequestId: metformin }, data: { recordedAt: new Date(Date.now() - 14 * HOUR) } });
-    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId]).toEqual({ due: 0, overdue: 1, untimed: 0 });
+    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId]).toEqual({ due: 0, overdue: 1, untimed: 0, plan: 0 });
     await nursing.recordDose(who["nurse.priya"], stayId, metformin, { status: "REFUSED", reason: "Nausea" });
-    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId]).toEqual({ due: 0, overdue: 0, untimed: 0 });
+    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId]).toEqual({ due: 0, overdue: 0, untimed: 0, plan: 0 });
   });
 
   it("will not record a drug the patient is allergic to as given", async () => {
@@ -152,6 +153,85 @@ describe("shift handover and the printed prescription", () => {
   });
 });
 
+describe("the nursing care plan", () => {
+  const need = { problem: "Risk of falling", goal: "No fall during this stay", interventions: "Call bell within reach, bed at lowest height", reviewHours: "8" };
+  const assistant = { id: "plan-test-assistant", name: "Assistant", role: "MEDICAL_ASSISTANT", patientId: null } as Actor;
+  let fall: string, again: string;
+
+  it("lets the people who chart add a need, and refuses the desk, the patient, a duplicate and a made-up review interval", async () => {
+    await expect(nursing.addCareNeed(who.frontdesk, stayId, need)).rejects.toEqual(status(403));
+    await expect(nursing.addCareNeed(who["asha.verma"], stayId, need)).rejects.toEqual(status(403));
+    await expect(nursing.addCareNeed(who["nurse.priya"], stayId, { ...need, reviewHours: "5" })).rejects.toThrow();
+    await expect(nursing.addCareNeed(who["nurse.priya"], stayId, { ...need, goal: "" })).rejects.toThrow();
+    // two people adding the same need at the same moment: one goes through
+    const both = await Promise.allSettled([nursing.addCareNeed(who["nurse.priya"], stayId, need), nursing.addCareNeed(who["dr.rao"], stayId, need)]);
+    expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    fall = (await db.carePlanItem.findFirstOrThrow({ where: { admissionId: stayId, status: "ACTIVE" } })).id;
+    expect(await db.carePlanItem.count({ where: { admissionId: stayId } })).toBe(1);
+    await expect(nursing.addCareNeed(who["dr.rao"], stayId, { ...need, problem: "risk of FALLING" })).rejects.toEqual(status(409));
+    const row = (await nursing.nursingChart(who["nurse.priya"], stayId)).plan.find((n) => n.id === fall)!;
+    expect(row).toMatchObject({ problem: "Risk of falling", status: "ACTIVE", reviews: [] });
+    expect(row.due).toMatchObject({ overdue: false });
+    expect(await db.auditEvent.count({ where: { action: "nursing.careplan.add", patientId: asha } })).toBe(1);
+  });
+
+  it("counts a review that is overdue on the bed board, and a review moves the next one on", async () => {
+    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId].plan).toBe(0);
+    await db.carePlanItem.update({ where: { id: fall }, data: { createdAt: new Date(Date.now() - 9 * HOUR) } });
+    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId].plan).toBe(1);
+    expect((await nursing.nursingChart(who["nurse.priya"], stayId)).plan[0].due?.overdue).toBe(true);
+    await expect(nursing.reviewCareNeed(who.frontdesk, fall, { progress: "SAME" })).rejects.toEqual(status(403));
+    await expect(nursing.reviewCareNeed(who["nurse.priya"], fall, { progress: "GONE" })).rejects.toThrow();
+    await expect(nursing.reviewCareNeed(who["nurse.priya"], fall, { progress: "WORSE" }), "worse needs a few words").rejects.toEqual(status(400));
+    await expect(nursing.reviewCareNeed(who["nurse.priya"], "no-such-need", { progress: "SAME" })).rejects.toEqual(status(404));
+    await nursing.reviewCareNeed(who["nurse.priya"], fall, { progress: "WORSE", note: "Unsteady on standing; physician told" });
+    const row = (await nursing.nursingChart(who["dr.rao"], stayId)).plan.find((n) => n.id === fall)!;
+    expect(row.reviews[0]).toMatchObject({ progress: "WORSE", note: "Unsteady on standing; physician told", byName: who["nurse.priya"].name });
+    expect(row.due?.overdue).toBe(false);
+    expect((await nursing.roundSummary(who["nurse.priya"]))[stayId].plan).toBe(0);
+  });
+
+  it("closes a need once: dropping it early needs a reason, and of two people closing at the same moment one goes through", async () => {
+    await expect(nursing.reviewCareNeed(who["nurse.priya"], fall, { progress: "STOPPED" })).rejects.toEqual(status(400));
+    const both = await Promise.allSettled([nursing.reviewCareNeed(who["nurse.priya"], fall, { progress: "MET" }), nursing.reviewCareNeed(who["dr.rao"], fall, { progress: "MET" })]);
+    expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await db.carePlanReview.count({ where: { itemId: fall, progress: "MET" } }), "the one that lost left no review behind").toBe(1);
+    await expect(nursing.reviewCareNeed(who["nurse.priya"], fall, { progress: "SAME" })).rejects.toEqual(status(409));
+    const row = (await nursing.nursingChart(who["nurse.priya"], stayId)).plan.find((n) => n.id === fall)!;
+    expect(row).toMatchObject({ status: "RESOLVED", due: null });
+    expect(row.resolvedAt).toBeInstanceOf(Date);
+    // a closed need frees its name: the same need can come back later in the stay
+    again = (await nursing.addCareNeed(who["nurse.priya"], stayId, { ...need, reviewHours: "24" })).id;
+  });
+
+  it("keeps the need due soonest on top, holds no more than twenty open needs, and closes a dropped need with its reason", async () => {
+    const pain = { problem: "Pain", goal: "Comfortable at rest", interventions: "Ask about pain each round", reviewHours: "8" };
+    await expect(nursing.addCareNeed(who.admin, stayId, pain), "the administrator reads no chart").rejects.toEqual(status(403));
+    const id = (await nursing.addCareNeed(assistant, stayId, pain)).id; // a medical assistant charts too
+    expect((await nursing.nursingChart(who["nurse.priya"], stayId)).plan.slice(0, 2).map((n) => n.problem)).toEqual(["Pain", "Risk of falling"]);
+    await db.carePlanItem.createMany({ data: Array.from({ length: 18 }, (_, k) => ({ admissionId: stayId, patientId: asha, problem: `Filler ${k}`, goal: "x", interventions: "x", reviewHours: 24, createdByName: "test" })) });
+    await expect(nursing.addCareNeed(who["nurse.priya"], stayId, { ...pain, problem: "One too many" })).rejects.toThrow(/20 open needs/);
+    await db.carePlanItem.deleteMany({ where: { admissionId: stayId, problem: { startsWith: "Filler" } } });
+    await nursing.reviewCareNeed(who["nurse.priya"], id, { progress: "STOPPED", note: "Pain settled after the dressing change" });
+    expect(await db.carePlanItem.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: "RESOLVED", resolvedByName: who["nurse.priya"].name });
+    expect(await db.auditEvent.count({ where: { action: "nursing.careplan.review", patientId: asha, outcomeDescription: "no longer needed" } })).toBe(1);
+  });
+
+  it("asks for a reason before the plan of a restricted record is read or changed", async () => {
+    await db.chartAccessGrant.deleteMany({ where: { patientId: asha, userId: who["nurse.priya"].id } });
+    await setRestricted(who["dr.rao"], asha, true);
+    try {
+      await expect(nursing.addCareNeed(who["nurse.priya"], stayId, { ...need, problem: "Wound care" })).rejects.toEqual(status(423));
+      await expect(nursing.reviewCareNeed(who["nurse.priya"], again, { progress: "SAME" })).rejects.toEqual(status(423));
+      await expect(nursing.nursingChart(who["nurse.priya"], stayId)).rejects.toEqual(status(423));
+    } finally {
+      await breakGlass(who["dr.rao"], asha, { reason: "Lifting the restriction after the test" });
+      await setRestricted(who["dr.rao"], asha, false);
+    }
+    expect(await db.carePlanItem.count({ where: { admissionId: stayId, status: "ACTIVE" } }), "nothing was added or closed meanwhile").toBe(1);
+  });
+});
+
 describe("the fluid chart", () => {
   it("adds up intake and output, and flags low urine output against the patient's weight", async () => {
     await db.admission.update({ where: { id: stayId }, data: { admittedAt: new Date(Date.now() - 10 * HOUR) } });
@@ -182,7 +262,13 @@ describe("the fluid chart", () => {
     await ward.discharge(who["dr.rao"], stayId, { disposition: "HOME", dischargeSummary: "Nursing round test finished. Patient well and going home." });
     await expect(nursing.recordDose(who["nurse.priya"], stayId, telmisartan, { status: "HELD", reason: "x" })).rejects.toEqual(status(409));
     await expect(nursing.recordFluid(who["nurse.priya"], stayId, { route: "ORAL", volumeMl: "100" })).rejects.toEqual(status(409));
-    expect((await nursing.nursingChart(who["nurse.priya"], stayId)).open).toBe(false);
+    const chart = await nursing.nursingChart(who["nurse.priya"], stayId);
+    expect(chart.open).toBe(false);
+    // the care plan stays readable and is closed to change
+    const left = chart.plan.find((n) => n.status === "ACTIVE")!;
+    await expect(nursing.addCareNeed(who["nurse.priya"], stayId, { problem: "Pain", goal: "Comfortable at rest", interventions: "Ask about pain each round", reviewHours: "8" })).rejects.toEqual(status(409));
+    await expect(nursing.reviewCareNeed(who["nurse.priya"], left.id, { progress: "MET" })).rejects.toEqual(status(409));
+    expect(left.due, "nothing is due once the stay has ended").toBeNull();
   });
 
   it("puts the doses in the FHIR export: given as completed, held or refused as not-done with the reason", async () => {
@@ -191,6 +277,12 @@ describe("the fluid chart", () => {
     const rows = bundle.entry.map((e) => e.resource as unknown as { status: string; statusReason?: { text: string }[]; context: { reference: string } });
     expect(rows.filter((r) => r.status === "completed").length).toBe(3);
     expect(rows.find((r) => r.statusReason?.[0].text === "Refused by the patient: Nausea")).toMatchObject({ status: "not-done", context: { reference: `Encounter/${stayId}` } });
+    const plans = (await fhirEverything(who["dr.rao"], asha, "CarePlan")).entry.map((e) => e.resource as unknown as { status: string; title: string; period: { end?: string }; encounter: { reference: string }; activity: { detail: { status: string; description: string } }[] });
+    // met = completed; dropped = revoked; left open when the stay ended = revoked, never "active" on a finished stay
+    expect(plans.map((p) => `${p.title}: ${p.status}`).sort()).toEqual(["Pain: revoked", "Risk of falling: completed", "Risk of falling: revoked"]);
+    const left = plans.find((p) => p.title === "Risk of falling" && p.status === "revoked")!;
+    expect(left).toMatchObject({ encounter: { reference: `Encounter/${stayId}` }, activity: [{ detail: { status: "stopped", description: "Call bell within reach, bed at lowest height" } }] });
+    expect(left.period.end, "it ended with the stay").toBeTruthy();
   });
 });
 
