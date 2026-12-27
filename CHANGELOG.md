@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.18.0 (27 December 2026): operating theatre lists
+
+### Added
+
+- **Theatres.** The administrator names the operating theatres on a new Theatre page, and takes one out of use when nothing is still to come in it. The administrator sees how many operations are to come, never who.
+- **Booking an operation, from the patient's chart.** A physician or nurse enters the operation, the side, the anaesthesia, the surgeon, the theatre, the planned start and the minutes. The side and the anaesthesia are chosen each time; nothing is filled in.
+- **No two places at once.** A booking is refused when the theatre, the patient or the surgeon is already in an operation at that time, and says until when. An operation that finished early gives its time back, so a patient can return to theatre.
+- **The day's list.** Each theatre's operations in planned order, with the patient's ward and bed, and links to the day before and after. An operation begun on an earlier day and not signed out stays on today's list.
+- **The three safety pauses, in order.** Sign in (before anaesthesia), time out (before the first cut) and sign out (before the patient leaves) are each recorded with a ticked confirmation, by name and time, after the three pauses of the WHO Surgical Safety Checklist (2009). None can be skipped, and the pause box repeats the patient, the operation and the side. This records that the theatre's own checklist was completed; it does not replace it.
+- **Moving and calling off.** An operation that has not started moves to another time or theatre. One can be called off, with the reason, until the first cut.
+- **In the record export.** An operation that took place is a FHIR `Procedure` with its side, surgeon and times. One only booked or called off is not exported as done.
+
+### Changed
+
+- Confirming a patient's death also calls off their operations still to come. The list of decided death records shows how many, and after a death is taken back that they are to be booked again; they are not put back automatically.
+- Today's theatre list also carries what an earlier day left open: an operation not signed out, and one booked that never started.
+- The patient's "Who has seen my record" has plain words for an operation booked, moved, cancelled or checked.
+
+### Not in this change
+
+- **No anaesthetic record, operation note, implant or count sheet.** The list says who, what, where and when, and that each pause was made.
+- **A record that needs a reason shows who and when on the list, not what.** With care-team access on, the surgeon and the theatre team are not on a patient's team by the operation alone, so they give a reason for each patient.
+- **The surgeon is not held across theatres:** two bookings for one surgeon made in the same instant in two theatres can both pass (marked as a shortcut).
+- **No charge is added to a bill, no message goes to the patient, and the patient does not see a coming operation on the portal.**
+- **Planned times only:** an operation that overruns does not push the next one, and nothing stops a second patient being signed in to the same theatre.
+
 ## 1.17.0 (27 December 2026): nursing care plans
 
 ### Added
@@ -23,7 +49,7 @@
 - **Closing a need has no "are you sure".** The choice itself says "close".
 - **An overdue review raises no message.** It shows on the bed board and the stay page.
 - **The patient sees the plan only in the downloaded copy of the record**, not on a portal page.
-- **Operating theatre lists** are still on the roadmap.
+- **Operating theatre lists** came in 1.18.0.
 
 ## 1.16.0 (27 December 2026): ward rosters; a change of attending physician
 

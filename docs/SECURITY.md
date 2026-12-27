@@ -454,6 +454,22 @@ The second reader approved the fixes: nothing of medium or higher severity, four
 
 No test: what the handover draft is given about the plan (it needs a running model); a review or a withdrawal racing a write (they need two requests at the same instant). These last fixes were read by nobody independent.
 
+### Twentieth review, version 1.18.0
+
+One independent security read of the whole change (operating theatre lists), then a second reader on the fixes. Nothing critical or high. No way was found to read or change an operation without the permission and the chart check. Five medium points, all fixed and tested unless said otherwise:
+
+- A finished operation still held its planned time, so a patient who had to go back to theatre could not be booked. One that is signed out now gives its time back.
+- The green "Recorded." of one pause stayed on screen under the next pause, where it read as that pause being done. The form is reset at each pause (seen in the browser test's screenshot, not tested).
+- Operations called off by a confirmed death were reported nowhere and stayed gone if the death was taken back. The count is now in the audit entry and on the list of decided death records, which also says, after a correction, that they are to be booked again. They are not put back automatically.
+- A death one person had reported and nobody had confirmed blocked booking and sign in, with a message pointing at a step that was itself refused. Only a confirmed death stops them now, as for a visit.
+- An operation that ran past midnight dropped off the day's list, and the side was not prominent at the pause. Today's list keeps anything not signed out; the pause box repeats patient, operation and side.
+
+Low points fixed: the booking of an archived record no longer holds a theatre; ids from the browser are checked; a sign in checks the day against what is in the database at that moment; two people signing the same patient in at once get the right message; a time out is refused after a confirmed death; the sign in is not offered on a future day; long text wraps on a phone.
+
+The second reader found the fixes correct in the server code and raised three points, all fixed: the "operations called off" count was only in a message that vanishes with its button, so it is now on the list of decided death records and in the confirmation question (seen in no browser; the database test reads the list); one new test proved nothing and was rewritten to fail without its rule; an operation booked on a past day that never started was on no current list and held its theatre for good, so today's list now carries it. These last fixes were read by nobody independent.
+
+Accepted and written down: with care-team access on, the surgeon and the theatre team are outside a patient's team unless tied another way, so each row is veiled and needs a reason; the surgeon is not held across theatres (a shortcut in the code); the tests fix "today" once and can fail in the few seconds around midnight.
+
 ## Known limits
 
 - **The death record.** It is the clinic's own note that a patient has died, recorded by one member of staff and confirmed by another on what they were told; nothing checks it against a certificate or a registry. Until the second person acts, reminders have stopped but the portal is open and visits are booked. A clinic with one clinician and no other staff cannot confirm at all. The dates compare by the server's calendar day (`TZ`).

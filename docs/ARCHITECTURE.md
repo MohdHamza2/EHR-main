@@ -61,7 +61,7 @@ Every exported function takes an `Actor` first and begins with `authorize()` (or
 
 ## Data model
 
-63 Prisma models, the clinical ones following FHIR resource shapes: `Patient` (+ telecoms, addresses), `Practitioner`, `Encounter`, `Observation`, `Condition`, `AllergyIntolerance`, `MedicationRequest`, `LabResult`, `Immunization`, `ClinicalNote`, `Appointment`, `MessageThread`/`Message`, `User`, `AuditEvent`, `AiInteraction`, and supporting tables. Patients are soft-deleted (`deletedAt`); clinical records are never hard-deleted through the application.
+65 Prisma models, the clinical ones following FHIR resource shapes: `Patient` (+ telecoms, addresses), `Practitioner`, `Encounter`, `Observation`, `Condition`, `AllergyIntolerance`, `MedicationRequest`, `LabResult`, `Immunization`, `ClinicalNote`, `Appointment`, `MessageThread`/`Message`, `User`, `AuditEvent`, `AiInteraction`, and supporting tables. Patients are soft-deleted (`deletedAt`); clinical records are never hard-deleted through the application.
 
 ## Decisions worth knowing
 
