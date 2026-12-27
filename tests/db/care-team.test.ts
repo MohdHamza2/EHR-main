@@ -198,6 +198,103 @@ describe("care-team access", () => {
     expect((await db.auditEvent.findFirst({ where: { action: "inpatient.admit", resourceId: stay.id }, select: { outcomeDescription: true } }))?.outcomeDescription).toContain(`attending ${doctor.name}`);
   });
 
+  it("puts only a ward's own nurses on the team once the ward has a roster; a ward with none keeps every nurse; the roster is kept by whoever sets up wards", async () => {
+    const p = await patient(), nurse = who["nurse.priya"], doctor = who["dr.rao"];
+    const second = await db.user.create({ data: { email: "roster.nurse@test.invalid", name: "Roster Nurse", role: "NURSE", password: "not-a-hash" } });
+    const other: Actor = { id: second.id, name: second.name, role: "NURSE", practitionerId: null };
+    try {
+      for (const name of ["Alpha Roster Ward", "Beta Roster Ward"]) await ward.createWard(who.admin, { name, kind: "GENERAL", beds: 1 });
+      const setup = async (name: string) => (await ward.wardSetup(who.admin)).find((w) => w.name === name)!;
+      const bedOf = async (name: string) => (await ward.freeBeds(nurse)).find((x) => x.label.startsWith(name))!;
+      const alpha = await setup("Alpha Roster Ward"), beta = await setup("Beta Roster Ward");
+      await access.breakGlass(nurse, p.id, { reason: "Admitting from the emergency room" });
+      const stay = await ward.admit(nurse, p.id, { bedId: (await bedOf("Alpha Roster Ward")).id, reason: "Asthma, for nebulisers", attendingId: doctor.id });
+      await db.chartAccessGrant.deleteMany({ where: { patientId: p.id } });
+      expect([await why(nurse, p.id), await why(other, p.id)], "no roster yet: every nurse").toEqual(["WARD", "WARD"]);
+
+      // whoever sets up wards keeps the roster, and only nurses go on it
+      await expect(ward.addToRoster(nurse, alpha.id, { userId: nurse.id }), "a nurse does not put herself on a ward").rejects.toEqual(status(403));
+      await expect(ward.rosterChoices(nurse)).rejects.toEqual(status(403));
+      await expect(ward.addToRoster(who.admin, alpha.id, { userId: doctor.id }), "nurses only").rejects.toEqual(status(400));
+      await expect(ward.addToRoster(who.admin, "no-such-ward", { userId: other.id })).rejects.toEqual(status(404));
+      expect((await ward.rosterChoices(who.admin)).map((u) => u.id)).toEqual(expect.arrayContaining([nurse.id, other.id]));
+      await ward.addToRoster(who.admin, alpha.id, { userId: other.id });
+      await expect(ward.addToRoster(who.admin, alpha.id, { userId: other.id })).rejects.toEqual(status(409));
+      expect((await setup("Alpha Roster Ward")).staff.map((r) => r.user.name)).toEqual(["Roster Nurse"]);
+
+      // now the ward's own nurse and the attending are on the team; another nurse is shown the name and gives a reason for the rest
+      expect([await why(nurse, p.id), await why(other, p.id), await why(doctor, p.id)]).toEqual([null, "WARD", "WARD"]);
+      await expect(ward.getStay(nurse, stay.id)).rejects.toEqual(status(access.RESTRICTED));
+      expect(await ward.stayPatient(nurse, stay.id), "the page can still point to the chart").toBe(p.id);
+      const row = async (actor: Actor) => (await ward.bedBoard(actor)).flatMap((w) => w.beds).find((b) => b.stay?.id === stay.id)?.stay;
+      expect([(await row(nurse))?.closed, (await row(nurse))?.reason, (await row(other))?.closed, (await row(other))?.reason]).toEqual([true, access.NOT_SHOWN, false, "Asthma, for nebulisers"]);
+
+      // a move to a ward with another roster changes whose patient she is; a nurse who is not the ward's does not move the patient without a reason
+      await ward.addToRoster(who.admin, beta.id, { userId: nurse.id });
+      await expect(ward.transfer(nurse, stay.id, { bedId: (await bedOf("Beta Roster Ward")).id })).rejects.toEqual(status(access.RESTRICTED));
+      await ward.transfer(other, stay.id, { bedId: (await bedOf("Beta Roster Ward")).id });
+      expect([await why(nurse, p.id), await why(other, p.id)]).toEqual(["WARD", null]);
+
+      // taking the last name off gives the ward back to every nurse
+      const entry = (await setup("Beta Roster Ward")).staff[0];
+      await expect(ward.removeFromRoster(nurse, beta.id, entry.id)).rejects.toEqual(status(403));
+      await expect(ward.removeFromRoster(who.admin, alpha.id, entry.id), "the entry of another ward").rejects.toEqual(status(404));
+      await ward.removeFromRoster(who.admin, beta.id, entry.id);
+      await expect(ward.removeFromRoster(who.admin, beta.id, entry.id)).rejects.toEqual(status(404));
+      expect([await why(nurse, p.id), await why(other, p.id)]).toEqual(["WARD", "WARD"]);
+
+      // a clinic that does not use care-team access: a roster closes nothing
+      await ward.addToRoster(who.admin, beta.id, { userId: nurse.id });
+      setting.CARE_TEAM_ACCESS = false;
+      try { await expect(ward.getStay(other, stay.id)).resolves.toMatchObject({ id: stay.id }); expect((await row(other))?.closed).toBe(false); } finally { setting.CARE_TEAM_ACCESS = true; }
+      // an account that is closed stays on the roster until it is taken off, and the ward stays its roster's: it does not fall open to every nurse
+      const mine = (await setup("Beta Roster Ward")).staff[0];
+      await ward.removeFromRoster(who.admin, beta.id, mine.id);
+      await ward.addToRoster(who.admin, beta.id, { userId: other.id });
+      await db.user.update({ where: { id: second.id }, data: { isActive: false } });
+      setting.CARE_TEAM_ACCESS = true;
+      expect(await why(nurse, p.id), "a roster of one closed account").toBeNull();
+      expect((await setup("Beta Roster Ward")).staff.map((r) => r.user.isActive), "and the administrator sees why").toEqual([false]);
+    } finally { await db.user.delete({ where: { id: second.id } }); }
+  });
+
+  it("hands a patient in hospital over to another physician: by someone on the team, never by the newcomer for themself; the patient sees it", async () => {
+    const p = await patient(), nurse = who["nurse.priya"], doctor = who["dr.rao"];
+    const second = await db.user.create({ data: { email: "roster.doctor@test.invalid", name: "Dr. Taking Over", role: "PHYSICIAN", password: "not-a-hash" } });
+    const next: Actor = { id: second.id, name: second.name, role: "PHYSICIAN", practitionerId: null };
+    try {
+      await ward.createWard(who.admin, { name: "Handover Ward", kind: "GENERAL", beds: 1 });
+      const bed = (await ward.freeBeds(nurse)).find((b) => b.label.startsWith("Handover Ward"))!;
+      await access.breakGlass(nurse, p.id, { reason: "Admitting from the emergency room" });
+      const stay = await ward.admit(nurse, p.id, { bedId: bed.id, reason: "Heart failure, for diuresis", attendingId: doctor.id });
+      await db.chartAccessGrant.deleteMany({ where: { patientId: p.id } });
+      const stored = () => db.admission.findUnique({ where: { id: stay.id }, select: { attendingId: true, attendingName: true } });
+      expect(await why(next, p.id)).toBeNull();
+      await expect(ward.setAttending(next, stay.id, { attendingId: next.id }), "not without opening the chart").rejects.toEqual(status(access.RESTRICTED));
+      await access.breakGlass(next, p.id, { reason: "Asked to see her on the round" });
+      await expect(ward.setAttending(next, stay.id, { attendingId: next.id }), "a reason is not the team").rejects.toEqual(status(403));
+      await expect(ward.setAttending(doctor, stay.id, { attendingId: doctor.id }), "not oneself").rejects.toEqual(status(400));
+      await expect(ward.setAttending(nurse, stay.id, { attendingId: who.frontdesk.id }), "a physician's account").rejects.toEqual(status(400));
+      await expect(ward.setAttending(nurse, stay.id, { attendingId: doctor.id }), "already the attending").rejects.toEqual(status(409));
+      await expect(ward.setAttending(who.frontdesk, stay.id, { attendingId: next.id })).rejects.toEqual(status(403));
+      expect(await stored()).toEqual({ attendingId: doctor.id, attendingName: doctor.name });
+
+      expect(await ward.setAttending(doctor, stay.id, { attendingId: next.id }), "she was on the team only as the attending, so the stay no longer opens to her").toEqual({ open: false });
+      await db.chartAccessGrant.deleteMany({ where: { patientId: p.id } });
+      expect(await stored()).toEqual({ attendingId: next.id, attendingName: next.name });
+      expect([await why(next, p.id), await why(doctor, p.id)], "the newcomer is on the team; the physician who handed over no longer is").toEqual(["WARD", null]);
+      const seen = await accessLog({ id: "the-patient", name: "Team Check", role: "PATIENT", patientId: p.id });
+      expect(seen.find((e) => e.action === "inpatient.attending.change")?.reason).toBe(`Attending physician: ${next.name} (was ${doctor.name})`);
+
+      // a clinic that does not use care-team access: a physician takes a patient over by their own hand
+      setting.CARE_TEAM_ACCESS = false;
+      try { await ward.setAttending(doctor, stay.id, { attendingId: doctor.id }); } finally { setting.CARE_TEAM_ACCESS = true; }
+      expect(await stored()).toEqual({ attendingId: doctor.id, attendingName: doctor.name });
+      await ward.discharge(doctor, stay.id, { disposition: "HOME", dischargeSummary: "Diuresed. Weight down 3 kg. Sent home on furosemide." });
+      await expect(ward.setAttending(nurse, stay.id, { attendingId: next.id }), "the stay has ended").rejects.toEqual(status(409));
+    } finally { await db.user.delete({ where: { id: second.id } }); }
+  });
+
   it("lets the desk, or a clinician on the team for a colleague, record the patient's own physician; nobody names themself; the patient sees it", async () => {
     const p = await patient(), doctor = who["dr.rao"], nurse = who["nurse.priya"], mine = doctor.practitionerId!;
     const own = async () => (await db.patient.findUniqueOrThrow({ where: { id: p.id }, select: { primaryPhysicianId: true } })).primaryPhysicianId;
