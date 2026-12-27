@@ -307,21 +307,24 @@ export async function withdrawStay(actor: Actor, id: string, raw: unknown) {
   const i = withdrawInput.parse(raw);
   const stay = await db.admission.findFirst({
     where: { id, patient: { deletedAt: null } },
-    select: { patientId: true, status: true, disposition: true, patient: { select: { deceasedBoolean: true } }, _count: { select: { doses: true, doseChecks: true, fluids: true, handovers: true } } },
+    select: { patientId: true, status: true, disposition: true, patient: { select: { deceasedBoolean: true } }, _count: { select: { doses: true, doseChecks: true, fluids: true, handovers: true, carePlan: true } } },
   });
   if (!stay) throw notFound("Stay not found.");
   await assertChartAccess(actor, stay.patientId);
   if (stay.status === "WITHDRAWN") throw new AppError("This stay has already been withdrawn.", 409);
   if (stay.status === "DISCHARGED") authorize(actor, "inpatient:discharge"); // a physician signed its summary, so a physician withdraws it
   const c = stay._count;
-  if (c.doses + c.doseChecks + c.fluids + c.handovers > 0) throw new AppError("A dose, a second check, a fluid entry or a handover has been charted in this stay, so it cannot be withdrawn. End the stay and say in the summary what happened.", 409);
+  if (c.doses + c.doseChecks + c.fluids + c.handovers + c.carePlan > 0) throw new AppError("A dose, a second check, a fluid entry, a handover or a care plan need has been charted in this stay, so it cannot be withdrawn. End the stay and say in the summary what happened.", 409);
   if (stay.disposition === "DIED" && stay.patient.deceasedBoolean) throw new AppError("This stay ended with the patient's death. Correct the death record on the patient's page first.", 409);
   if (await db.invoiceLine.count({ where: { sourceRef: `bed:${id}` } })) throw new AppError("This stay is on a bill, so it cannot be withdrawn.", 409);
-  // shortcut: a dose or fluid charted in the instant between these checks and the write can land on a withdrawn stay, and a bill line can be added in it; lock the stay in the nursing and billing writes when a ward runs many hands at once
+  // shortcut: a dose, fluid or care plan need charted in the instant between these checks and the write can land on a withdrawn stay, and a bill line can be added in it; lock the stay in the nursing and billing writes when a ward runs many hands at once
   const nothing = { none: {} };
-  const { count } = await db.admission.updateMany({
-    where: { id, status: stay.status, doses: nothing, doseChecks: nothing, fluids: nothing, handovers: nothing }, // nothing charted since it was read
-    data: { status: "WITHDRAWN", openPatientKey: null, openBedKey: null, withdrawnAt: new Date(), withdrawnByName: actor.name, withdrawnReason: i.reason },
+  const count = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Admission" WHERE id = ${id} FOR UPDATE`; // wait for anyone writing to this stay's care plan, so the check below sees what they wrote
+    return (await tx.admission.updateMany({
+      where: { id, status: stay.status, doses: nothing, doseChecks: nothing, fluids: nothing, handovers: nothing, carePlan: nothing }, // nothing charted since it was read
+      data: { status: "WITHDRAWN", openPatientKey: null, openBedKey: null, withdrawnAt: new Date(), withdrawnByName: actor.name, withdrawnReason: i.reason },
+    })).count;
   });
   if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);
   await audit(actor, { type: "update", action: "inpatient.stay.withdraw", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: i.reason });

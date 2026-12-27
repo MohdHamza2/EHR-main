@@ -3,8 +3,9 @@ import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Pill, type Tone } from "@/components/tone";
 import { LetterEditor } from "@/components/chart/letter-editor";
 import { BRAND } from "@/lib/brand";
-import { draftHandoverAction, rateAiAction, recordDoseAction, recordFluidAction, removeFluidAction, saveHandoverAction, confirmDoseCheckAction, requestDoseCheckAction } from "@/app/actions";
+import { addCareNeedAction, reviewCareNeedAction, draftHandoverAction, rateAiAction, recordDoseAction, recordFluidAction, removeFluidAction, saveHandoverAction, confirmDoseCheckAction, requestDoseCheckAction } from "@/app/actions";
 import { FLUID_IN, FLUID_OUT, FLUID_ROUTES, isIntake, URINE_LOW_ML_KG_H, URINE_WINDOW_HOURS, type DoseState } from "@/lib/clinical/nursing";
+import { COMMON_NEEDS, PROGRESS, PROGRESS_SHORT, REVIEW_EVERY, type Progress } from "@/lib/care-plan";
 import { DOSE_STATUS, type nursingChart } from "@/server/nursing";
 
 /** A dose time that may be yesterday's: always with its day, so two "8:00 AM" doses cannot be confused. */
@@ -16,9 +17,15 @@ const STATE: Record<DoseState, [Tone, string]> = {
 };
 const DOSE_TONE: Record<string, Tone> = { GIVEN: "green", HELD: "amber", REFUSED: "red" };
 
+type Review = Awaited<ReturnType<typeof nursingChart>>["plan"][number]["reviews"][number];
+const ReviewLine = ({ r }: { r: Review }) => (
+  <p className="text-sm"><Pill tone={r.progress === "WORSE" ? "red" : r.progress === "BETTER" ? "green" : "slate"}>{PROGRESS_SHORT[r.progress as Progress] ?? r.progress}</Pill> {r.note ? `${r.note} · ` : ""}<span className="hint">{formatDateTime(r.at)} · {r.byName}</span></p>
+);
+
 /** The medicines round and the fluid balance chart of one stay. Forms appear only for people who may record. */
 export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, canDraft }: { stayId: string; chart: Awaited<ReturnType<typeof nursingChart>>; canGive: boolean; canChart: boolean; canHandover: boolean; canDraft: boolean }) {
-  const { lines, history, fluids, balance, urine } = chart;
+  const { lines, history, fluids, balance, urine, plan } = chart;
+  const needs = plan.filter((n) => n.status === "ACTIVE"), closed = plan.filter((n) => n.status !== "ACTIVE");
   return (
     <>
       <section className="panel space-y-3" aria-labelledby="round">
@@ -125,6 +132,60 @@ export function NursingPanel({ stayId, chart, canGive, canChart, canHandover, ca
           </table>
         )}
       </section>
+
+      {(plan.length > 0 || (chart.open && canChart)) && (
+        <section className="panel space-y-3" aria-labelledby="careplan">
+          <h2 id="careplan">Nursing care plan</h2>
+          {!chart.open && needs.length > 0 && <p className="hint">These needs were still open when the stay ended.</p>}
+          {needs.length === 0 ? <p className="hint">{closed.length ? "Every need on the plan is closed." : "Nothing on the plan yet. Add what this patient needs from nursing, in your own words."}</p> : (
+            <ul className="divide-y" aria-label="Open needs">
+              {needs.map((n) => (
+                <li key={n.id} className="space-y-1 py-3 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-medium">{n.problem}</span>
+                    {n.due && <Pill tone={n.due.overdue ? "red" : "slate"}>{n.due.overdue ? `review due since ${slotTime(n.due.dueAt)}` : `next review by ${slotTime(n.due.dueAt)}`}</Pill>}
+                  </div>
+                  <p className="text-sm"><span className="font-medium">Aim:</span> {n.goal}</p>
+                  <p className="whitespace-pre-wrap text-sm"><span className="font-medium">To do:</span> {n.interventions}</p>
+                  <p className="hint">Review: {REVIEW_EVERY[n.reviewHours as keyof typeof REVIEW_EVERY] ?? `every ${n.reviewHours} hours`} · added {formatDateTime(n.createdAt)} by {n.createdByName}</p>
+                  {n.reviews.slice(0, 3).map((r) => <ReviewLine key={r.id} r={r} />)}
+                  {n.reviews.length > 3 && (
+                    <details>
+                      <summary className="cursor-pointer text-sm font-medium text-primary">Earlier reviews of {n.problem} ({n.reviews.length - 3})</summary>
+                      <div className="mt-1 space-y-1">{n.reviews.slice(3).map((r) => <ReviewLine key={r.id} r={r} />)}</div>
+                    </details>
+                  )}
+                  {chart.open && canChart && (
+                    <ActionForm action={reviewCareNeedAction.bind(null, n.id)} submit="Record review" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0 pt-1">
+                      <div><label className="label" htmlFor={`progress-${n.id}`}>How is it now: {n.problem}</label><select id={`progress-${n.id}`} name="progress" required defaultValue="" className="field"><option value="" disabled>Choose</option>{Object.entries(PROGRESS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+                      <div className="min-w-0 flex-1"><label className="label" htmlFor={`note-${n.id}`}>Note<span className="sr-only"> for {n.problem}</span> <span className="hint">(needed when worse or closed early)</span></label><input id={`note-${n.id}`} name="note" maxLength={500} className="field" /></div>
+                    </ActionForm>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {closed.length > 0 && (
+            <details>
+              <summary className="cursor-pointer text-sm font-medium text-primary">Closed needs ({closed.length})</summary>
+              <ul className="mt-2 space-y-1 text-sm" aria-label="Closed needs">
+                {closed.map((n) => <li key={n.id}><span className="font-medium">{n.problem}</span> · {PROGRESS_SHORT[n.reviews[0]?.progress as Progress] ?? "closed"}{n.reviews[0]?.note ? `: ${n.reviews[0].note}` : ""} <span className="hint">· {n.resolvedAt ? formatDateTime(n.resolvedAt) : ""} · {n.resolvedByName}</span></li>)}
+              </ul>
+            </details>
+          )}
+          {chart.open && canChart && (
+            <ActionForm action={addCareNeedAction.bind(null, stayId)} submit="Add to care plan">
+              <h3 className="font-medium">Add a need</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div><label className="label" htmlFor="need-problem">Need</label><input id="need-problem" name="problem" required maxLength={120} list="common-needs" className="field" placeholder="Risk of falling" /><datalist id="common-needs">{COMMON_NEEDS.map((c) => <option key={c} value={c} />)}</datalist></div>
+                <div><label className="label" htmlFor="need-review">Look again</label><select id="need-review" name="reviewHours" defaultValue="8" className="field">{Object.entries(REVIEW_EVERY).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+              </div>
+              <div><label className="label" htmlFor="need-goal">Aim</label><input id="need-goal" name="goal" required maxLength={300} className="field" placeholder="No fall during this stay" /></div>
+              <div><label className="label" htmlFor="need-todo">What is to be done</label><textarea id="need-todo" name="interventions" required maxLength={1000} rows={2} className="field" placeholder="Call bell within reach, bed at lowest height, help to the toilet" /><p className="hint">The patient can read the care plan in the copy of their record.</p></div>
+            </ActionForm>
+          )}
+        </section>
+      )}
 
       {(chart.handovers.length > 0 || (chart.open && canHandover)) && (
         <section className="panel space-y-3" aria-labelledby="handover-title">

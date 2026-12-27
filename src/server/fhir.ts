@@ -7,6 +7,7 @@ import { notFound } from "@/lib/errors";
 import { BRAND } from "@/lib/brand";
 import { LOCAL_SYSTEM } from "@/lib/clinical/catalog";
 import { dayOf } from "@/lib/death";
+import { fhirPlanStatus } from "@/lib/care-plan";
 import { assertChartAccess } from "./access";
 
 const LOINC = "http://loinc.org";
@@ -19,7 +20,7 @@ async function everything(patientId: string): Promise<Resource[]> {
   const p = await db.patient.findFirst({
     where: { id: patientId, deletedAt: null },
     include: { telecoms: true, addresses: true, deathRecords: { where: { outcome: "CONFIRMED", diedAt: { not: null } }, orderBy: { decidedAt: "desc" }, take: 1, select: { timeKnown: true } }, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true,
-      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true,
+      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true, carePlan: { include: { reviews: { orderBy: { at: "desc" }, take: 1, select: { progress: true } } } },
       imagingStudies: { include: { images: { select: { id: true, sopInstanceUid: true, instanceNumber: true } } } } },
   });
   if (!p) throw notFound("Patient not found.");
@@ -76,6 +77,17 @@ async function everything(patientId: string): Promise<Resource[]> {
       resourceType: "Encounter", id: e.id, subject, status: e.status.toLowerCase().replace(/_/g, "-"), class: act("AMB", "ambulatory"),
       identifier: [{ value: e.identifier }], type: e.type ? [{ text: e.type }] : undefined, period: { start: e.periodStart.toISOString(), end: e.periodEnd?.toISOString() },
     })),
+    // the nursing care plan of a stay: one CarePlan per need, in the nurse's own words
+    ...p.carePlan.map((n) => {
+      const stay = p.admissions.find((a) => a.id === n.admissionId);
+      const as = fhirPlanStatus({ status: n.status, lastProgress: n.reviews[0]?.progress }, stay?.status ?? "DISCHARGED");
+      return {
+        resourceType: "CarePlan", id: n.id, subject, status: as.status, intent: "plan", category: [{ text: "Nursing care plan" }],
+        title: n.problem, description: n.goal, encounter: { reference: `Encounter/${n.admissionId}` }, created: n.createdAt.toISOString(),
+        period: { start: n.createdAt.toISOString(), end: (n.resolvedAt ?? stay?.dischargedAt ?? stay?.withdrawnAt)?.toISOString() }, // a need left open ended with its stay
+        activity: [{ detail: { status: as.activity, description: n.interventions } }],
+      };
+    }),
     ...p.admissions.map((a) => ({
       resourceType: "Encounter", id: a.id, subject, status: a.status === "ADMITTED" ? "in-progress" : a.status === "WITHDRAWN" ? "entered-in-error" : "finished", class: act("IMP", "inpatient encounter"),
       period: { start: a.admittedAt.toISOString(), end: a.dischargedAt?.toISOString() }, reasonCode: [{ text: a.reason }],
@@ -142,7 +154,7 @@ export async function fhirOwnRecord(actor: Actor) {
 }
 
 /** Resource types served under Patient/{id}/{type}. The route and the capability statement both read this list. */
-export const FHIR_TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "MedicationDispense", "MedicationAdministration", "Immunization", "Encounter", "ServiceRequest", "ImagingStudy", "DiagnosticReport"];
+export const FHIR_TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "MedicationDispense", "MedicationAdministration", "Immunization", "Encounter", "CarePlan", "ServiceRequest", "ImagingStudy", "DiagnosticReport"];
 
 export const capabilityStatement = () => ({
   resourceType: "CapabilityStatement", status: "active", kind: "instance", fhirVersion: "4.0.1", format: ["json"], date: "2026-12-22",
