@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canCancel, canMove, dayRange, nextStep, overlaps } from "./theatre";
+import { canCancel, canMove, canNote, dayRange, nextStep, noteReady, noteState, overlaps } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -37,5 +37,17 @@ describe("theatre times", () => {
     expect(dayRange("2027-01-09", at(12)).future).toBe(false);
     expect(d.future).toBe(false);
     for (const bad of [undefined, "", "tomorrow", "2027-13-45", "2027-01-10; drop"]) expect(dayRange(bad, at(12)).key).toBe("2027-01-10");
+  });
+
+  it("opens the operation note at the time out, and lets it be signed once it says what was found and done", () => {
+    expect(canNote({ timeOutAt: null })).toBe(false);
+    expect(canNote({ timeOutAt: at(9) })).toBe(true);
+    expect(noteState({ timeOutAt: null }, null)).toBeNull();
+    expect(noteState({ timeOutAt: at(9) }, null)).toBe("NONE");
+    expect(noteState({ timeOutAt: at(9) }, { signedAt: null })).toBe("DRAFT");
+    expect(noteState({ timeOutAt: at(9) }, { signedAt: at(11) })).toBe("SIGNED");
+    expect(noteReady({ findings: "Indirect sac", performed: "Mesh repair" })).toBe(true);
+    expect(noteReady({ findings: "  ", performed: "Mesh repair" })).toBe(false);
+    expect(noteReady({ findings: "Indirect sac", performed: "ok" })).toBe(false);
   });
 });

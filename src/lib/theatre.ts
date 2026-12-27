@@ -18,6 +18,17 @@ export const SIDES = { LEFT: "Left", RIGHT: "Right", BOTH: "Both sides", NONE: "
 export type Side = keyof typeof SIDES;
 export const ANAESTHESIA = { GENERAL: "General", SPINAL: "Spinal or epidural", REGIONAL: "Regional block", LOCAL: "Local", SEDATION: "Sedation", NONE: "None" } as const;
 export type Anaesthesia = keyof typeof ANAESTHESIA;
+/** The operation note is written once the operation has begun: from the time out on. */
+export const canNote = (op: { timeOutAt: Date | null }) => !!op.timeOutAt;
+/** A note can be signed once it says what was found and what was done. */
+export const noteReady = (n: { findings: string; performed: string }) => n.findings.trim().length >= 3 && n.performed.trim().length >= 3;
+/** Where the note of an operation stands. */
+export const noteState = (op: { timeOutAt: Date | null }, note: { signedAt: Date | null } | null) => (!canNote(op) ? null : note?.signedAt ? "SIGNED" : note ? "DRAFT" : "NONE");
+/** How long after the sign out the surgeon stays on the patient's care team by the operation alone. */
+export const SURGEON_DAYS = 30;
+/** How long an operation left open (signed in, never signed out) keeps the nurses on the patient's care team. */
+export const OPEN_DAYS = 2;
+
 /** Why an operation was called off when its patient's death was confirmed. If the death is taken back, these are the ones to book again. */
 export const DEATH_CANCEL = "The patient's death was confirmed";
 export const OP_STATUS: Record<string, string> = { BOOKED: "booked", IN_THEATRE: "in theatre", DONE: "done", CANCELLED: "cancelled" };

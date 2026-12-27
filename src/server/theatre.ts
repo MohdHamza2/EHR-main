@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canMove, dayRange, endOf, nextStep, overlaps, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canMove, canNote, dayRange, endOf, nextStep, noteReady, noteState, overlaps, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 
 const HOUR = 3_600_000;
@@ -196,10 +196,10 @@ export async function recordStep(actor: Actor, id: string, raw: unknown) {
 }
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
-const ROW = { id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true } as const;
+const ROW = { id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } } } as const;
 type Row = Prisma.OperationGetPayload<{ select: typeof ROW }>;
-const shown = (o: Row, closed: boolean) => ({
-  ...o, closed, next: nextStep(o), canCancel: canCancel(o), canMove: canMove(o), end: endOf(o),
+const shown = ({ opNote, ...o }: Row, closed: boolean) => ({
+  ...o, closed, next: nextStep(o), canCancel: canCancel(o), canMove: canMove(o), end: endOf(o), noteState: noteState(o, opNote),
   // a record this person may not open without a reason: who is on the list and when, not what is being done
   ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null } : {}),
 });
@@ -211,11 +211,19 @@ export async function theatreList(actor: Actor, day?: string) {
   // today's list also carries what an earlier day left open: an operation that ran past midnight, and one booked that never started.
   // Each still holds its theatre, and is finished, moved or called off from here.
   const ops = await db.operation.findMany({ where: { OR: [{ start: { gte: range.from, lt: range.to } }, ...(range.today ? [{ status: { in: ["BOOKED", "IN_THEATRE"] }, start: { lt: range.from } }] : [])], patient: { deletedAt: null } }, orderBy: { start: "asc" }, select: { ...ROW, patient: { select: { id: true, firstName: true, lastName: true, mrn: true, admissions: { where: { status: "ADMITTED" }, take: 1, select: { bed: { select: { label: true, ward: { select: { name: true } } } } } } } } } });
-  const closed = await closedRecords(actor, ops.map((o) => o.patientId));
+  // a surgeon's own finished operations whose note is not signed yet, oldest first: an unwritten note is the easiest thing in a theatre to forget
+  const unsigned = { surgeonId: actor.id, status: "DONE", patient: { deletedAt: null }, OR: [{ opNote: { is: null } }, { opNote: { is: { signedAt: null } } }] };
+  const owed = can(actor, "theatre:note") ? await db.operation.findMany({
+    where: unsigned, orderBy: { signOutAt: "asc" }, take: 20,
+    select: { id: true, patientId: true, procedure: true, start: true, opNote: { select: { signedAt: true } }, patient: { select: { firstName: true, lastName: true, mrn: true } } },
+  }) : [];
+  const closed = await closedRecords(actor, [...ops, ...owed].map((o) => o.patientId));
   const rooms = await db.theatre.findMany({ where: { OR: [{ isActive: true }, { id: { in: ops.map((o) => o.theatreId) } }] }, orderBy: { name: "asc" }, select: { id: true, name: true, isActive: true } });
   await audit(actor, { type: "read", action: "theatre.list.view", resourceType: "Operation", detail: range.key });
   return {
     day: range,
+    owed: owed.length < 20 ? owed.length : await db.operation.count({ where: unsigned }), // the list below shows the 20 oldest
+    awaiting: owed.map((o) => ({ id: o.id, patientId: o.patientId, patient: o.patient, start: o.start, drafted: !!o.opNote, procedure: closed.has(o.patientId) ? NOT_SHOWN : o.procedure })),
     theatres: rooms.map((t) => ({
       ...t,
       operations: ops.filter((o) => o.theatreId === t.id).map(({ patient, ...o }) => ({ ...shown(o, closed.has(o.patientId)), carried: o.start < range.from, patient: { id: patient.id, firstName: patient.firstName, lastName: patient.lastName, mrn: patient.mrn }, bed: patient.admissions[0] && `${patient.admissions[0].bed.ward.name}, bed ${patient.admissions[0].bed.label}` })),
@@ -230,5 +238,60 @@ export async function operationsOf(actor: Actor, patientId: string) {
   await assertChartAccess(actor, patientId);
   const ops = await db.operation.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { start: "desc" }, take: 50, select: { ...ROW, theatre: { select: { name: true } } } });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.operations.view", resourceType: "Operation", patientId }); // the chart's own entry covers an empty list
-  return ops.map(({ theatre, ...o }) => ({ ...shown(o, false), theatre: theatre.name }));
+  const notes = await db.operationNote.findMany({ where: { operationId: { in: ops.map((o) => o.id) } }, include: { addenda: { orderBy: { at: "asc" } } } });
+  const writes = can(actor, "theatre:note");
+  return ops.map(({ theatre, ...o }) => {
+    const n = notes.find((x) => x.operationId === o.id);
+    // a draft is not yet part of the record: those who cannot write one are told only that it exists
+    return { ...shown(o, false), theatre: theatre.name, opNote: !n ? null : n.signedAt || writes ? n : { authorName: n.authorName, signedAt: null } };
+  });
+}
+
+const text = (max: number) => z.string().trim().max(max).default("");
+const noteInput = z.object({
+  findings: text(4000), performed: text(4000), complications: text(2000), specimens: text(500), team: text(500), plan: text(4000),
+  bloodLossMl: z.preprocess((v) => (v === "" || v == null ? undefined : v), z.coerce.number().int().min(0).max(20000).optional()),
+  seen: z.string().max(40).default(""), // when the draft this form was filled from was last saved; empty if there was none
+});
+
+/**
+ * Write the operation note, or sign it. It is a draft until signed, and any physician who may open the chart can carry a draft on:
+ * the person who signs is its author. A signed note is never changed; see addToOperationNote.
+ */
+export async function saveOperationNote(actor: Actor, id: string, raw: unknown, sign: boolean) {
+  authorize(actor, "theatre:note");
+  const op = await operationOf(actor, id);
+  if (op.status === "CANCELLED" || !canNote(op)) throw new AppError("The operation note is written once the operation has begun, after the time out.", 409);
+  const { seen, ...n } = noteInput.parse(raw);
+  if (sign && !op.signOutAt) throw new AppError("The note is signed after the sign out. Until then, save it as a draft.", 409);
+  if (sign && !noteReady(n)) throw new AppError("Write what was found and what was done before signing.", 400);
+  const now = new Date(), data = { ...n, bloodLossMl: n.bloodLossMl ?? null, authorId: actor.id, authorName: actor.name, signedAt: sign ? now : null };
+  const { had: before, savedAt } = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`; // two people saving the same note take turns
+    const had = await tx.operationNote.findUnique({ where: { operationId: op.id }, select: { id: true, authorId: true, authorName: true, signedAt: true, updatedAt: true } });
+    if (had?.signedAt) throw new AppError("This note is signed and cannot be changed. Add to it instead.", 409);
+    // the form sends every field, so one filled from an older copy would wipe what a colleague has saved since
+    if (had && had.updatedAt.toISOString() !== seen) throw new AppError(`${had.authorName} saved this draft after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);
+    if (had) await tx.operationNote.update({ where: { id: had.id }, data });
+    else await tx.operationNote.create({ data: { ...data, operationId: op.id, patientId: op.patientId } });
+    // read back, so the form is told the copy it now holds exactly as the database has it
+    return { had, savedAt: (await tx.operationNote.findUniqueOrThrow({ where: { operationId: op.id }, select: { updatedAt: true } })).updatedAt };
+  });
+  await audit(actor, { type: before ? "update" : "create", action: sign ? "theatre.note.sign" : "theatre.note.save", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: before && before.authorId !== actor.id ? `draft begun by ${before.authorName}` : undefined });
+  return savedAt.toISOString(); // what the form sends as "seen" with its next save
+}
+
+/** Add to a signed operation note: a correction, a late finding, a histology result. The note itself stays as signed. */
+export async function addToOperationNote(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "theatre:note");
+  const op = await operationOf(actor, id);
+  const i = z.object({ text: z.string().trim().min(5, "Write what is to be added.").max(4000) }).parse(raw);
+  await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`;
+    const note = await tx.operationNote.findUnique({ where: { operationId: op.id }, select: { id: true, signedAt: true, _count: { select: { addenda: true } } } });
+    if (!note?.signedAt) throw new AppError("This note is not signed yet. Until it is, change the note itself.", 409);
+    if (note._count.addenda >= 20) throw new AppError("This note has 20 additions already. Write a visit note instead.", 409);
+    await tx.operationNoteAddendum.create({ data: { noteId: note.id, text: i.text, byId: actor.id, byName: actor.name } });
+  });
+  await audit(actor, { type: "create", action: "theatre.note.addendum", resourceType: "Operation", resourceId: op.id, patientId: op.patientId });
 }

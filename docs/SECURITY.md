@@ -470,6 +470,15 @@ The second reader found the fixes correct in the server code and raised three po
 
 Accepted and written down: with care-team access on, the surgeon and the theatre team are outside a patient's team unless tied another way, so each row is veiled and needs a reason; the surgeon is not held across theatres (a shortcut in the code); the tests fix "today" once and can fail in the few seconds around midnight.
 
+### Twenty-first review, version 1.19.0
+
+One independent security read of the whole change (the operation note; the surgeon and theatre nurses on the care team), then a second reader on the fixes. Nothing critical or high. The first reader found no way to read a note's text without the permission and the chart check, and no way to change a signed note. One medium point and six low ones:
+
+- **Medium, fixed and tested.** The note form sends every field, so a physician with an older copy of the form open could wipe, or sign over, a draft a colleague had saved since. The form now says which copy it was filled from, and a save from an older copy is refused with what was typed left on the screen.
+- Low, fixed: Enter in a one-line field pressed "Sign note" (the draft button now comes first); a note could be signed while the operation was under way (signing now waits for the sign out); the care-team ties had no end (now 30 days for the surgeon and 2 days for the nurses of an operation left open); the surgeon's reminder capped silently at 20 (it now gives the full count); one test asserted nothing and three rules had no test.
+- The second reader approved the fixes and raised four low points, all fixed: the stale-copy check could be slipped past when the same person did something else on the chart between a colleague's save and their own (the form now keeps the copy it holds itself, and a save returns the new one); the nurses lost the patient at the sign out and not at the end of the day; a surgeon signing in an operation booked more than 30 days earlier was off the team during it; no test saved twice from one form. Forms now also submit by POST, so a click before the page is ready cannot put what was typed in the address bar. These last fixes were read by nobody independent.
+- Accepted and written down: whoever books an operation can name any physician as surgeon, which puts that physician on the team (as booking a visit does; it is audited and the patient sees it); every nurse is on the team on the day of an operation, there being no theatre roster; operations finished before 1.19 show as owing a note.
+
 ## Known limits
 
 - **The death record.** It is the clinic's own note that a patient has died, recorded by one member of staff and confirmed by another on what they were told; nothing checks it against a certificate or a registry. Until the second person acts, reminders have stopped but the portal is open and visits are booked. A clinic with one clinician and no other staff cannot confirm at all. The dates compare by the server's calendar day (`TZ`).

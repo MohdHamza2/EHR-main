@@ -11,7 +11,7 @@ What Sanativa can exchange with other systems today. Everything listed under "wo
 | One kind of resource for a patient | `GET /api/fhir/Patient/{id}/{Type}` |
 | A patient's own copy | "Download my record" in the portal |
 
-Types: Patient, Observation (vitals and results, LOINC coded where the catalogue has a code), Condition (ICD-10), AllergyIntolerance, MedicationRequest, MedicationDispense, MedicationAdministration (doses given, held or refused during a stay), Immunization, Encounter (visits and hospital stays), CarePlan (the nursing care plan of a stay, one per need), Procedure (operations that took place, with side, surgeon and times), ServiceRequest (test orders), ImagingStudy and DiagnosticReport.
+Types: Patient, Observation (vitals and results, LOINC coded where the catalogue has a code), Condition (ICD-10), AllergyIntolerance, MedicationRequest, MedicationDispense, MedicationAdministration (doses given, held or refused during a stay), Immunization, Encounter (visits and hospital stays), CarePlan (the nursing care plan of a stay, one per need), Procedure (operations that took place, with side, surgeon and times, and the signed operation note with what was added to it), ServiceRequest (test orders), ImagingStudy and DiagnosticReport.
 
 The caller must be signed in with a role that may export clinical data; a restricted record answers 423 until a reason is given. There is no search, no write, and no SMART-on-FHIR app launch.
 

@@ -256,6 +256,7 @@ model Patient {
   admissions     Admission[]
   carePlan       CarePlanItem[]
   operations     Operation[]
+  operationNotes OperationNote[]
   invoices       Invoice[]
   referrals      Referral[]
 
@@ -1575,9 +1576,52 @@ model Operation {
   cancelledByName String?
   cancelReason    String?
 
+  opNote OperationNote? // "note" above is the booking remark
+
   @@index([theatreId, start])
   @@index([patientId, start])
   @@index([surgeonId, start])
+}
+
+/// What the surgeon found and did. Written once the operation has begun (after the time out); a draft until signed, then permanent.
+model OperationNote {
+  id String @id @default(cuid())
+
+  operationId String    @unique
+  operation   Operation @relation(fields: [operationId], references: [id])
+  patientId   String
+  patient     Patient   @relation(fields: [patientId], references: [id])
+
+  findings      String @default("") @db.Text
+  performed     String @default("") @db.Text // what was done
+  complications String @default("") @db.Text
+  bloodLossMl   Int?
+  specimens     String @default("")
+  team          String @default("") // assistants and anaesthetist, as written
+  plan          String @default("") @db.Text // care after the operation
+
+  authorId   String // the last person to save the draft; at signing, the signer
+  authorName String
+  signedAt   DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  addenda OperationNoteAddendum[]
+
+  @@index([patientId])
+}
+
+/// Something added to a signed operation note. The note itself is never changed.
+model OperationNoteAddendum {
+  id     String        @id @default(cuid())
+  noteId String
+  note   OperationNote @relation(fields: [noteId], references: [id])
+  text   String        @db.Text
+  byId   String
+  byName String
+  at     DateTime      @default(now())
+
+  @@index([noteId])
 }
 
 /// One nursing need of a patient in hospital: what it is, what the aim is, what is to be done, and how often it is looked at again.

@@ -1,4 +1,5 @@
 // Version 1.18: operating theatre lists. An administrator sets a theatre up, a physician books from the chart, a nurse records the three pauses.
+// Version 1.19: the surgeon writes, signs and adds to the operation note.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { as, done, openChart } from "./helpers";
@@ -70,7 +71,58 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(nurse.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Sharma" })).toContainText(/sign out .* by Priya Nair/);
   await openChart(nurse, "Sharma", "care");
   await expect(nurse.getByRole("region", { name: "Operations" }).getByRole("listitem").first()).toContainText("done");
+  await expect(nurse.getByRole("group", { name: /Operation note/ })).toContainText("No operation note yet");
   await nurse.context().close();
+
+  // the surgeon is reminded on the theatre page, writes the note on the chart, saves a draft, signs it and adds to it
+  const surgeon = await as(browser, "doctor");
+  await surgeon.goto("/theatre");
+  const owed = surgeon.getByRole("region", { name: /Operation notes awaiting you \(1\)/ });
+  await expect(owed).toContainText("Repair of inguinal hernia");
+  await expect(surgeon.getByRole("region", { name: "Theatre 1" })).toContainText("no note yet");
+  await owed.getByRole("link", { name: /Write the note/ }).click();
+  const note = surgeon.getByRole("group", { name: /Operation note/ });
+  await note.getByText("Write the operation note").click();
+  await note.getByLabel("Findings").fill("Indirect inguinal sac, no bowel in it");
+  await note.getByRole("button", { name: "Sign note" }).click();
+  await expect(note.getByRole("alert"), "a note that does not say what was done is not signed").toContainText("what was done");
+  await expect(note.getByLabel("Findings"), "what was typed is kept").toHaveValue("Indirect inguinal sac, no bowel in it");
+  await note.getByLabel("What was done").fill("Sac reduced, mesh repair, skin closed in layers");
+  await note.getByLabel("Blood loss (ml)").fill("40");
+  await note.getByRole("button", { name: "Save draft" }).click();
+  await done(surgeon, "Draft saved.");
+  // a second save from the same form, without a reload: the form knows which copy it holds, so it is not refused as stale
+  await note.getByLabel("Care after the operation").fill("Home tomorrow if comfortable");
+  await Promise.all([surgeon.waitForResponse((r) => r.request().method() === "POST"), note.getByRole("button", { name: "Save draft" }).click()]);
+  await expect(note.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  await expect(note.getByRole("alert")).toHaveCount(0);
+  await surgeon.reload();
+  await expect(note.getByLabel("What was done"), "the draft is in the database").toHaveValue("Sac reduced, mesh repair, skin closed in layers");
+  await expect(note.getByLabel("Care after the operation"), "and so is the second save").toHaveValue("Home tomorrow if comfortable");
+  await surgeon.screenshot({ path: "test-results/evidence/operation-note-draft.png", fullPage: true });
+  await note.getByRole("button", { name: "Sign note" }).click(); // the "cannot be changed" question is confirmed by the helper
+  await expect(note).toContainText(/Signed by Dr\. Meera Rao/);
+  await expect(note.getByLabel("Findings"), "a signed note has no fields").toHaveCount(0);
+  await note.getByText("Add to this note").click();
+  await note.getByLabel("A correction, a late finding or a result").fill("Histology: benign lipoma of the cord");
+  await note.getByRole("button", { name: "Add to the note" }).click();
+  await expect(note).toContainText(/Added by Dr\. Meera Rao on .*: Histology: benign lipoma of the cord/);
+  await surgeon.reload();
+  await expect(note).toContainText("Blood loss");
+  await expect(note).toContainText("Histology: benign lipoma of the cord");
+  await surgeon.screenshot({ path: "test-results/evidence/operation-note.png", fullPage: true });
+  expect(await quality(surgeon)).toEqual({ serious: [], overflow: 0 });
+  await surgeon.goto("/theatre");
+  await expect(surgeon.getByRole("region", { name: /Operation notes awaiting you/ }), "nothing is owed any more").toHaveCount(0);
+  await expect(surgeon.getByRole("region", { name: "Theatre 1" })).toContainText("note signed");
+  await surgeon.context().close();
+
+  // a nurse reads the signed note and cannot add to it
+  const reader = await as(browser, "nurse");
+  await openChart(reader, "Sharma", "care");
+  await expect(reader.getByRole("group", { name: /Operation note/ })).toContainText("Sac reduced, mesh repair");
+  await expect(reader.getByText("Add to this note")).toHaveCount(0);
+  await reader.context().close();
 
   const desk = await as(browser, "frontdesk");
   await desk.goto("/theatre");

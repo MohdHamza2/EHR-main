@@ -38,7 +38,7 @@ export function useFormAction<T>(action: FormAction<T>, opts: { keepValues?: boo
 export function ActionForm({ action, children, submit, className, variant, keepValues }: { action: FormAction; children?: React.ReactNode; submit: string; className?: string; variant?: ButtonProps["variant"]; keepValues?: boolean }) {
   const { state, pending, form, onSubmit } = useFormAction(action, { keepValues });
   return (
-    <form ref={form} onSubmit={onSubmit} className={cn("space-y-3", className)}>
+    <form ref={form} onSubmit={onSubmit} method="post" className={cn("space-y-3", className)}>{/* post: a click before the page is ready must not put what was typed in the address bar */}
       {children}
       <Feedback state={state} />
       <Button type="submit" disabled={pending} variant={variant}>{pending ? "Saving…" : submit}</Button>

@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.19.0 (27 December 2026): the operation note, and the theatre team on the care team
+
+### Added
+
+- **The operation note.** Once an operation has begun (from the time out), a physician writes on the patient's chart what was found, what was done, any complications, the blood loss, specimens sent, who assisted, and the care to follow.
+- **A draft until signed.** It is saved as often as needed, and any physician who may open the chart can carry it on. A form filled from an older copy is refused rather than wiping what a colleague saved since.
+- **Signed once, after the sign out.** Signing needs the findings and what was done, asks for confirmation, and makes the note permanent under the signer's name. Pressing Enter in a field saves a draft; it never signs.
+- **Added to, never changed.** After signing, a physician adds a correction, a late finding or a result, each under their own name and time.
+- **Who reads it.** Nurses and physicians who may open the chart read a signed note. A draft's text is shown only to those who can write one; others are told a draft exists and whose it is.
+- **A reminder for the surgeon.** The Theatre page lists the surgeon's own finished operations with no signed note, oldest first, and each row of the list says whether its note is signed, in draft or missing.
+- **In the record export.** A signed note travels with its operation (FHIR `Procedure`: note, complication, follow-up), with what was added to it. A draft is not exported.
+
+### Changed
+
+- **Care-team access (only where the clinic has turned it on).** An operation now puts its surgeon on the patient's care team, from the booking until 30 days after the sign out, and the nurses on the day of the operation, until the end of the day it finishes on. Nobody is put on a team by an operation they booked themself. An operation booked and never started, or signed in and never signed out, stops counting (after 30 days for the surgeon, 2 days for the nurses).
+
+- Every form now submits by POST, so a click before a page has finished loading cannot put what was typed into the address bar.
+
+### Not in this change
+
+- **No anaesthetic record, implant register or count sheet,** and no printed operation note.
+- **The patient does not see the note on a portal page;** it is in the copy of the record they download.
+- **The note is free text:** no coded procedure, and no AI draft.
+- **Every nurse is on the team on the day of an operation;** there is no theatre roster (marked as a shortcut). An operation carried over from an earlier day does not put the nurses on the team, so they give a reason for that patient.
+- **A physician named as surgeon is on the team.** Whoever books can name any physician; the booking is audited and the patient sees it.
+- **Operations finished before this version have no note** and all appear in their surgeon's reminder.
+
 ## 1.18.0 (27 December 2026): operating theatre lists
 
 ### Added
@@ -20,7 +47,7 @@
 
 ### Not in this change
 
-- **No anaesthetic record, operation note, implant or count sheet.** The list says who, what, where and when, and that each pause was made.
+- **No anaesthetic record, operation note, implant or count sheet.** The list says who, what, where and when, and that each pause was made. (The operation note came in 1.19.0.)
 - **A record that needs a reason shows who and when on the list, not what.** With care-team access on, the surgeon and the theatre team are not on a patient's team by the operation alone, so they give a reason for each patient.
 - **The surgeon is not held across theatres:** two bookings for one surgeon made in the same instant in two theatres can both pass (marked as a shortcut).
 - **No charge is added to a bill, no message goes to the patient, and the patient does not see a coming operation on the portal.**
