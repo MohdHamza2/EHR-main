@@ -33,6 +33,9 @@ import { reportsFor, unfiledHistory, unfiledResults } from "@/server/lab";
 import { REPORT_TESTS } from "@/lib/labReport";
 import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
+import { operationsOf, surgeonChoices, theatres } from "@/server/theatre";
+import { ANAESTHESIA, OP_STATUS, SIDES, type Side } from "@/lib/theatre";
+import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
 
@@ -547,6 +550,8 @@ async function CareTab({ chart, actor }: TabProps) {
   const open = stays.find((s) => s.status === "ADMITTED");
   const beds = !open && can(actor, "inpatient:manage") ? await freeBeds(actor) : [];
   const physicians = !open && can(actor, "inpatient:manage") ? await attendingChoices(actor) : [];
+  const theatre = can(actor, "theatre:read"), book = can(actor, "theatre:manage");
+  const [operations, rooms, surgeons] = theatre ? await Promise.all([operationsOf(actor, chart.id), theatres(actor).then((t) => t.filter((r) => r.isActive)), book ? surgeonChoices(actor) : []]) : [[], [], []];
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       {inpatient && (
@@ -571,6 +576,36 @@ async function CareTab({ chart, actor }: TabProps) {
               {physicians.length > 0 && <div><label className="label" htmlFor="attendingId">Attending physician</label><select id="attendingId" name="attendingId" defaultValue={actor.role === "PHYSICIAN" ? actor.id : ""} className="field"><option value="">Not chosen</option>{physicians.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></div>}
               <div><label className="label" htmlFor="adm-reason">Reason for admission</label><input id="adm-reason" name="reason" required maxLength={300} className="field" placeholder="Community-acquired pneumonia, needs IV antibiotics" /></div>
               <div><label className="label" htmlFor="adm-dx">Working diagnosis <span className="hint">(optional)</span></label><input id="adm-dx" name="diagnosis" maxLength={200} className="field" /></div>
+            </ActionForm>
+          ))}
+        </section>
+      )}
+
+      {theatre && (
+        <section className="panel space-y-3" aria-labelledby="ops">
+          <h2 id="ops">Operations</h2>
+          {operations.length === 0 ? <Empty>No operations on record.</Empty> : (
+            <ul className="divide-y text-sm">
+              {operations.map((o) => (
+                <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}</span>
+                  <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link></span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {book && (rooms.length === 0 ? <Callout tone="amber">No theatre is set up. An administrator adds theatres on the Theatre page.</Callout> : (
+            <ActionForm action={act.bookOperationAction.bind(null, chart.id)} submit="Book operation">
+              <div><label className="label" htmlFor="op-procedure">Operation</label><input id="op-procedure" name="procedure" required minLength={3} maxLength={200} className="field" placeholder="Repair of inguinal hernia" /></div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div><label className="label" htmlFor="op-side">Side</label><select id="op-side" name="side" required defaultValue="" className="field"><option value="" disabled>Choose</option>{Object.entries(SIDES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+                <div><label className="label" htmlFor="op-anaesthesia">Anaesthesia</label><select id="op-anaesthesia" name="anaesthesia" required defaultValue="" className="field"><option value="" disabled>Choose</option>{Object.entries(ANAESTHESIA).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+                <div><label className="label" htmlFor="op-theatre">Theatre</label><select id="op-theatre" name="theatreId" required className="field">{rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
+                <div><label className="label" htmlFor="op-surgeon">Surgeon</label><select id="op-surgeon" name="surgeonId" required defaultValue={surgeons.some((s) => s.id === actor.id) ? actor.id : ""} className="field"><option value="" disabled>Choose</option>{surgeons.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+                <div><label className="label" htmlFor="op-start">Planned start</label><input id="op-start" name="start" type="datetime-local" required className="field" /></div>
+                <div><label className="label" htmlFor="op-minutes">Minutes</label><input id="op-minutes" name="minutes" type="number" min={10} max={720} required defaultValue={60} className="field" /></div>
+              </div>
+              <div><label className="label" htmlFor="op-note">Note for the theatre <span className="hint">(optional)</span></label><input id="op-note" name="note" maxLength={500} className="field" placeholder="Latex allergy; needs the image intensifier" /><p className="hint">The side and the anaesthesia are chosen each time; nothing is filled in for you.</p></div>
             </ActionForm>
           ))}
         </section>

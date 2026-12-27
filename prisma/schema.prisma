@@ -255,6 +255,7 @@ model Patient {
   immunizations  Immunization[]
   admissions     Admission[]
   carePlan       CarePlanItem[]
+  operations     Operation[]
   invoices       Invoice[]
   referrals      Referral[]
 
@@ -1530,6 +1531,53 @@ model Handover {
   writtenAt     DateTime @default(now())
 
   @@index([admissionId, writtenAt])
+}
+
+/// An operating theatre (a room). Set up by the administrator; it holds no patient data itself.
+model Theatre {
+  id         String      @id @default(cuid())
+  name       String      @unique
+  isActive   Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  operations Operation[]
+}
+
+/// One operation on a theatre list. The three pauses (WHO Surgical Safety Checklist, 2009) are stamped as they are made, in order.
+model Operation {
+  id String @id @default(cuid())
+
+  patientId String
+  patient   Patient @relation(fields: [patientId], references: [id])
+  theatreId String
+  theatre   Theatre @relation(fields: [theatreId], references: [id])
+
+  procedure   String
+  side        String // LEFT | RIGHT | BOTH | NONE: always chosen, never assumed
+  anaesthesia String // GENERAL | SPINAL | REGIONAL | LOCAL | SEDATION | NONE
+  surgeonId   String
+  surgeonName String
+  start       DateTime // planned
+  minutes     Int
+  note        String?
+  status      String   @default("BOOKED") // BOOKED | IN_THEATRE | DONE | CANCELLED
+
+  bookedById   String?
+  bookedByName String
+  createdAt    DateTime @default(now())
+
+  signInAt        DateTime? // before anaesthesia
+  signInByName    String?
+  timeOutAt       DateTime? // before the first cut
+  timeOutByName   String?
+  signOutAt       DateTime? // before the patient leaves the theatre
+  signOutByName   String?
+  cancelledAt     DateTime?
+  cancelledByName String?
+  cancelReason    String?
+
+  @@index([theatreId, start])
+  @@index([patientId, start])
+  @@index([surgeonId, start])
 }
 
 /// One nursing need of a patient in hospital: what it is, what the aim is, what is to be done, and how often it is looked at again.

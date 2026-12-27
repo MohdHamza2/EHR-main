@@ -178,6 +178,11 @@ check("physician and administrator read AI quality", (await doc.text("/ai")).bod
 check("nurse cannot read AI quality", !(await nurse.text("/ai")).body.includes("Dictation (speech to text)"));
 check("patient sees their own bills page", (await pt.text("/portal/bills")).body.includes("My bills"));
 check("patient cannot open billing or wards", (await pt.text("/billing")).status === 307 && (await pt.text("/wards")).status === 307);
+const LIST = "in the order they are planned", theatreOf = async (who) => (await who.text("/theatre")).body;
+check("physician and nurse see the theatre list", (await theatreOf(doc)).includes(LIST) && (await theatreOf(nurse)).includes(LIST));
+check("administrator sets up theatres without seeing a list", ((b) => b.includes("Theatre set-up") && !b.includes(LIST))(await theatreOf(admin)));
+check("front desk, laboratory and pharmacy have no theatre list or set-up", (await Promise.all([desk, tech, pharm].map(theatreOf))).every((b) => !b.includes(LIST) && !b.includes("Theatre set-up")));
+check("patient cannot open the theatre list", (await pt.text("/theatre")).status === 307);
 
 // Version 1.3: prescription sheet, the imaging interface
 const dicomweb = (await fetch(base + "/api/dicomweb/studies", { method: "POST", body: "x", headers: { authorization: "Bearer not-the-key", "content-type": "multipart/related; boundary=b" } })).status;

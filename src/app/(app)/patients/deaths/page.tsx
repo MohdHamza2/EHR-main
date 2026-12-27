@@ -44,6 +44,7 @@ export default async function DeathsPage() {
               <li key={s.id} className="space-y-1 py-3 text-sm">
                 <p>{who(s.patient)}</p>
                 <p>{stepLine(s)}; {DEATH_OUTCOMES[s.outcome ?? ""] ?? s.outcome} by {s.decidedByName} on {formatDate(s.decidedAt)}</p>
+                {s.outcome === "CONFIRMED" && s.operations > 0 && <p className="hint">{s.operations} operation{s.operations === 1 ? " was" : "s were"} called off when the death was confirmed{s.kind === "RETRACTION" ? `, and the correction did not put ${s.operations === 1 ? "it" : "them"} back: book again from the patient's chart` : ""}.</p>}
                 {s.outcome === "CONFIRMED" && (s.kind === "RETRACTION" ? s.cancelled.length > 0 : !!s.diedAt &&  (s.closedUserIds.length > 0 || s.cancelledVisitIds.length > 0 || s.kind === "DEATH")) && (
                   <p className="hint">
                     {s.kind === "RETRACTION" ? "Cancelled by the death and still cancelled" : `${s.closedUserIds.length} portal account${s.closedUserIds.length === 1 ? "" : "s"} closed · ${s.cancelledVisitIds.length} visit${s.cancelledVisitIds.length === 1 ? "" : "s"} cancelled`}

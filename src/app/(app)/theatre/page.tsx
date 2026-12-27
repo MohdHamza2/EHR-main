@@ -1,0 +1,114 @@
+import Link from "next/link";
+import { authorize, can, requireUser } from "@/lib/auth/session";
+import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
+import { ActionButton, ActionForm } from "@/components/action-form";
+import { Callout, Empty, Pill, type Tone } from "@/components/tone";
+import { cancelOperationAction, createTheatreAction, moveOperationAction, operationStepAction, setTheatreActiveAction } from "@/app/actions";
+import { ANAESTHESIA, OP_STATUS, SIDES, STEPS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { theatreList, theatres } from "@/server/theatre";
+
+export const metadata = { title: "Theatre" };
+const TONE: Record<string, Tone> = { BOOKED: "slate", IN_THEATRE: "blue", DONE: "green", CANCELLED: "amber" };
+const link = "font-medium text-primary hover:underline";
+
+export default async function TheatrePage({ searchParams }: { searchParams: Promise<{ day?: string }> }) {
+  const actor = await requireUser();
+  if (!can(actor, "theatre:read") && !can(actor, "wards:manage")) authorize(actor, "theatre:read"); // neither job: refuse, not an empty page
+  const { day } = await searchParams;
+  const [list, setup] = await Promise.all([can(actor, "theatre:read") ? theatreList(actor, day) : null, can(actor, "wards:manage") ? theatres(actor) : null]);
+  const manage = can(actor, "theatre:manage");
+  const rooms = list?.theatres.filter((t) => t.isActive) ?? [];
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      <header>
+        <h1>Theatre</h1>
+        <p className="hint">{list ? "Each theatre's operations for the day, in the order they are planned. To book one, open the patient's chart and choose Stays and referrals." : "Set up the operating theatres here. The lists themselves are for the clinical team."}</p>
+      </header>
+
+      {list && (
+        <>
+          <nav className="no-print flex flex-wrap items-center gap-4 text-sm" aria-label="Day">
+            <Link href={`/theatre?day=${list.day.previous}`} className={link}>← Previous</Link>
+            <span className="font-medium">{formatDate(list.day.from, "EEEE d MMMM yyyy")}{list.day.today ? " (today)" : ""}</span>
+            <Link href={`/theatre?day=${list.day.next}`} className={link}>Next →</Link>
+            {!list.day.today && <Link href="/theatre" className={link}>Today</Link>}
+          </nav>
+          {manage && <Callout tone="slate">Recording a pause here says your theatre’s own safety checklist was completed at that point. It does not replace the checklist.</Callout>}
+          {list.theatres.length === 0 && <Empty>No theatre is set up yet. An administrator adds theatres on this page.</Empty>}
+          {list.theatres.map((t) => (
+            <section key={t.id} className="panel space-y-3" aria-label={t.name}>
+              <h2>{t.name}{t.isActive ? "" : " (out of use)"}</h2>
+              {t.operations.length === 0 ? <p className="hint">Nothing booked for this day.</p> : (
+                <ol className="divide-y">
+                  {t.operations.map((o) => (
+                    <li key={o.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <span><span className="font-medium">{o.carried ? `${o.status === "BOOKED" ? "Planned for" : "Since"} ${formatDateTime(o.start)}${o.status === "BOOKED" ? ", not started" : ""}` : `${formatTime(o.start)} to ${formatTime(o.end)}`}</span> · <Link href={`/patients/${o.patient.id}`} className={link}>{o.patient.firstName} {o.patient.lastName}</Link> <span className="hint">· {o.patient.mrn}{o.bed ? ` · ${o.bed}` : ""}</span></span>
+                        <Pill tone={TONE[o.status] ?? "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill>
+                      </div>
+                      <p className="break-words text-sm"><span className="font-medium">{o.procedure}</span>{o.side ? ` · side: ${SIDES[o.side as Side] ?? o.side}` : ""}{o.anaesthesia ? ` · anaesthesia: ${ANAESTHESIA[o.anaesthesia as Anaesthesia] ?? o.anaesthesia}` : ""} · surgeon {o.surgeonName}</p>
+                      {o.note && <p className="hint whitespace-pre-wrap break-words">{o.note}</p>}
+                      {o.signInAt && <p className="hint">Sign in {formatTime(o.signInAt)} by {o.signInByName}{o.timeOutAt ? ` · time out ${formatTime(o.timeOutAt)} by ${o.timeOutByName}` : ""}{o.signOutAt ? ` · sign out ${formatTime(o.signOutAt)} by ${o.signOutByName}` : ""}</p>}
+                      {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}</p>}
+                      {o.closed ? (o.next && <p className="text-sm"><Link href={`/patients/${o.patient.id}`} className={link}>Open chart, with a reason</Link></p>) : manage && (
+                        <div className="no-print space-y-2">
+                          {o.next === "SIGN_IN" && list.day.future && <p className="hint">The sign in is recorded on the day of the operation.</p>}
+                          {o.next && !(o.next === "SIGN_IN" && list.day.future) && (
+                            // keyed by the pause: the "Recorded." of one pause must not stay on screen under the next
+                            <ActionForm key={o.next} action={operationStepAction.bind(null, o.id, o.next)} submit={`Record ${STEPS[o.next].label.toLowerCase()}`} variant="outline" className="space-y-2 rounded-md border p-3">
+                              <p className="text-sm font-medium">{STEPS[o.next].label}, {STEPS[o.next].when}</p>
+                              <p className="break-words font-semibold">{o.patient.firstName} {o.patient.lastName} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side}</p>
+                              <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="confirmed" required className="mt-1" /><span>{STEPS[o.next].confirm}<span className="sr-only"> ({o.patient.firstName} {o.patient.lastName})</span></span></label>
+                            </ActionForm>
+                          )}
+                          {o.canMove && rooms.length > 0 && (
+                            <details>
+                              <summary className="cursor-pointer text-sm font-medium text-primary">Move {o.patient.firstName} {o.patient.lastName}</summary>
+                              <ActionForm action={moveOperationAction.bind(null, o.id)} submit="Move operation" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
+                                <div><label className="label" htmlFor={`mv-t-${o.id}`}>Theatre</label><select id={`mv-t-${o.id}`} name="theatreId" defaultValue={t.id} className="field">{rooms.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
+                                <div><label className="label" htmlFor={`mv-s-${o.id}`}>New start</label><input id={`mv-s-${o.id}`} name="start" type="datetime-local" required defaultValue={formatDate(o.start, "yyyy-MM-dd'T'HH:mm")} className="field" /></div>
+                                <div><label className="label" htmlFor={`mv-m-${o.id}`}>Minutes</label><input id={`mv-m-${o.id}`} name="minutes" type="number" min={10} max={720} required defaultValue={o.minutes} className="field w-24" /></div>
+                              </ActionForm>
+                            </details>
+                          )}
+                          {o.canCancel && (
+                            <details>
+                              <summary className="cursor-pointer text-sm font-medium text-primary">Cancel the operation of {o.patient.firstName} {o.patient.lastName}</summary>
+                              <ActionForm action={cancelOperationAction.bind(null, o.id)} submit="Cancel operation" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
+                                <div className="min-w-0 flex-1"><label className="label" htmlFor={`cx-${o.id}`}>Why it is called off</label><input id={`cx-${o.id}`} name="reason" required minLength={5} maxLength={300} className="field" /></div>
+                              </ActionForm>
+                            </details>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          ))}
+        </>
+      )}
+
+      {setup && (
+        <section className="panel space-y-4" aria-labelledby="theatre-setup">
+          <h2 id="theatre-setup">Theatre set-up</h2>
+          {setup.length === 0 ? <Empty>No theatres yet.</Empty> : (
+            <ul className="divide-y text-sm">
+              {setup.map((t) => (
+                <li key={t.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+                  <span><span className="font-medium">{t.name}</span> · {t.isActive ? "in use" : "out of use"} · {t.toCome} operation{t.toCome === 1 ? "" : "s"} still to come</span>
+                  <ActionButton action={setTheatreActiveAction.bind(null, t.id, !t.isActive)}>{t.isActive ? `Take ${t.name} out of use` : `Bring ${t.name} back into use`}</ActionButton>
+                </li>
+              ))}
+            </ul>
+          )}
+          <ActionForm action={createTheatreAction} submit="Add theatre" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
+            <div><label className="label" htmlFor="theatre-name">Name</label><input id="theatre-name" name="name" required minLength={2} maxLength={60} className="field" placeholder="Theatre 1" /></div>
+          </ActionForm>
+        </section>
+      )}
+    </div>
+  );
+}

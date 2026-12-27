@@ -22,6 +22,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     can(actor, "clinical:read") && { href: "/results", label: "Results to review", count: counts.unackResults, urgent: true },
     can(actor, "clinical:read") && { href: "/diagnosis", label: "Diagnosis aid" },
     (can(actor, "inpatient:read") || can(actor, "wards:manage")) && { href: "/wards", label: "Wards" },
+    (can(actor, "theatre:read") || can(actor, "wards:manage")) && { href: "/theatre", label: "Theatre" },
     can(actor, "labs:process") && { href: "/lab", label: "Laboratory" },
     can(actor, "pharmacy:dispense") && { href: "/pharmacy", label: "Pharmacy" },
     (can(actor, "billing:manage") || can(actor, "billing:prices")) && { href: "/billing", label: "Billing" },

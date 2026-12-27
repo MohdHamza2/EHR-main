@@ -8,6 +8,7 @@ import { BRAND } from "@/lib/brand";
 import { LOCAL_SYSTEM } from "@/lib/clinical/catalog";
 import { dayOf } from "@/lib/death";
 import { fhirPlanStatus } from "@/lib/care-plan";
+import { SIDES, type Side } from "@/lib/theatre";
 import { assertChartAccess } from "./access";
 
 const LOINC = "http://loinc.org";
@@ -20,7 +21,7 @@ async function everything(patientId: string): Promise<Resource[]> {
   const p = await db.patient.findFirst({
     where: { id: patientId, deletedAt: null },
     include: { telecoms: true, addresses: true, deathRecords: { where: { outcome: "CONFIRMED", diedAt: { not: null } }, orderBy: { decidedAt: "desc" }, take: 1, select: { timeKnown: true } }, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true,
-      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true, carePlan: { include: { reviews: { orderBy: { at: "desc" }, take: 1, select: { progress: true } } } },
+      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true, operations: { where: { signInAt: { not: null }, status: { in: ["IN_THEATRE", "DONE"] } }, include: { theatre: { select: { name: true } } } }, carePlan: { include: { reviews: { orderBy: { at: "desc" }, take: 1, select: { progress: true } } } },
       imagingStudies: { include: { images: { select: { id: true, sopInstanceUid: true, instanceNumber: true } } } } },
   });
   if (!p) throw notFound("Patient not found.");
@@ -78,6 +79,13 @@ async function everything(patientId: string): Promise<Resource[]> {
       identifier: [{ value: e.identifier }], type: e.type ? [{ text: e.type }] : undefined, period: { start: e.periodStart.toISOString(), end: e.periodEnd?.toISOString() },
     })),
     // the nursing care plan of a stay: one CarePlan per need, in the nurse's own words
+    // operations that took place or are under way; one only booked, or called off, is a plan and is not exported as done
+    ...p.operations.map((o) => ({
+      resourceType: "Procedure", id: o.id, subject, status: o.status === "DONE" ? "completed" : "in-progress", code: { text: o.procedure },
+      bodySite: o.side === "NONE" ? undefined : [{ text: SIDES[o.side as Side] ?? o.side }],
+      performedPeriod: { start: (o.timeOutAt ?? o.signInAt)!.toISOString(), end: o.signOutAt?.toISOString() },
+      performer: [{ actor: { display: o.surgeonName } }], location: { display: o.theatre.name },
+    })),
     ...p.carePlan.map((n) => {
       const stay = p.admissions.find((a) => a.id === n.admissionId);
       const as = fhirPlanStatus({ status: n.status, lastProgress: n.reviews[0]?.progress }, stay?.status ?? "DISCHARGED");
@@ -154,7 +162,7 @@ export async function fhirOwnRecord(actor: Actor) {
 }
 
 /** Resource types served under Patient/{id}/{type}. The route and the capability statement both read this list. */
-export const FHIR_TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "MedicationDispense", "MedicationAdministration", "Immunization", "Encounter", "CarePlan", "ServiceRequest", "ImagingStudy", "DiagnosticReport"];
+export const FHIR_TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "MedicationDispense", "MedicationAdministration", "Immunization", "Encounter", "Procedure", "CarePlan", "ServiceRequest", "ImagingStudy", "DiagnosticReport"];
 
 export const capabilityStatement = () => ({
   resourceType: "CapabilityStatement", status: "active", kind: "instance", fhirVersion: "4.0.1", format: ["json"], date: "2026-12-22",
