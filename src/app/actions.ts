@@ -174,6 +174,13 @@ export async function admitAction(id: string, _: S, fd: FormData): Promise<S> {
   if (r.ok && r.data) redirect(`/wards/stay/${r.data.id}`);
   return { error: r.error };
 }
+export const addToRosterAction = async (wardId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.addToRoster(a, wardId, fields(fd)), { revalidate: "/wards", message: "Added to the ward's roster." });
+export const removeFromRosterAction = async (wardId: string, entryId: string): Promise<S> => attempt((a) => inpatient.removeFromRoster(a, wardId, entryId), { revalidate: "/wards" });
+export async function setAttendingAction(stayId: string, _: S, fd: FormData): Promise<S> {
+  const r = await attempt((a) => inpatient.setAttending(a, stayId, fields(fd)), { revalidate: "/wards", message: "Attending physician changed." });
+  if (r.ok && r.data && !r.data.open) redirect("/wards"); // the board shows the new name; this stay no longer opens to the one who handed over
+  return r;
+}
 export const transferAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.transfer(a, stayId, fields(fd)), { revalidate: "/wards", message: "Patient moved. The old bed is marked for cleaning." });
 export const dischargeAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.discharge(a, stayId, fields(fd)), { revalidate: "/wards", message: "Discharged." });
 export const withdrawStayAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.withdrawStay(a, stayId, fields(fd)), { revalidate: "/wards", message: "Stay withdrawn. Admit the right patient from their own record." });

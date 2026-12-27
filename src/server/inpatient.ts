@@ -11,7 +11,7 @@ import { BRAND } from "@/lib/brand";
 import { buildAdt } from "@/lib/hl7";
 import { identityOf } from "@/lib/ai/deidentify";
 import { draftLetter } from "@/lib/ai/tasks";
-import { assertChartAccess, assertNotDied, closedRecords } from "./access";
+import { assertChartAccess, assertNotDied, closedRecords, outsideTeam, teamOnly } from "./access";
 import { dayOf } from "@/lib/death";
 import { reportWardDeath } from "./deaths";
 import { chartFacts, chartForTask, toScoreInput, toVitalSets } from "./chart";
@@ -49,7 +49,39 @@ export async function addBeds(actor: Actor, wardId: string, raw: unknown) {
 export async function wardSetup(actor: Actor) {
   authorize(actor, "wards:manage");
   const wards = await db.ward.findMany({ orderBy: { name: "asc" }, include: { beds: { select: { status: true, admissions: { where: { status: "ADMITTED" }, select: { id: true } } } } } });
-  return wards.map((w) => ({ id: w.id, name: w.name, kind: w.kind, beds: w.beds.length, occupied: w.beds.filter((b) => b.admissions.length).length, outOfService: w.beds.filter((b) => b.status === "OUT_OF_SERVICE").length }));
+  const roster = await db.wardStaff.findMany({ orderBy: { addedAt: "asc" }, select: { id: true, wardId: true, userId: true, user: { select: { name: true, isActive: true } } } });
+  return wards.map((w) => ({ id: w.id, name: w.name, kind: w.kind, beds: w.beds.length, occupied: w.beds.filter((b) => b.admissions.length).length, outOfService: w.beds.filter((b) => b.status === "OUT_OF_SERVICE").length, staff: roster.filter((r) => r.wardId === w.id) }));
+}
+
+/** Nurses with an account, to fill a ward's roster from. */
+export async function rosterChoices(actor: Actor) {
+  authorize(actor, "wards:manage");
+  return db.user.findMany({ where: { role: "NURSE", isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
+
+/**
+ * A ward's roster: the nurses who work there. Where the clinic uses care-team access, a ward with a roster opens its patients' charts to
+ * those nurses without a reason, and asks any other nurse for one. It is kept by whoever sets up the wards, who reads no chart, so no
+ * nurse puts herself on a ward.
+ */
+export async function addToRoster(actor: Actor, wardId: string, raw: unknown) {
+  authorize(actor, "wards:manage");
+  const { userId } = z.object({ userId: z.string().min(1, "Choose a nurse") }).parse(raw);
+  const ward = await db.ward.findUnique({ where: { id: wardId }, select: { name: true } });
+  if (!ward) throw notFound("Ward not found.");
+  const nurse = await db.user.findFirst({ where: { id: userId, role: "NURSE", isActive: true }, select: { name: true } });
+  if (!nurse) throw new AppError("Choose a nurse from the list.", 400);
+  const { count } = await db.wardStaff.createMany({ data: [{ wardId, userId, addedById: actor.id, addedByName: actor.name }], skipDuplicates: true });
+  if (!count) throw new AppError("That nurse is already on this ward's roster.", 409);
+  await audit(actor, { type: "create", action: "ward.roster.add", resourceType: "Ward", resourceId: wardId, detail: `${nurse.name} on ${ward.name}` });
+}
+
+export async function removeFromRoster(actor: Actor, wardId: string, entryId: string) {
+  authorize(actor, "wards:manage");
+  const entry = await db.wardStaff.findFirst({ where: { id: z.string().parse(entryId), wardId }, select: { id: true, user: { select: { name: true } }, ward: { select: { name: true } } } });
+  if (!entry) throw notFound("That name is no longer on the roster.");
+  await db.wardStaff.deleteMany({ where: { id: entry.id } });
+  await audit(actor, { type: "delete", action: "ward.roster.remove", resourceType: "Ward", resourceId: wardId, detail: `${entry.user.name} off ${entry.ward.name}` });
 }
 
 // ─── The bed board ────────────────────────────────────────────────────────────
@@ -74,7 +106,7 @@ export async function bedBoard(actor: Actor) {
       const stay = b.admissions[0];
       const latest = stay && toVitalSets(obs.filter((o) => o.patientId === stay.patientId))[0];
       const last = latest && { at: latest.at, news2: news2(toScoreInput(latest)) };
-      return { id: b.id, label: b.label, status: b.status, stay: stay && { id: stay.id, patient: stay.patient, reason: closed.has(stay.patientId) ? "Not shown: open the chart first, with a reason" : stay.reason, attendingName: stay.attendingName, admittedAt: stay.admittedAt, expectedDischarge: stay.expectedDischarge, day: stayDays(stay.admittedAt, now), last, overdue: observationsOverdue(last, now) } };
+      return { id: b.id, label: b.label, status: b.status, stay: stay && { id: stay.id, patient: stay.patient, closed: closed.has(stay.patientId), reason: closed.has(stay.patientId) ? "Not shown: open the chart first, with a reason" : stay.reason, attendingName: stay.attendingName, admittedAt: stay.admittedAt, expectedDischarge: stay.expectedDischarge, day: stayDays(stay.admittedAt, now), last, overdue: observationsOverdue(last, now) } };
     }),
   }));
 }
@@ -134,6 +166,7 @@ export async function admit(actor: Actor, patientId: string, raw: unknown) {
 
 const openStay = (id: string) => db.admission.findFirst({ where: { id, status: "ADMITTED" }, include: { bed: { include: { ward: { select: { name: true } } } } } });
 
+// shortcut: a nurse who opened the chart with a reason may move the patient, also into her own ward, and is then on its team for the stay. It is audited and the patient sees both steps; refuse it (as setAttending does) if a clinic wants moves made by the sending ward only.
 export async function transfer(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
   const i = z.object({ bedId: z.string().min(1, "Choose a bed"), reason: optional(200) }).parse(raw);
@@ -188,6 +221,38 @@ export async function discharge(actor: Actor, id: string, raw: unknown) {
   if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);
   await audit(actor, { type: "update", action: "inpatient.discharge", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: `${i.disposition}${i.aiDrafted ? ", summary started from an AI draft" : ""}` });
   if (death) await audit(actor, { type: "create", action: "death.record", resourceType: "DeathRecord", resourceId: death.id, patientId: stay.patientId, detail: `died ${dayOf(diedAt)}, from the hospital stay; waiting for a second person` });
+}
+
+/**
+ * Another physician takes over a patient in hospital. Done by someone already looking after the patient, for a colleague:
+ * where the clinic uses care-team access, a reason alone is not enough, and nobody names themself.
+ */
+export async function setAttending(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "inpatient:manage");
+  const { attendingId } = z.object({ attendingId: z.string().min(1, "Choose the attending physician") }).parse(raw);
+  const stay = await openStay(id);
+  if (!stay) throw new AppError("This stay has ended or does not exist.", 409);
+  await assertChartAccess(actor, stay.patientId);
+  if (await outsideTeam(actor, stay.patientId)) throw new AppError("Only a person on this patient's care team can hand the patient over to another physician.", 403);
+  if (teamOnly(actor) && attendingId === actor.id) throw new AppError("You cannot name yourself as the attending physician. Ask the present attending or a nurse of the ward.", 400);
+  const next = await db.user.findFirst({ where: { id: attendingId, role: "PHYSICIAN", isActive: true }, select: { id: true, name: true } });
+  if (!next) throw new AppError("Choose the attending physician from the list.", 400);
+  if (next.id === stay.attendingId) throw new AppError(`${next.name} is already the attending physician.`, 409);
+  // only while the stay is still open in the bed we read, under the attending we read: two handovers at once do not both go through
+  const { count } = await db.admission.updateMany({ where: { id, status: "ADMITTED", openBedKey: stay.bedId, attendingId: stay.attendingId }, data: { attendingId: next.id, attendingName: next.name } });
+  if (!count) throw new AppError("This stay was changed a moment ago. Reload and try again.", 409);
+  await audit(actor, { type: "update", action: "inpatient.attending.change", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: `Attending physician: ${next.name} (was ${stay.attendingName})` });
+  // a physician who was on the team only as the attending can no longer open this stay: the page sends them back to the wards
+  return { open: !(await outsideTeam(actor, stay.patientId)) };
+}
+
+/** Whose stay this is, so the page can send a reader who must first give a reason to the right chart. */
+export async function stayPatient(actor: Actor, id: string) {
+  authorize(actor, "inpatient:read");
+  const stay = await db.admission.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true } });
+  if (!stay) throw notFound("Stay not found.");
+  await audit(actor, { type: "read", action: "inpatient.stay.locate", resourceType: "Admission", resourceId: id, patientId: stay.patientId });
+  return stay.patientId;
 }
 
 /** One stay with its moves, for the stay page and the printed summary. */

@@ -16,7 +16,7 @@ export async function accessLog(actor: Actor) {
     select: { id: true, occurredAt: true, userName: true, userRole: true, action: true, type: true, outcomeDescription: true },
   });
   // Only the reason a member of staff typed to open a restricted record, or one they are not on the care team of, and who was added to or taken off the care team, is shown; other audit details are internal.
-  return events.map(({ outcomeDescription, ...e }) => ({ ...e, reason: ["chart.restricted.open", "chart.outside-team.open", "careteam.add", "careteam.remove", "patient.own-physician.set"].includes(e.action) ? outcomeDescription : null }));
+  return events.map(({ outcomeDescription, ...e }) => ({ ...e, reason: ["chart.restricted.open", "chart.outside-team.open", "careteam.add", "careteam.remove", "patient.own-physician.set", "inpatient.attending.change"].includes(e.action) ? outcomeDescription : null }));
 }
 
 /** Explain one of the patient's own results in their language. Always returns usable text. */
