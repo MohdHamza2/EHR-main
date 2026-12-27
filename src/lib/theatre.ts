@@ -1,0 +1,51 @@
+// Operating theatre lists: words and rules. No patient data here.
+//
+// The three pauses are those of the WHO Surgical Safety Checklist (World Health Organization, 2009; WHO Guidelines for
+// Safe Surgery 2009): before anaesthesia, before the first cut, and before the patient leaves the theatre. This system
+// records that each pause was made, by whom and when, in that order. It does not replace the theatre's own checklist.
+import { dayOf } from "./death";
+
+export const STEPS = {
+  SIGN_IN: { label: "Sign in", when: "before anaesthesia", confirm: "The patient's identity, the operation, the side and the consent were confirmed with the patient" },
+  TIME_OUT: { label: "Time out", when: "before the first cut", confirm: "The whole team paused: the patient, the operation and the side were read aloud and agreed" },
+  SIGN_OUT: { label: "Sign out", when: "before the patient leaves the theatre", confirm: "Instrument, swab and needle counts are correct or do not apply, and any specimen is labelled" },
+} as const;
+export type Step = keyof typeof STEPS;
+export const STEP_KEYS = Object.keys(STEPS) as [Step, ...Step[]];
+
+/** The side is always chosen, never assumed: operating on the wrong side is what the pauses exist to prevent. */
+export const SIDES = { LEFT: "Left", RIGHT: "Right", BOTH: "Both sides", NONE: "No side (midline or not applicable)" } as const;
+export type Side = keyof typeof SIDES;
+export const ANAESTHESIA = { GENERAL: "General", SPINAL: "Spinal or epidural", REGIONAL: "Regional block", LOCAL: "Local", SEDATION: "Sedation", NONE: "None" } as const;
+export type Anaesthesia = keyof typeof ANAESTHESIA;
+/** Why an operation was called off when its patient's death was confirmed. If the death is taken back, these are the ones to book again. */
+export const DEATH_CANCEL = "The patient's death was confirmed";
+export const OP_STATUS: Record<string, string> = { BOOKED: "booked", IN_THEATRE: "in theatre", DONE: "done", CANCELLED: "cancelled" };
+
+type Pauses = { status: string; signInAt?: Date | null; timeOutAt?: Date | null; signOutAt?: Date | null };
+
+/** The pause that comes next, or null once the operation is finished or cancelled. They are made in order; none is skipped. */
+export function nextStep(op: Pauses): Step | null {
+  if (op.status !== "BOOKED" && op.status !== "IN_THEATRE") return null;
+  return !op.signInAt ? "SIGN_IN" : !op.timeOutAt ? "TIME_OUT" : !op.signOutAt ? "SIGN_OUT" : null;
+}
+
+/** An operation can be called off until the first cut. After it, the operation is finished with the sign out, and what happened is written in the notes. */
+export const canCancel = (op: Pauses) => op.status === "BOOKED" || (op.status === "IN_THEATRE" && !op.timeOutAt);
+/** Only an operation that has not started moves to another time or theatre. */
+export const canMove = (op: Pauses) => op.status === "BOOKED";
+
+type Slot = { start: Date; minutes: number };
+export const endOf = (s: Slot) => new Date(s.start.getTime() + s.minutes * 60_000);
+/** Two bookings clash when their times overlap. One ending as the other starts does not. */
+export const overlaps = (a: Slot, b: Slot) => a.start < endOf(b) && b.start < endOf(a);
+
+/** A day as the list shows it: midnight to midnight on the clinic's clock (TZ). Anything that is not a date means today. */
+export function dayRange(day: string | undefined, now = new Date()) {
+  const key = day && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(new Date(`${day}T00:00:00`).getTime()) ? day : dayOf(now);
+  const from = new Date(`${key}T00:00:00`), to = new Date(from);
+  to.setDate(to.getDate() + 1);
+  const before = new Date(from);
+  before.setDate(before.getDate() - 1);
+  return { key, from, to, previous: dayOf(before), next: dayOf(to), today: key === dayOf(now), future: key > dayOf(now) };
+}
