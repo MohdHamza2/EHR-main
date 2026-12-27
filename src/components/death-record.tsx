@@ -23,9 +23,9 @@ export function DecideDeath({ step, me, name }: { step: DeathStep; me: Me; name:
     return <ActionButton action={decideDeathAction.bind(null, step.id, "WITHDRAWN")} confirm={step.kind === "DEATH" ? "Withdraw this? Reminders for this patient start again." : "Withdraw this? The record stays as it is."}>Withdraw</ActionButton>;
   const why = whyNotDecide(step, me);
   if (why) return <p className="hint">{why}</p>;
-  const ask = step.kind === "DEATH" ? `Confirm that ${name} has died? Their portal account is closed and their booked visits are cancelled.`
-    : step.kind === "RETRACTION" ? `Confirm that ${name} has not died? The record is put back, and a portal account the death closed is reopened. Cancelled visits are not booked again.`
-    : `Confirm the new date of death for ${name}? If the record had no date until now, their portal account is closed and their booked visits are cancelled.`;
+  const ask = step.kind === "DEATH" ? `Confirm that ${name} has died? Their portal account is closed, and their booked visits and operations are cancelled.`
+    : step.kind === "RETRACTION" ? `Confirm that ${name} has not died? The record is put back, and a portal account the death closed is reopened. Cancelled visits and operations are not booked again.`
+    : `Confirm the new date of death for ${name}? If the record had no date until now, their portal account is closed, and their booked visits and operations are cancelled.`;
   return (
     <span className="flex flex-wrap items-start gap-2">
       <ActionButton action={decideDeathAction.bind(null, step.id, "CONFIRMED")} variant="default" confirm={ask}>Confirm</ActionButton>

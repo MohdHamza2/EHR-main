@@ -1,6 +1,7 @@
 // A death on the record. One person records it and reminders stop at once; a different person confirms it, and only then
 // is the portal account closed and are booked visits cancelled. Taking it back or changing the date needs two people too.
 import type { Prisma } from "@prisma/client";
+import { DEATH_CANCEL } from "@/lib/theatre";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -118,7 +119,9 @@ export async function decideDeath(actor: Actor, rawId: unknown, raw: unknown, no
       const reopened = accounts.length ? (await tx.user.updateMany({ where: { id: { in: accounts }, patientId, role: "PATIENT", isActive: false }, data: { isActive: true } })).count : 0;
       await tx.patient.update({ where: { id: patientId }, data: { deceasedBoolean: false, dateOfDeath: null } });
       await tx.deathRecord.update({ where: { id }, data: { ...end, cancelledVisitIds } }); // kept on this row too, so the desk is shown what to book again
-      return { kind: r.kind, effect: `${plural(reopened, "portal account")} reopened`, ids: `accounts ${accounts.join(",") || "none"}` };
+      // operations the death called off are not put back (their times may be taken): the person confirming is told how many to book again
+      const lost = await tx.operation.count({ where: { patientId, status: "CANCELLED", cancelReason: DEATH_CANCEL, ...(since ? { cancelledAt: { gt: since } } : {}) } });
+      return { kind: r.kind, effect: `${plural(reopened, "portal account")} reopened${lost ? `, ${plural(lost, "operation")} called off at the death to book again` : ""}`, ids: `accounts ${accounts.join(",") || "none"}` };
     }
     // a visit may have been attended, or the day may have been wrong, since the step was recorded
     await assertPossible(tx, r.patient, { diedAt: r.diedAt!, timeKnown: r.timeKnown }, dayOf(r.diedAt!), now);
@@ -134,8 +137,10 @@ export async function decideDeath(actor: Actor, rawId: unknown, raw: unknown, no
     const closedUserIds = accounts.map((u) => u.id), cancelledVisitIds = visits.map((v) => v.id);
     await tx.user.updateMany({ where: { id: { in: closedUserIds } }, data: { isActive: false, sessionVersion: { increment: 1 } } }); // every open session ends
     await tx.appointment.updateMany({ where: { id: { in: cancelledVisitIds } }, data: { status: "CANCELLED" } });
+    // an operation still to come is called off too; one already in theatre is finished or cancelled by the team there
+    const operations = (await tx.operation.updateMany({ where: { patientId, status: "BOOKED" }, data: { status: "CANCELLED", cancelledAt: now, cancelledByName: actor.name, cancelReason: DEATH_CANCEL } })).count;
     await tx.deathRecord.update({ where: { id }, data: { ...end, closedUserIds, cancelledVisitIds } });
-    return { kind: r.kind, effect: `${plural(closedUserIds.length, "portal account")} closed, ${plural(cancelledVisitIds.length, "visit")} cancelled`, ids: `accounts ${closedUserIds.join(",") || "none"}; visits ${cancelledVisitIds.join(",") || "none"}` };
+    return { kind: r.kind, effect: `${plural(closedUserIds.length, "portal account")} closed, ${plural(cancelledVisitIds.length, "visit")} cancelled${operations ? `, ${plural(operations, "operation")} called off` : ""}`, ids: `accounts ${closedUserIds.join(",") || "none"}; visits ${cancelledVisitIds.join(",") || "none"}` };
   });
   await audit(actor, { type: "update", action: `death.${outcome === "CONFIRMED" ? "confirm" : outcome === "REFUSED" ? "refuse" : "withdraw"}`, resourceType: "DeathRecord", resourceId: id, patientId, detail: [done.kind, done.effect, done.ids].filter(Boolean).join("; ") });
   return { message: outcome === "CONFIRMED" ? `Confirmed${done.effect ? `: ${done.effect}` : ""}.` : outcome === "REFUSED" ? "Refused. Nothing on the record was changed by it." : "Withdrawn." };
@@ -157,10 +162,12 @@ export async function deathSteps(actor: Actor, now = new Date()) {
     where: { id: { in: decided.filter((r) => !hidden.has(r.patientId)).flatMap((r) => r.cancelledVisitIds) }, status: "CANCELLED" }, orderBy: { start: "asc" }, // one put back since is no longer the desk's to book
     select: { id: true, start: true, reason: true, practitioner: { select: { firstName: true, lastName: true } } },
   });
+  // operations a death called off and that are still called off: a number per patient, so the people deciding see it after the button has gone
+  const lost = await db.operation.groupBy({ by: ["patientId"], where: { patientId: { in: decided.filter((r) => !hidden.has(r.patientId)).map((r) => r.patientId) }, status: "CANCELLED", cancelReason: DEATH_CANCEL }, _count: true });
   await audit(actor, { type: "search", action: "death.list.view", resourceType: "DeathRecord", detail: `${waiting.length} waiting, ${decided.length} decided in 30 days` });
   const shown = <T extends { patientId: string; note: string }>(r: T) => (hidden.has(r.patientId) ? { ...r, note: "" } : r);
   return {
     waiting: waiting.map((r) => ({ ...shown(r), mine: r.requestedById === actor.id, blocked: whyNotDecide(r, me), noRefuse: whyNotRefuse(r, me) })),
-    decided: decided.map((r) => ({ ...shown(r), cancelled: visits.filter((v) => r.cancelledVisitIds.includes(v.id)) })),
+    decided: decided.map((r) => ({ ...shown(r), cancelled: visits.filter((v) => r.cancelledVisitIds.includes(v.id)), operations: lost.find((l) => l.patientId === r.patientId)?._count ?? 0 })),
   };
 }
