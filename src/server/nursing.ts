@@ -15,6 +15,7 @@ import { alertClasses } from "@/server/formulary";
 import { news2 } from "@/lib/clinical/scores";
 import { identityOf } from "@/lib/ai/deidentify";
 import { draftLetter } from "@/lib/ai/tasks";
+import { closes, needsNote, PROGRESS, PROGRESS_SHORT, reviewDue, REVIEW_EVERY, REVIEW_HOURS, type Progress } from "@/lib/care-plan";
 import { assertChartAccess } from "./access";
 import { chartFacts, chartForTask, toScoreInput } from "./chart";
 import { safetyContext } from "./clinical";
@@ -80,13 +81,14 @@ export async function nursingChart(actor: Actor, stayId: string) {
   authorize(actor, "inpatient:read");
   const stay = await stayOf(actor, stayId);
   const now = new Date();
-  const [meds, doses, fluids, weight, ctx, handovers] = await Promise.all([
+  const [meds, doses, fluids, weight, ctx, handovers, plan] = await Promise.all([
     db.medicationRequest.findMany({ where: { patientId: stay.patientId, status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: MED }),
     db.medicationAdministration.findMany({ where: { admissionId: stay.id }, orderBy: { recordedAt: "desc" }, take: 400 }),
     db.fluidEntry.findMany({ where: { admissionId: stay.id, at: { gte: new Date(now.getTime() - DAY) } }, orderBy: { at: "desc" } }),
     db.observation.findFirst({ where: { patientId: stay.patientId, code: VITALS.weightKg.code, status: "FINAL" }, orderBy: { effectiveDateTime: "desc" }, select: { valueQuantity: true } }),
     safetyContext(stay.patientId),
     db.handover.findMany({ where: { admissionId: stay.id }, orderBy: { writtenAt: "desc" }, take: 3 }),
+    carePlanOf(stay.id, now, stay.status === "ADMITTED"),
   ]);
   const checks = await db.doseCheck.findMany({ where: { admissionId: stay.id, usedAt: null, OR: [{ checkedAt: null, requestedAt: { gte: liveSince(now) } }, { checkedAt: { gte: liveSince(now) } }] }, orderBy: { requestedAt: "desc" } });
   const classes = await alertClasses(db, meds);
@@ -111,7 +113,7 @@ export async function nursingChart(actor: Actor, stayId: string) {
   const weightKg = weight?.valueQuantity == null ? undefined : Number(weight.valueQuantity);
   await audit(actor, { type: "read", action: "nursing.chart.view", resourceType: "Admission", resourceId: stay.id, patientId: stay.patientId });
   return {
-    open: stay.status === "ADMITTED", lines, history: doses.slice(0, 25), handovers,
+    open: stay.status === "ADMITTED", lines, history: doses.slice(0, 25), handovers, plan,
     fluids: fluids.map((f) => ({ id: f.id, route: f.route, volumeMl: f.volumeMl, at: f.at, by: f.recordedByName, mine: f.recordedById === actor.id })),
     balance: fluidBalance(rows, now), weightKg, urine: urineOutput(rows, weightKg, now),
   };
@@ -275,6 +277,70 @@ export async function removeFluid(actor: Actor, id: string) {
   await audit(actor, { type: "delete", action: "nursing.fluid.remove", resourceType: "FluidEntry", resourceId: id, patientId: stay.patientId, detail: `${row.route} ${row.volumeMl} mL charted for ${row.at.toISOString()}` }); // the row is gone; the audit entry is what remains of it
 }
 
+// ─── The nursing care plan ────────────────────────────────────────────────────
+// shortcut: the newest 50 reviews of a need are read (16 days at one a shift); page them when stays run longer
+const NEED = { id: true, problem: true, goal: true, interventions: true, reviewHours: true, status: true, createdAt: true, createdByName: true, resolvedAt: true, resolvedByName: true, reviews: { orderBy: { at: "desc" }, take: 50, select: { id: true, progress: true, note: true, byName: true, at: true } } } as const;
+
+/** A stay's needs: those still open first, the one whose review is due soonest on top, then the closed ones. Once the stay has ended nothing is due. */
+async function carePlanOf(admissionId: string, now: Date, open = true) {
+  const items = await db.carePlanItem.findMany({ where: { admissionId }, orderBy: { createdAt: "asc" }, select: NEED });
+  return items
+    .map((i) => ({ ...i, due: open ? reviewDue({ ...i, lastReviewAt: i.reviews[0]?.at }, now) : null }))
+    .sort((a, b) => (a.due ? a.due.dueAt.getTime() : Infinity) - (b.due ? b.due.dueAt.getTime() : Infinity));
+}
+
+const MAX_OPEN_NEEDS = 20;
+const needInput = z.object({
+  problem: z.string().trim().min(3, "Name the need").max(120),
+  goal: z.string().trim().min(3, "Say what the aim is").max(300),
+  interventions: z.string().trim().min(3, "Say what is to be done").max(1000),
+  reviewHours: z.coerce.number().refine((n): n is (typeof REVIEW_HOURS)[number] => (REVIEW_HOURS as number[]).includes(n), "Choose how often to look again"),
+});
+
+/** Add a need to the care plan of a stay. The words are the nurse's; the system only keeps them and says when a review is due. */
+export async function addCareNeed(actor: Actor, stayId: string, raw: unknown) {
+  authorize(actor, "clinical:write");
+  authorize(actor, "inpatient:read");
+  const i = needInput.parse(raw);
+  const stay = await stayOf(actor, stayId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so its care plan is closed.", 409);
+  const row = await db.$transaction(async (tx) => {
+    // the stay is locked while its plan is read and written: two people adding the same need at once, or a need added as the stay ends, do not both go through
+    const [held] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Admission" WHERE id = ${stay.id} AND status = 'ADMITTED' FOR UPDATE`;
+    if (!held) throw new AppError("This stay has ended, so its care plan is closed.", 409);
+    const open = await tx.carePlanItem.findMany({ where: { admissionId: stay.id, status: "ACTIVE" }, select: { problem: true } });
+    if (open.some((o) => o.problem.toLowerCase() === i.problem.toLowerCase())) throw new AppError("That need is already on the care plan. Review it instead of adding it again.", 409);
+    if (open.length >= MAX_OPEN_NEEDS) throw new AppError(`A care plan holds ${MAX_OPEN_NEEDS} open needs. Close one that is met before adding another.`, 409);
+    return tx.carePlanItem.create({ data: { admissionId: stay.id, patientId: stay.patientId, ...i, createdById: actor.id, createdByName: actor.name } });
+  });
+  await audit(actor, { type: "create", action: "nursing.careplan.add", resourceType: "CarePlanItem", resourceId: row.id, patientId: stay.patientId, detail: `review ${REVIEW_EVERY[i.reviewHours]}` });
+  return row;
+}
+
+const reviewInput = z.object({ progress: z.enum(Object.keys(PROGRESS) as [Progress, ...Progress[]]), note: optional(500) });
+
+/** Look at a need again: is it better, the same or worse, or is it finished. Closing a need is a review like any other, so the last word on it is kept. */
+export async function reviewCareNeed(actor: Actor, itemId: string, raw: unknown) {
+  authorize(actor, "clinical:write");
+  authorize(actor, "inpatient:read");
+  const i = reviewInput.parse(raw);
+  if (needsNote(i.progress) && !i.note) throw new AppError(i.progress === "WORSE" ? "Say in a few words what is worse, and who has been told." : "Say in a few words why this need is closed before its aim was met.", 400);
+  const item = await db.carePlanItem.findUnique({ where: { id: z.string().parse(itemId) }, select: { id: true, admissionId: true, status: true } });
+  if (!item) throw notFound("That need is not on the care plan.");
+  const stay = await stayOf(actor, item.admissionId);
+  if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so its care plan is closed.", 409);
+  await db.$transaction(async (tx) => {
+    // the stay is held too: a review recorded as the stay ends is refused, not written after it
+    const [held] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Admission" WHERE id = ${stay.id} AND status = 'ADMITTED' FOR UPDATE`;
+    if (!held) throw new AppError("This stay has ended, so its care plan is closed.", 409);
+    // only while it is still open: two nurses closing the same need, or one reviewing as the other closes, do not both go through
+    const { count } = await tx.carePlanItem.updateMany({ where: { id: item.id, status: "ACTIVE" }, data: closes(i.progress) ? { status: "RESOLVED", resolvedAt: new Date(), resolvedByName: actor.name } : { status: "ACTIVE" } });
+    if (!count) throw new AppError("This need was closed a moment ago.", 409);
+    await tx.carePlanReview.create({ data: { itemId: item.id, progress: i.progress, note: i.note, byId: actor.id, byName: actor.name } });
+  });
+  await audit(actor, { type: "update", action: "nursing.careplan.review", resourceType: "CarePlanItem", resourceId: item.id, patientId: stay.patientId, detail: PROGRESS_SHORT[i.progress] });
+}
+
 // ─── Shift handover ───────────────────────────────────────────────────────────
 const handoverInput = z.object({ handover: z.string().trim().min(20, "Write the handover: at least a sentence").max(8000), aiDrafted: z.preprocess((v) => v === "true" || v === true, z.boolean()) });
 
@@ -298,11 +364,12 @@ export async function draftHandover(actor: Actor, stayId: string) {
   const stay = await stayOf(actor, stayId);
   if (stay.status !== "ADMITTED") throw new AppError("This stay has ended.", 409);
   const now = new Date();
-  const [chart, meds, doses, fluids] = await Promise.all([
+  const [chart, meds, doses, fluids, plan] = await Promise.all([
     chartForTask(stay.patientId),
     db.medicationRequest.findMany({ where: { patientId: stay.patientId, status: "ACTIVE" }, orderBy: { authoredOn: "asc" }, select: MED }),
     db.medicationAdministration.findMany({ where: { admissionId: stay.id }, orderBy: { recordedAt: "desc" }, take: 400 }),
     db.fluidEntry.findMany({ where: { admissionId: stay.id, at: { gte: new Date(now.getTime() - DAY) } } }),
+    carePlanOf(stay.id, now),
   ]);
   const time = (d: Date) => d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }); // the clinic's clock (TZ), as on the screen, not UTC
   const latest = chart.vitals[0];
@@ -318,11 +385,14 @@ export async function draftHandover(actor: Actor, stayId: string) {
       const mine = doses.filter((d) => d.medicationRequestId === m.id);
       const given = mine.find((d) => d.status === "GIVEN");
       const { state, missed } = reading(m, stay.admittedAt, mine, given?.recordedAt, now).status;
-      return { id: `M${k + 1}`, text: `${m.medicationDisplay}${m.dosageInstruction ? `, ${m.dosageInstruction}` : ""}: ${STATE_WORDS[state]}${missed?.length ? `; no record for the dose(s) due at ${missed.map(time).join(", ")}` : ""}${given ? `; last given at ${time(given.recordedAt)}` : "; not given yet during this stay"}` };
+      return { id: `R${k + 1}`, text: `${m.medicationDisplay}${m.dosageInstruction ? `, ${m.dosageInstruction}` : ""}: ${STATE_WORDS[state]}${missed?.length ? `; no record for the dose(s) due at ${missed.map(time).join(", ")}` : ""}${given ? `; last given at ${time(given.recordedAt)}` : "; not given yet during this stay"}` };
     }),
     ...doses.filter((d) => d.status !== "GIVEN" && d.recordedAt.getTime() > now.getTime() - DAY).slice(0, 6).map((d, k) => ({ id: `D${k + 1}`, text: `${d.drug} was ${d.status === "HELD" ? "held" : "refused by the patient"} at ${time(d.recordedAt)}${d.reason ? `: ${d.reason}` : ""}` })),
-    ...(rows.length ? [{ id: "F1", text: `Fluids in the last 24 hours: in ${balance.intake} mL, out ${balance.output} mL, balance ${balance.balance} mL` }] : []),
-    ...(urine?.low ? [{ id: "F2", text: `Urine output ${urine.mlPerKgHour} mL/kg/h over the last 6 hours, which is below the 0.5 mL/kg/h kidney-injury limit` }] : []),
+    ...(rows.length ? [{ id: "B1", text: `Fluids in the last 24 hours: in ${balance.intake} mL, out ${balance.output} mL, balance ${balance.balance} mL` }] : []),
+    ...(urine?.low ? [{ id: "B2", text: `Urine output ${urine.mlPerKgHour} mL/kg/h over the last 6 hours, which is below the 0.5 mL/kg/h kidney-injury limit` }] : []),
+    // Ids R and B above, not M and F: the chart's own facts use those, and a statement is checked against the fact it cites.
+    // The eight needs due soonest, each on one line and cut short: a nurse's free text must not read as a second fact or crowd out the rest.
+    ...plan.filter((n) => n.status === "ACTIVE").slice(0, 8).map((n, k) => ({ id: `N${k + 1}`, text: `Nursing care plan: ${n.problem}${n.reviews[0] ? `. Last reviewed at ${time(n.reviews[0].at)}: ${PROGRESS_SHORT[n.reviews[0].progress as Progress] ?? n.reviews[0].progress}${n.reviews[0].note ? ` (${n.reviews[0].note})` : ""}` : ". Not reviewed yet"}${n.due?.overdue ? `; a review was due at ${time(n.due.dueAt)}` : ""}. Aim: ${n.goal}. To do: ${n.interventions}`.replace(/\s+/g, " ").slice(0, 500) })), // how it stands comes first, so the cut only shortens the free text
     ...chartFacts(chart),
   ];
   await audit(actor, { type: "ai", action: "nursing.handover.ai-draft", resourceType: "Admission", resourceId: stay.id, patientId: stay.patientId });
@@ -334,16 +404,18 @@ const DOSE = { admissionId: true, medicationRequestId: true, status: true, recor
 export async function roundSummary(actor: Actor) {
   authorize(actor, "inpatient:read");
   const stays = await db.admission.findMany({ where: { status: "ADMITTED" }, select: { id: true, patientId: true, admittedAt: true } });
-  if (stays.length === 0) return {} as Record<string, { due: number; overdue: number; untimed: number }>;
+  if (stays.length === 0) return {} as Record<string, { due: number; overdue: number; untimed: number; plan: number }>;
   const [meds, doses] = await Promise.all([
     db.medicationRequest.findMany({ where: { patientId: { in: stays.map((s) => s.patientId) }, status: "ACTIVE" }, select: MED }),
     // The latest record of each kind for every prescription, and every record of the last two days: with fixed times of day each one closes its own time
     db.medicationAdministration.findMany({ where: { admissionId: { in: stays.map((s) => s.id) } }, orderBy: { recordedAt: "desc" }, distinct: ["medicationRequestId", "status"], select: DOSE }).then(async (latest) => [...(await db.medicationAdministration.findMany({ where: { admissionId: { in: stays.map((s) => s.id) }, recordedAt: { gte: new Date(Date.now() - 2 * DAY) } }, orderBy: { recordedAt: "desc" }, take: 5000, select: DOSE })), ...latest].sort((a, b) => b.recordedAt.getTime() - a.recordedAt.getTime())),
   ]);
   const now = new Date();
-  const out: Record<string, { due: number; overdue: number; untimed: number }> = {};
+  // care plan needs whose review time has passed: a count, as for doses
+  const needs = await db.carePlanItem.findMany({ where: { admissionId: { in: stays.map((s) => s.id) }, status: "ACTIVE" }, select: { admissionId: true, status: true, createdAt: true, reviewHours: true, reviews: { orderBy: { at: "desc" }, take: 1, select: { at: true } } } });
+  const out: Record<string, { due: number; overdue: number; untimed: number; plan: number }> = {};
   for (const s of stays) {
-    const count = { due: 0, overdue: 0, untimed: 0 };
+    const count = { due: 0, overdue: 0, untimed: 0, plan: needs.filter((n) => n.admissionId === s.id && reviewDue({ ...n, lastReviewAt: n.reviews[0]?.at }, now)?.overdue).length };
     for (const m of meds.filter((x) => x.patientId === s.patientId)) {
       const mine = doses.filter((d) => d.admissionId === s.id && d.medicationRequestId === m.id); // newest first
       const { state, missed } = reading(m, s.admittedAt, mine, mine.find((d) => d.status === "GIVEN")?.recordedAt, now).status;

@@ -1194,6 +1194,9 @@ describe("what the review of the death record left open", () => {
     const fluid = await nursing.recordFluid(who["nurse.priya"], stay.id, { route: "ORAL", volumeMl: "200" });
     await expect(ward.withdrawStay(who["nurse.priya"], stay.id, why)).rejects.toThrow(/charted/);
     await db.fluidEntry.delete({ where: { id: fluid.id } });
+    const need = await nursing.addCareNeed(who["nurse.priya"], stay.id, { problem: "Confusion", goal: "Knows where she is", interventions: "Reorient at each round", reviewHours: "8" });
+    await expect(ward.withdrawStay(who["nurse.priya"], stay.id, why), "a care plan need is charting too").rejects.toThrow(/charted/);
+    await db.carePlanItem.delete({ where: { id: need.id } });
     await ward.withdrawStay(who["nurse.priya"], stay.id, why);
     expect(await db.admission.findUniqueOrThrow({ where: { id: stay.id } })).toMatchObject({ status: "WITHDRAWN", openPatientKey: null, openBedKey: null, withdrawnByName: who["nurse.priya"].name, withdrawnReason: why.reason, dischargedAt: null });
     await expect(ward.withdrawStay(who["nurse.priya"], stay.id, why)).rejects.toEqual(status(409));

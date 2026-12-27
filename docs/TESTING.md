@@ -4,8 +4,8 @@ Five layers, each with one command. All of them run in CI on every pull request.
 
 | Layer | Command | What it proves |
 | --- | --- | --- |
-| Lint, types, unit tests (401) | `npm run check` | Clinical rules, scores, dose timing, fluid balance, unit conversion, HL7, DICOM, multipart, money, mobile numbers, the reminder text, when a medicine runs out, sign-in logic. Pure code, no database. |
-| Database tests (98) | `bash scripts/test-db.sh` | Wards, stays, the medicines round, fluid chart, handover, prescription sheet, unit conversion, billing, stock, supplier invoices and credit notes, agreement to reminders by message, the recall list, referrals, restricted records, imaging uploads and machine-sent studies against a real PostgreSQL, including races and "only once" rules. |
+| Lint, types, unit tests (405) | `npm run check` | Clinical rules, scores, dose timing, fluid balance, unit conversion, HL7, DICOM, multipart, money, mobile numbers, the reminder text, when a medicine runs out, sign-in logic. Pure code, no database. |
+| Database tests (103) | `bash scripts/test-db.sh` | Wards, stays, the medicines round, fluid chart, handover, prescription sheet, unit conversion, billing, stock, supplier invoices and credit notes, agreement to reminders by message, the recall list, referrals, restricted records, imaging uploads and machine-sent studies against a real PostgreSQL, including races and "only once" rules. |
 | Browser tests (45) | `npm run test:e2e` | The seven everyday workflows, every role's access, phone, tablet and desktop layouts, accessibility and keyboard use, in Chrome against the production build. |
 | Access test (110 checks) | `node --env-file=.env scripts/smoke.mjs` | Every role over plain HTTP against a running server: what each can and cannot reach, security headers, sign-in rate limit. With `--two-step-required`, against a server started as installed, it checks only that staff without two-step sign-in are held at their account page; CI runs that first. |
 | AI evaluation | `npx tsx --env-file=.env scripts/eval-ai.ts` | Triage, note drafts and the reference library on a small fictional set, with the local model. Not part of CI: it needs a model. |
@@ -23,7 +23,7 @@ The database and browser tests each create their own throwaway database, load th
 5. A DICOM study is uploaded, viewed, reported and signed.
 6. An administrator asks for a new account and sees half of its one-time password; the account cannot sign in; a physician confirms it and sees the other half, which stays on the page; a nurse cannot open the requests page. The administrator also sets up a ward and a price and verifies the audit log.
 7. A patient sees their record, bills and who opened their record, and is refused everything else.
-8. A nurse runs the medicines round (a repeated dose is refused as early), charts fluids, removes a wrong entry and saves a handover that survives a reload.
+8. A nurse runs the medicines round (a repeated dose is refused as early), charts fluids, removes a wrong entry, adds a need to the nursing care plan, is refused a review of "worse" without a few words, records it with them, and saves a handover; the handover and the review survive a reload.
 9. A prescription prints from the chart and from the patient's own portal; another patient cannot reach it.
 10. A scanner gateway stores a study over DICOMweb: wrong key refused, wrong date of birth refused, right identifiers stored and visible on the chart.
 11. An outside laboratory sends a culture with its sensitivities, a number that is not one (">14") and a message with nothing fileable: the culture is filed whole on the chart and waits for a physician to mark it read; the two numbers wait on the unfiled list until a physician records what was done. A nurse sees both lists and cannot close anything; the laboratory sees neither.

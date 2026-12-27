@@ -192,6 +192,8 @@ export const requestDoseCheckAction = async (stayId: string, medicationId: strin
 export const confirmDoseCheckAction = async (id: string): Promise<S> => attempt((a) => nursing.confirmDoseCheck(a, id), { revalidate: "/wards", message: "Second check recorded." });
 export const recordDoseAction = async (stayId: string, medicationId: string, _: S, fd: FormData): Promise<S> => attempt((a) => nursing.recordDose(a, stayId, medicationId, fields(fd)), { revalidate: "/wards", message: "Recorded." });
 export const recordFluidAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => nursing.recordFluid(a, stayId, fields(fd)), { revalidate: "/wards", message: "Added to the chart." });
+export const addCareNeedAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt(async (a) => void (await nursing.addCareNeed(a, stayId, fields(fd))), { revalidate: "/wards", message: "Added to the care plan." });
+export const reviewCareNeedAction = async (itemId: string, _: S, fd: FormData): Promise<S> => attempt((a) => nursing.reviewCareNeed(a, itemId, fields(fd)), { revalidate: "/wards", message: "Review recorded." });
 export const saveHandoverAction = async (stayId: string, _: S, fd: FormData): Promise<S> => attempt((a) => nursing.saveHandover(a, stayId, fields(fd)), { revalidate: "/wards", message: "Handover saved." });
 export const draftHandoverAction = async (stayId: string): Promise<S<LetterOutcome>> => letter(await attempt((a) => nursing.draftHandover(a, stayId)));
 export const removeFluidAction = async (id: string): Promise<S> => attempt((a) => nursing.removeFluid(a, id), { revalidate: "/wards" });

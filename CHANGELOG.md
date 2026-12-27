@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.17.0 (27 December 2026): nursing care plans
+
+### Added
+
+- **A nursing care plan on every hospital stay.** On the stay page a nurse, a physician or a medical assistant adds each thing the patient needs from nursing: the need, the aim, what is to be done, and how often to look again (every shift, twice a day, once a day, every three days). Everyday needs are suggested as you type; the words are the nurse's own.
+- **Reviews.** Each need is looked at again and marked improving, no change or worse, or closed because the aim is met or it is no longer needed. "Worse" and "no longer needed" ask for a few words. The last three reviews show under the need, earlier ones one click away, each with who and when.
+- **Overdue reviews are visible.** The need whose review is due soonest is on top with the time it is due; once that time has passed it turns red, and the bed board shows "1 care plan review due" on the patient's bed.
+- **The handover draft knows the plan.** The assistant's draft for the next shift is given the open needs, their aim, the last review and any review that is overdue. It is still a draft the nurse reads and saves.
+- **In the record export.** Each need is a FHIR `CarePlan` tied to the stay. A need whose aim was met is "completed"; one dropped, or still open when the stay ended, is "revoked", never left "active" on a finished stay.
+
+### Changed
+
+- A stay entered for the wrong patient can no longer be withdrawn once a care plan need has been written in it, the same rule as for a dose, a fluid entry or a handover.
+- In the handover draft, the facts about the medicines round and the fluid balance carry their own labels. They shared labels with the chart's medicine list and one liver score, so a sentence of the draft could be checked against the wrong fact.
+- The patient's "Who has seen my record" has plain words for a need added to, or reviewed on, the care plan.
+
+### Not in this change
+
+- **No coded nursing diagnoses and no library of ready-made plans.** The common coded lists are licensed; the plan is plain words.
+- **A need cannot be edited or reopened.** A need written wrongly is closed as "no longer needed" with the reason and written again.
+- **Closing a need has no "are you sure".** The choice itself says "close".
+- **An overdue review raises no message.** It shows on the bed board and the stay page.
+- **The patient sees the plan only in the downloaded copy of the record**, not on a portal page.
+- **Operating theatre lists** are still on the roadmap.
+
 ## 1.16.0 (27 December 2026): ward rosters; a change of attending physician
 
 ### Added
