@@ -26,6 +26,21 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
         <p className="hint">{list ? "Each theatre's operations for the day, in the order they are planned. To book one, open the patient's chart and choose Stays and referrals." : "Set up the operating theatres here. The lists themselves are for the clinical team."}</p>
       </header>
 
+      {list && list.awaiting.length > 0 && (
+        <section className="panel space-y-2" aria-labelledby="owed">
+          <h2 id="owed">Operation notes awaiting you ({list.owed})</h2>
+          <p className="hint">Operations you were the surgeon of that are finished and have no signed note, oldest first.{list.owed > list.awaiting.length ? ` The ${list.awaiting.length} oldest are shown.` : ""}</p>
+          <ul className="divide-y text-sm">
+            {list.awaiting.map((o) => (
+              <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span className="min-w-0 break-words"><span className="font-medium">{o.patient.firstName} {o.patient.lastName}</span> <span className="hint">· {o.patient.mrn}</span> · {o.procedure} · {formatDate(o.start)}</span>
+                <Link href={`/patients/${o.patientId}?tab=care#ops`} className={link}>{o.drafted ? "Continue the draft" : "Write the note"}<span className="sr-only"> for {o.patient.firstName} {o.patient.lastName}</span></Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {list && (
         <>
           <nav className="no-print flex flex-wrap items-center gap-4 text-sm" aria-label="Day">
@@ -45,7 +60,10 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                     <li key={o.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
                         <span><span className="font-medium">{o.carried ? `${o.status === "BOOKED" ? "Planned for" : "Since"} ${formatDateTime(o.start)}${o.status === "BOOKED" ? ", not started" : ""}` : `${formatTime(o.start)} to ${formatTime(o.end)}`}</span> · <Link href={`/patients/${o.patient.id}`} className={link}>{o.patient.firstName} {o.patient.lastName}</Link> <span className="hint">· {o.patient.mrn}{o.bed ? ` · ${o.bed}` : ""}</span></span>
-                        <Pill tone={TONE[o.status] ?? "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill>
+                        <span className="flex flex-wrap items-center gap-2">
+                          {o.noteState === "SIGNED" ? <Pill tone="green">note signed</Pill> : o.noteState === "DRAFT" ? <Pill tone="amber">note in draft</Pill> : o.noteState === "NONE" && o.status === "DONE" ? <Pill tone="amber">no note yet</Pill> : null}
+                          <Pill tone={TONE[o.status] ?? "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill>
+                        </span>
                       </div>
                       <p className="break-words text-sm"><span className="font-medium">{o.procedure}</span>{o.side ? ` · side: ${SIDES[o.side as Side] ?? o.side}` : ""}{o.anaesthesia ? ` · anaesthesia: ${ANAESTHESIA[o.anaesthesia as Anaesthesia] ?? o.anaesthesia}` : ""} · surgeon {o.surgeonName}</p>
                       {o.note && <p className="hint whitespace-pre-wrap break-words">{o.note}</p>}

@@ -34,6 +34,7 @@ import { REPORT_TESTS } from "@/lib/labReport";
 import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
 import { operationsOf, surgeonChoices, theatres } from "@/server/theatre";
+import { OperationNoteForm } from "@/components/chart/operation-note";
 import { ANAESTHESIA, OP_STATUS, SIDES, type Side } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
@@ -550,7 +551,7 @@ async function CareTab({ chart, actor }: TabProps) {
   const open = stays.find((s) => s.status === "ADMITTED");
   const beds = !open && can(actor, "inpatient:manage") ? await freeBeds(actor) : [];
   const physicians = !open && can(actor, "inpatient:manage") ? await attendingChoices(actor) : [];
-  const theatre = can(actor, "theatre:read"), book = can(actor, "theatre:manage");
+  const theatre = can(actor, "theatre:read"), book = can(actor, "theatre:manage"), writes = can(actor, "theatre:note");
   const [operations, rooms, surgeons] = theatre ? await Promise.all([operationsOf(actor, chart.id), theatres(actor).then((t) => t.filter((r) => r.isActive)), book ? surgeonChoices(actor) : []]) : [[], [], []];
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -590,6 +591,40 @@ async function CareTab({ chart, actor }: TabProps) {
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}</span>
                   <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link></span>
+                  {o.noteState && (
+                    <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`Operation note, ${o.procedure}`}>
+                      {o.opNote?.signedAt && "findings" in o.opNote ? (
+                        <>
+                          <p className="font-medium">Operation note <Pill tone="green">signed</Pill></p>
+                          <dl className="space-y-2 [&_dd]:whitespace-pre-wrap [&_dd]:break-words [&_dt]:text-xs [&_dt]:font-medium [&_dt]:text-muted-foreground">
+                            <div><dt>Findings</dt><dd>{o.opNote.findings}</dd></div>
+                            <div><dt>What was done</dt><dd>{o.opNote.performed}</dd></div>
+                            <div><dt>Complications</dt><dd>{o.opNote.complications || "None recorded"}</dd></div>
+                            {o.opNote.bloodLossMl != null && <div><dt>Blood loss</dt><dd>{o.opNote.bloodLossMl} ml</dd></div>}
+                            {o.opNote.specimens && <div><dt>Specimens sent</dt><dd>{o.opNote.specimens}</dd></div>}
+                            {o.opNote.team && <div><dt>Assistants and anaesthetist</dt><dd>{o.opNote.team}</dd></div>}
+                            {o.opNote.plan && <div><dt>Care after the operation</dt><dd>{o.opNote.plan}</dd></div>}
+                          </dl>
+                          <p className="hint">Signed by {o.opNote.authorName} on {formatDateTime(o.opNote.signedAt)}. It cannot be changed, only added to.</p>
+                          {o.opNote.addenda.length > 0 && <ul className="space-y-1 border-t pt-2">{o.opNote.addenda.map((a) => <li key={a.id} className="whitespace-pre-wrap break-words"><span className="hint">Added by {a.byName} on {formatDateTime(a.at)}:</span> {a.text}</li>)}</ul>}
+                          {writes && (
+                            <details>
+                              <summary className="cursor-pointer font-medium text-primary">Add to this note<span className="sr-only"> ({o.procedure})</span></summary>
+                              <ActionForm action={act.addToOperationNoteAction.bind(null, chart.id, o.id)} submit="Add to the note" variant="outline" className="mt-2">
+                                <div><label className="label" htmlFor={`add-${o.id}`}>A correction, a late finding or a result</label><textarea id={`add-${o.id}`} name="text" required minLength={5} maxLength={4000} rows={2} className="field" /></div>
+                              </ActionForm>
+                            </details>
+                          )}
+                        </>
+                      ) : writes ? (
+                        <details open={o.noteState === "DRAFT"}>
+                          <summary className="cursor-pointer font-medium text-primary">{o.opNote ? `Operation note: draft last saved by ${o.opNote.authorName}` : "Write the operation note"}<span className="sr-only"> ({o.procedure})</span></summary>
+                          {o.status !== "DONE" && <p className="hint mt-2">The operation is still under way: save a draft now, and sign after the sign out.</p>}
+                          <div className="mt-2"><OperationNoteForm save={act.saveOperationNoteAction.bind(null, chart.id, o.id)} id={o.id} canSign={o.status === "DONE"} initial={o.opNote && "findings" in o.opNote ? { findings: o.opNote.findings, performed: o.opNote.performed, complications: o.opNote.complications, bloodLossMl: o.opNote.bloodLossMl, specimens: o.opNote.specimens, team: o.opNote.team, plan: o.opNote.plan, seen: o.opNote.updatedAt.toISOString() } : undefined} /></div>
+                        </details>
+                      ) : <p className="hint">{o.opNote ? `Operation note: a draft by ${o.opNote.authorName}, not signed yet.` : "No operation note yet. The surgeon writes it."}</p>}
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

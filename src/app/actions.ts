@@ -172,6 +172,11 @@ export const setTheatreActiveAction = async (id: string, active: boolean): Promi
 export const bookOperationAction = async (patientId: string, _: S, fd: FormData): Promise<S> => attempt(async (a) => void (await theatre.bookOperation(a, patientId, fields(fd))), { revalidate: care(patientId), message: "Operation booked. It is on the theatre list for that day." });
 export const moveOperationAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.moveOperation(a, id, fields(fd)), { revalidate: "/theatre", message: "Operation moved." });
 export const cancelOperationAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.cancelOperation(a, id, fields(fd)), { revalidate: "/theatre", message: "Operation cancelled." });
+export const saveOperationNoteAction = async (patientId: string, id: string, _: S, fd: FormData): Promise<ActionState<string>> => {
+  const sign = fd.get("intent") === "sign";
+  return attempt((a) => theatre.saveOperationNote(a, id, fields(fd), sign), { revalidate: care(patientId), message: sign ? "Operation note signed." : "Draft saved." });
+};
+export const addToOperationNoteAction = async (patientId: string, id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.addToOperationNote(a, id, fields(fd)), { revalidate: care(patientId), message: "Added to the note." });
 export const operationStepAction = async (id: string, step: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.recordStep(a, id, { ...fields(fd), step }), { revalidate: "/theatre", message: "Recorded." });
 export const createWardAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => inpatient.createWard(a, fields(fd)), { revalidate: "/wards", message: "Ward added." });
 export const addBedsAction = async (wardId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.addBeds(a, wardId, fields(fd)), { revalidate: "/wards", message: "Beds added." });
