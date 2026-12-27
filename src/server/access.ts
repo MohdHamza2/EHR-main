@@ -6,6 +6,7 @@
 // the patient's care team; anyone else states a reason in the same way. The team is worked out from the record, so
 // nobody keeps a list for it to work: see onTeams. A name can also be added by hand.
 import { z } from "zod";
+import { OPEN_DAYS, SURGEON_DAYS } from "@/lib/theatre";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, can, type Actor } from "@/lib/auth/session";
@@ -24,7 +25,9 @@ export const TEAM_REASONS = {
   NAMED: "you are named on the care team",
   PRIMARY: "you are the patient's own physician",
   VISIT: `you are the clinician of a visit in the last ${TEAM_VISIT_MONTHS} months or coming up`,
+  SURGEON: `you are the surgeon of an operation booked, under way or finished in the last ${SURGEON_DAYS} days`,
   TODAY: "the patient has a visit today",
+  THEATRE: "the patient has an operation today",
   WARD: "the patient is in hospital now",
 } as const;
 export type TeamReason = keyof typeof TEAM_REASONS;
@@ -36,8 +39,9 @@ export const teamOnly = (actor: Actor) => env().CARE_TEAM_ACCESS && can(actor, "
  * Of these patients, those whose care team this person is on, and why:
  * named by hand; the patient's own physician; the clinician of a visit in the last year or coming up; a nurse or medical
  * assistant on the day of a visit; and, while the patient is in hospital, the nurses of the ward (every nurse, where the ward has no roster)
- * and the physician who admitted them or is attending.
- * A visit the reader booked themself is no tie: booking one would otherwise be a way onto any team without giving a reason.
+ * and the physician who admitted them or is attending. An operation ties its surgeon (from booking until some weeks after it) and,
+ * on its day, the nurses, who run the theatre list.
+ * A visit or an operation the reader booked themself is no tie: booking one would otherwise be a way onto any team without giving a reason.
  */
 export async function onTeams(actor: Actor, patientIds: string[], now = new Date()): Promise<Map<string, TeamReason>> {
   const ids = [...new Set(patientIds)], patientId = { in: ids }, mine = actor.practitionerId;
@@ -50,17 +54,26 @@ export async function onTeams(actor: Actor, patientIds: string[], now = new Date
   // The attending physician is the account chosen at admission; a stay with no account stored (from before 1.15, or sent with a name only) is matched by the name written on it.
   const stay = actor.role === "NURSE" ? { bed: { ward: { OR: [{ staff: { none: {} } }, { staff: { some: { userId: actor.id } } }] } } } : actor.role === "PHYSICIAN" ? { OR: [{ admittedById: actor.id }, { attendingId: actor.id }, { attendingId: null, attendingName: actor.name }] } : null;
   const none = Promise.resolve([] as { patientId: string }[]);
-  const [named, own, visits, today, wards] = await Promise.all([
+  const tomorrow = new Date(morning.getTime() + 86_400_000), notMine = { OR: [{ bookedById: null }, { bookedById: { not: actor.id } }] };
+  // shortcut: every nurse is on the team on the day of an operation, as on the day of a visit; a theatre roster would narrow it, when the clinic keeps one here.
+  // Both ties end: an operation booked and never started, or signed in and never signed out, does not keep anyone on a team for good.
+  const weeksAgo = new Date(now.getTime() - SURGEON_DAYS * 86_400_000);
+  const theatre = actor.role === "PHYSICIAN" ? { surgeonId: actor.id, OR: [{ status: "BOOKED", start: { gte: weeksAgo } }, { status: "IN_THEATRE", signInAt: { gte: weeksAgo } }, { status: "DONE", signOutAt: { gte: weeksAgo } }] }
+    // the nurses: from the morning of the operation, while it is under way, and for the rest of the day it ends on (recovery)
+    : actor.role === "NURSE" ? { OR: [{ status: "BOOKED", start: { gte: morning, lt: tomorrow } }, { status: "IN_THEATRE", signInAt: { gte: new Date(now.getTime() - OPEN_DAYS * 86_400_000) } }, { status: "DONE", signOutAt: { gte: morning } }] } : null;
+  const [named, own, visits, today, wards, ops] = await Promise.all([
     db.careTeamMember.findMany({ where: { patientId, userId: actor.id }, select: { patientId: true } }),
     mine ? db.patient.findMany({ where: { id: patientId, primaryPhysicianId: mine }, select: { id: true } }) : [],
     mine ? db.appointment.findMany({ where: { patientId, practitionerId: mine, ...held, start: { gte: since } }, select: { patientId: true }, distinct: ["patientId"] }) : none,
     actor.role === "NURSE" || actor.role === "MEDICAL_ASSISTANT" ? db.appointment.findMany({ where: { patientId, ...held, start: { gte: morning, lt: new Date(morning.getTime() + 86_400_000) } }, select: { patientId: true }, distinct: ["patientId"] }) : none,
     stay ? db.admission.findMany({ where: { patientId, status: "ADMITTED", ...stay }, select: { patientId: true } }) : none,
+    theatre ? db.operation.findMany({ where: { patientId, AND: [theatre, notMine] }, select: { patientId: true }, distinct: ["patientId"] }) : none,
   ]);
   const team = new Map<string, TeamReason>();
   const put = (why: TeamReason, found: string[]) => found.forEach((id) => team.has(id) || team.set(id, why));
   put("NAMED", named.map((r) => r.patientId)); put("PRIMARY", own.map((r) => r.id)); put("VISIT", visits.map((r) => r.patientId));
-  put("TODAY", today.map((r) => r.patientId)); put("WARD", wards.map((r) => r.patientId));
+  if (actor.role === "PHYSICIAN") put("SURGEON", ops.map((r) => r.patientId));
+  put("TODAY", today.map((r) => r.patientId)); put("THEATRE", ops.map((r) => r.patientId)); put("WARD", wards.map((r) => r.patientId));
   return team;
 }
 
