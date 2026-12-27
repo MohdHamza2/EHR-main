@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.16.0 (27 December 2026): ward rosters; a change of attending physician
+
+### Added
+
+- **Ward rosters.** The administrator's ward set-up lists, for each ward, the nurses who work there, with a choice to add a nurse and a button to take one off. Where the clinic uses care-team access, a ward with a roster opens its patients' charts to those nurses without a reason and asks any other nurse for one; a ward with no roster keeps every nurse, so nothing changes until a clinic fills one in. A nurse cannot put herself on a ward.
+- **A change of attending physician during a stay.** On the stay page, someone already looking after the patient hands the patient over to another physician. With care-team access on, a stated reason alone is not enough and nobody names themself. The patient sees the change, and who made it.
+- **A stay that needs a reason says so.** On the bed board, a patient whose chart the reader may not open without a reason links to the chart ("Open chart, with a reason"); the stay page, opened directly, explains and links to the chart instead of failing.
+
+### Changed
+
+- In the patient's "Who has seen my record", being sent from a message or a hospital stay to the chart to give a reason has its own plain line.
+
+### Not in this change
+
+- **A roster says who works on a ward, not who is on shift.**
+- **A nurse who opened a chart with a reason can move the patient to another ward**, also her own, and is then on that ward's team for the stay. It is audited and the patient sees both steps.
+- **Medical assistants are not put on rosters**; they are on the team on the day of a visit, as before.
+
 ## 1.15.0 (26 December 2026): the shared lists follow the chart rule; own physician; attending by account
 
 ### Added

@@ -52,6 +52,7 @@ model User {
   recoveryCodes     String? // encrypted list of one-time codes for a lost phone
 
   careTeams CareTeamMember[]
+  wards     WardStaff[]
 
   // Audit
   createdById String?
@@ -1388,6 +1389,22 @@ model Ward {
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   beds      Bed[]
+  staff     WardStaff[]
+}
+
+/// A nurse who works on a ward. A ward with a roster opens its patients' charts to these nurses only (where the clinic uses care-team access).
+model WardStaff {
+  id          String   @id @default(cuid())
+  wardId      String
+  ward        Ward     @relation(fields: [wardId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  addedById   String
+  addedByName String
+  addedAt     DateTime @default(now())
+
+  @@unique([wardId, userId])
+  @@index([userId])
 }
 
 model Bed {

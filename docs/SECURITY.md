@@ -32,7 +32,7 @@ Sanativa holds health records, so this page is written to be checked, not admire
 | Secrets | `.env`, validated at start; a placeholder `NEXTAUTH_SECRET` is refused in production. | `src/lib/env.ts` |
 | Dependencies | `npm audit`: 0 known vulnerabilities on 23 Dec 2026. CI fails on high-severity advisories. | `.github/workflows/ci.yml` |
 | Restricted records | A physician can restrict a record. After that anyone, including that physician, must type a reason to open it; access lasts 4 hours, is audited, and the patient sees the reason. The chart, every chart write, prescribing checks, AI drafts, images, stays, referrals, FHIR and HL7 downloads all ask the same question. Lifting the restriction needs a reason too. | `src/server/access.ts` |
-| Care-team access (1.14, 1.15) | Off unless the clinic sets `CARE_TEAM_ACCESS=true`. When on, a physician, nurse or medical assistant opens a chart freely only when on the patient's care team: the clinician of a visit in the last 12 months or coming up (not one they booked, confirmed or put back themself), nurses and medical assistants on the day of a visit, during a hospital stay the nurses and the physician who admitted or is stored as attending, the patient's own physician, or a person named by hand by someone on the team. Anyone else types a reason, as for a restricted record: four hours, audited before the record opens, and shown to the patient with the reason. Lists show such a patient by name only; since 1.15 that includes what a message says (its urgency stays) and, for clinicians, the reason for a visit. The own physician is set by the desk or by a clinician on the team for a colleague, never for oneself. A restricted record still asks everyone. `src/server/access.ts` |
+| Care-team access (1.14 to 1.16) | Off unless the clinic sets `CARE_TEAM_ACCESS=true`. When on, a physician, nurse or medical assistant opens a chart freely only when on the patient's care team: the clinician of a visit in the last 12 months or coming up (not one they booked, confirmed or put back themself), nurses and medical assistants on the day of a visit, during a hospital stay the nurses on the ward's roster (every nurse where the ward has none) and the physician who admitted or is stored as attending, the patient's own physician, or a person named by hand by someone on the team. Anyone else types a reason, as for a restricted record: four hours, audited before the record opens, and shown to the patient with the reason. Lists show such a patient by name only, including what a message says (its urgency stays) and, for clinicians, the reason for a visit. Nobody puts themself on a team: the own physician is set by the desk or a colleague on the team, the attending is changed by someone on the team for another physician, and a ward's roster is kept by the administrator, who reads no chart. A restricted record still asks everyone. `src/server/access.ts` |
 | Lists and restricted records | The ward board shows who is in a bed and their early-warning score but not why they were admitted; the results list shows whose result waits and how serious, not the test or value. | `closedRecords()` in `src/server/access.ts` |
 | Recovery codes | Ten single-use codes for two-step sign-in, stored encrypted with the same key as the two-step secret. | `src/lib/auth/recovery.ts` |
 | Key for stored secrets | `DATA_KEY` is required in production; the server refuses to start without it. | `src/lib/env.ts` |
@@ -423,6 +423,20 @@ Accepted and written down:
 - **Every clinician sees a name and an early-warning score** on the deteriorating-patients list.
 
 Not proven in a browser: the hidden inbox row and the conversation page that asks for the chart. The database tests cover the rule. The fixes were read by nobody independent.
+
+### Eighteenth review, version 1.16.0
+
+One independent security read of the whole change (ward rosters, the change of attending physician, the stay that needs a reason). Nothing critical, high or medium. It confirmed that only the two roster functions write a roster and only the administrator may call them, that the database filter does what is meant, that nobody becomes the attending by their own hand with care-team access on, and that every nursing function asks a nurse who is not the ward's for a reason cleanly. Seven low points:
+
+- two handovers at once could both go through, the second on a stale reading: the write is now conditional on the attending that was read (no test: it needs two requests at the same instant);
+- a test meant to prove "a physician's account" was refused for another reason first, and one asserted a clean-up the app never performs: both rewritten, and a roster holding only a closed account is now tested (the ward stays closed to other nurses, and the administrator sees why);
+- the browser test showed only adding and removing a name: it now shows a rostered ward closing a stay to another nurse on the bed board and on the stay page;
+- the patient's access log had no plain words for two new events;
+- a physician who hands over and so leaves the team saw a warning in place of the confirmation: they are now sent back to the wards.
+
+Accepted and written down as a shortcut in the code: a nurse who opened a chart with a reason can move the patient to another ward, also her own, and is then on that ward's team for the stay. Refusing it could stop a move at night; both steps are audited and the patient sees them, and it never gives more than every nurse had before rosters.
+
+Not proven in a browser: the handover form (the test data has one physician account). The fixes were read by nobody independent.
 
 ## Known limits
 

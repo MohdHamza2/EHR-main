@@ -7,8 +7,9 @@ import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionForm } from "@/components/action-form";
 import { Callout, Pill } from "@/components/tone";
 import { LetterEditor } from "@/components/chart/letter-editor";
-import { dischargeAction, draftDischargeAction, rateAiAction, transferAction, withdrawStayAction } from "@/app/actions";
-import { DISPOSITIONS, freeBeds, getStay } from "@/server/inpatient";
+import { dischargeAction, draftDischargeAction, rateAiAction, setAttendingAction, transferAction, withdrawStayAction } from "@/app/actions";
+import { attendingChoices, DISPOSITIONS, freeBeds, getStay, stayPatient } from "@/server/inpatient";
+import { RESTRICTED } from "@/server/access";
 import { nursingChart } from "@/server/nursing";
 import { NursingPanel } from "@/components/chart/nursing-panel";
 
@@ -19,10 +20,18 @@ export default async function StayPage({ params }: { params: Promise<{ id: strin
   const actor = await requireUser();
   const stay = await getStay(actor, id).catch((e) => {
     if (e instanceof AppError && e.status === 404) notFound();
+    if (e instanceof AppError && e.status === RESTRICTED) return null;
     throw e;
   });
+  if (!stay) return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <Link href="/wards" className="text-sm font-medium text-primary hover:underline">← Wards</Link>
+      <Callout tone="amber" title="This stay needs the chart opened first">A hospital stay is part of the patient’s record, and this record opens to you only with a stated reason. <Link href={`/patients/${await stayPatient(actor, id)}`} className="font-medium text-primary hover:underline">Open the patient’s chart</Link>, give the reason, and come back to this page.</Callout>
+    </div>
+  );
   const open = stay.status === "ADMITTED", withdrawn = stay.status === "WITHDRAWN";
   const beds = open && can(actor, "inpatient:manage") ? await freeBeds(actor) : [];
+  const physicians = open && can(actor, "inpatient:manage") ? (await attendingChoices(actor)).filter((u) => u.id !== stay.attendingId) : [];
   const nursing = await nursingChart(actor, id);
   const p = stay.patient;
   return (
@@ -60,6 +69,15 @@ export default async function StayPage({ params }: { params: Promise<{ id: strin
           <p className="whitespace-pre-wrap text-sm">{stay.dischargeSummary}</p>
           {stay.followUp && <p className="text-sm"><span className="font-medium">Follow-up:</span> {stay.followUp}</p>}
           {stay.summaryAiDrafted && <p className="hint">Started from an AI draft, then reviewed and signed by {stay.dischargedByName}.</p>}
+        </section>
+      )}
+
+      {physicians.length > 0 && (
+        <section className="no-print panel space-y-3" aria-labelledby="handover">
+          <h2 id="handover">Change the attending physician</h2>
+          <ActionForm action={setAttendingAction.bind(null, stay.id)} submit="Change attending" variant="outline">
+            <div><label className="label" htmlFor="attendingId">New attending physician</label><select id="attendingId" name="attendingId" required className="field">{physicians.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select><p className="hint">Now: {stay.attendingName}. The patient can see this change, and who made it.</p></div>
+          </ActionForm>
         </section>
       )}
 

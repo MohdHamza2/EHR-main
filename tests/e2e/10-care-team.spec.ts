@@ -76,6 +76,7 @@ test("with care-team access on, a clinician outside the team gives a reason, nam
   await desk.getByLabel("Date of birth").fill("1979-08-02");
   await desk.getByRole("button", { name: "Register patient" }).click();
   await desk.waitForURL(/\/patients\/c[a-z0-9]+/);
+  const vela = new URL(desk.url()).pathname.split("/")[2];
   const far = new Date(Date.now() + 9 * 86_400_000).toLocaleDateString("en-CA");
   await desk.goto(`/schedule?day=${far}&patient=Vela`);
   const again = desk.getByRole("region", { name: "Book an appointment" });
@@ -95,6 +96,37 @@ test("with care-team access on, a clinician outside the team gives a reason, nam
   const admin = await on(browser, "admin");
   await admin.goto("/admin?tab=system");
   await expect(admin.getByText("Care-team access is on")).toBeVisible();
+
+  // a ward's roster. The physician, on Vela's team by the visit, admits her; the administrator puts another nurse on that ward's roster
+  // (the "Test Nurse" account that 05-admin-portal-access makes earlier in the run); the ward's patients then ask this nurse for a reason
+  await doctor.goto(`/patients/${vela}?tab=care`);
+  const wardName = (await doctor.getByLabel("Bed").locator("option").first().innerText()).split(" · ")[0];
+  await doctor.getByLabel("Reason for admission").fill("Observation overnight");
+  await doctor.getByRole("button", { name: "Admit to hospital" }).click();
+  await doctor.waitForURL(/\/wards\/stay\//);
+  const stayPath = new URL(doctor.url()).pathname;
+  await nurse.goto("/wards");
+  await expect(nurse.locator(`a[href="${stayPath}"]`), "no roster yet: every nurse").toBeVisible();
+  await admin.goto("/wards");
+  const roster = admin.getByRole("group", { name: `Nurses of ${wardName}` });
+  await expect(roster).toContainText("No roster: every nurse counts as this ward’s nurse.");
+  await roster.getByLabel("Nurse").selectOption({ label: "Test Nurse" });
+  await roster.getByRole("button", { name: "Add to roster" }).click();
+  await done(admin, "Added to the ward's roster.");
+  await expect(roster.getByRole("list")).toContainText("Test Nurse");
+  await admin.screenshot({ path: "test-results/evidence/ward-roster.png", fullPage: true });
+  await nurse.reload();
+  await expect(nurse.locator(`a[href="/patients/${vela}"]`, { hasText: "Open chart, with a reason" })).toBeVisible();
+  await expect(nurse.locator(`a[href="${stayPath}"]`)).toHaveCount(0);
+  await nurse.screenshot({ path: "test-results/evidence/ward-roster-closed.png", fullPage: true });
+  await nurse.goto(stayPath);
+  await expect(nurse.getByText("This stay needs the chart opened first")).toBeVisible();
+  await expect(nurse.getByRole("link", { name: "Open the patient’s chart" })).toHaveAttribute("href", `/patients/${vela}`);
+  // taken off again, the ward is every nurse's as before
+  await roster.getByRole("button", { name: "Take off" }).click();
+  await expect(roster).toContainText("No roster: every nurse counts as this ward’s nurse.");
+  await nurse.goto("/wards");
+  await expect(nurse.locator(`a[href="${stayPath}"]`)).toBeVisible();
 
   // on the usual server the clinic does not use it: the same nurse opens the same chart, and there is no panel
   const plain = await as(browser, "nurse");

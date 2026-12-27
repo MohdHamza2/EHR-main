@@ -3,8 +3,8 @@ import { authorize, can, requireUser } from "@/lib/auth/session";
 import { formatDate } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, NEWS_TONE, Pill } from "@/components/tone";
-import { addBedsAction, createWardAction, setBedStatusAction } from "@/app/actions";
-import { bedBoard, WARD_KINDS, wardSetup } from "@/server/inpatient";
+import { addBedsAction, addToRosterAction, createWardAction, removeFromRosterAction, setBedStatusAction } from "@/app/actions";
+import { bedBoard, rosterChoices, WARD_KINDS, wardSetup } from "@/server/inpatient";
 import { roundSummary } from "@/server/nursing";
 
 export const metadata = { title: "Wards" };
@@ -15,6 +15,7 @@ export default async function WardsPage() {
   if (!can(actor, "inpatient:read") && !can(actor, "wards:manage")) authorize(actor, "inpatient:read"); // neither job: refuse, not an empty page
   const [board, setup] = await Promise.all([can(actor, "inpatient:read") ? bedBoard(actor) : null, can(actor, "wards:manage") ? wardSetup(actor) : null]);
   const round = board ? await roundSummary(actor) : {};
+  const nurses = setup ? await rosterChoices(actor) : [];
   const manage = can(actor, "inpatient:manage");
   const stays = board?.flatMap((w) => w.beds.flatMap((b) => (b.stay ? [b.stay] : []))) ?? [];
   const late = stays.filter((s) => s.overdue).length, unwell = stays.filter((s) => s.last && s.last.news2.risk !== "low").length;
@@ -57,7 +58,7 @@ export default async function WardsPage() {
                       {round[b.stay.id]?.untimed ? <Pill tone="amber">{round[b.stay.id].untimed} medicine{round[b.stay.id].untimed === 1 ? "" : "s"} with no timing read</Pill> : null}
                     </p>
                     <p className="flex gap-3 pt-1">
-                      <Link href={`/wards/stay/${b.stay.id}`} className="font-medium text-primary hover:underline">Open stay</Link>
+                      <Link href={b.stay.closed ? `/patients/${b.stay.patient.id}` : `/wards/stay/${b.stay.id}`} className="font-medium text-primary hover:underline">{b.stay.closed ? "Open chart, with a reason" : "Open stay"}</Link>
                       {can(actor, "clinical:read") && <Link href={`/patients/${b.stay.patient.id}?tab=vitals`} className="font-medium text-primary hover:underline">Record observations</Link>}
                     </p>
                   </div>
@@ -79,15 +80,31 @@ export default async function WardsPage() {
           {setup.length === 0 ? <Empty>No wards yet.</Empty> : (
             <ul className="divide-y text-sm">
               {setup.map((w) => (
-                <li key={w.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
-                  <span><span className="font-medium">{w.name}</span> · {kind(w.kind)} · {w.beds} beds, {w.occupied} occupied{w.outOfService ? `, ${w.outOfService} out of service` : ""}</span>
-                  <ActionForm action={addBedsAction.bind(null, w.id)} submit="Add beds" variant="outline" className="flex items-end gap-2 space-y-0">
-                    <div><label className="label" htmlFor={`add-${w.id}`}>How many</label><input id={`add-${w.id}`} name="count" type="number" min={1} max={30} defaultValue={1} required className="field w-24" /></div>
-                  </ActionForm>
+                <li key={w.id} className="space-y-2 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span><span className="font-medium">{w.name}</span> · {kind(w.kind)} · {w.beds} beds, {w.occupied} occupied{w.outOfService ? `, ${w.outOfService} out of service` : ""}</span>
+                    <ActionForm action={addBedsAction.bind(null, w.id)} submit="Add beds" variant="outline" className="flex items-end gap-2 space-y-0">
+                      <div><label className="label" htmlFor={`add-${w.id}`}>How many</label><input id={`add-${w.id}`} name="count" type="number" min={1} max={30} defaultValue={1} required className="field w-24" /></div>
+                    </ActionForm>
+                  </div>
+                  <div className="space-y-2" role="group" aria-label={`Nurses of ${w.name}`}>
+                    {w.staff.length === 0 ? <p className="hint">No roster: every nurse counts as this ward’s nurse.</p> : (
+                      <ul className="flex flex-wrap items-center gap-2" aria-label={`Roster of ${w.name}`}>
+                        <li className="hint">Nurses of this ward:</li>
+                        {w.staff.map((r) => <li key={r.id} className="flex items-center gap-2 rounded border px-2 py-1"><span>{r.user.name}{r.user.isActive ? "" : " (account closed)"}</span><ActionButton action={removeFromRosterAction.bind(null, w.id, r.id)} variant="outline" confirm={`Take ${r.user.name} off the roster of ${w.name}?`}>Take off</ActionButton></li>)}
+                      </ul>
+                    )}
+                    {nurses.filter((n) => !w.staff.some((r) => r.userId === n.id)).length > 0 && (
+                      <ActionForm action={addToRosterAction.bind(null, w.id)} submit="Add to roster" variant="outline" className="flex items-end gap-2 space-y-0">
+                        <div><label className="label" htmlFor={`nurse-${w.id}`}>Nurse</label><select id={`nurse-${w.id}`} name="userId" required className="field">{nurses.filter((n) => !w.staff.some((r) => r.userId === n.id)).map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}</select></div>
+                      </ActionForm>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
           )}
+          <p className="hint">A roster matters where the clinic limits charts to the care team: a ward with a roster opens its patients’ charts to those nurses, and asks any other nurse for a reason. It says who works on the ward, not who is on shift.</p>
           <ActionForm action={createWardAction} submit="Add ward">
             <div className="grid gap-3 sm:grid-cols-3">
               <div><label className="label" htmlFor="ward-name">Ward name</label><input id="ward-name" name="name" required maxLength={60} className="field" placeholder="Medical Ward A" /></div>
