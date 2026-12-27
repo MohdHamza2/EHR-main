@@ -30,12 +30,13 @@ export const TEAM_REASONS = {
 export type TeamReason = keyof typeof TEAM_REASONS;
 
 /** The rule applies to the people who read charts. The desk, the bench and the counter never reach one, and keep the narrow views they have. */
-const teamOnly = (actor: Actor) => env().CARE_TEAM_ACCESS && can(actor, "clinical:read");
+export const teamOnly = (actor: Actor) => env().CARE_TEAM_ACCESS && can(actor, "clinical:read");
 
 /**
  * Of these patients, those whose care team this person is on, and why:
  * named by hand; the patient's own physician; the clinician of a visit in the last year or coming up; a nurse or medical
- * assistant on the day of a visit; and, while the patient is in hospital, every nurse and the physician who admitted them or is attending.
+ * assistant on the day of a visit; and, while the patient is in hospital, the nurses of the ward (every nurse, where the ward has no roster)
+ * and the physician who admitted them or is attending.
  * A visit the reader booked themself is no tie: booking one would otherwise be a way onto any team without giving a reason.
  */
 export async function onTeams(actor: Actor, patientIds: string[], now = new Date()): Promise<Map<string, TeamReason>> {
@@ -44,9 +45,10 @@ export async function onTeams(actor: Actor, patientIds: string[], now = new Date
   const since = new Date(now); since.setMonth(since.getMonth() - TEAM_VISIT_MONTHS);
   const morning = new Date(now); morning.setHours(0, 0, 0, 0);
   const held = { status: { in: ["BOOKED", "ARRIVED", "FULFILLED"] as ("BOOKED" | "ARRIVED" | "FULFILLED")[] }, OR: [{ createdById: null }, { createdById: { not: actor.id } }] };
-  // shortcut: there are no ward rosters, so every nurse is on the team of every patient in hospital; use rosters when they exist.
+  // A ward with a roster puts its own nurses on the team; a ward with none keeps every nurse, so nothing changes until a clinic fills one in.
+  // shortcut: a roster says who works on a ward, not who is on shift; add shifts when the clinic keeps them here.
   // The attending physician is the account chosen at admission; a stay with no account stored (from before 1.15, or sent with a name only) is matched by the name written on it.
-  const stay = actor.role === "NURSE" ? {} : actor.role === "PHYSICIAN" ? { OR: [{ admittedById: actor.id }, { attendingId: actor.id }, { attendingId: null, attendingName: actor.name }] } : null;
+  const stay = actor.role === "NURSE" ? { bed: { ward: { OR: [{ staff: { none: {} } }, { staff: { some: { userId: actor.id } } }] } } } : actor.role === "PHYSICIAN" ? { OR: [{ admittedById: actor.id }, { attendingId: actor.id }, { attendingId: null, attendingName: actor.name }] } : null;
   const none = Promise.resolve([] as { patientId: string }[]);
   const [named, own, visits, today, wards] = await Promise.all([
     db.careTeamMember.findMany({ where: { patientId, userId: actor.id }, select: { patientId: true } }),
@@ -63,7 +65,7 @@ export async function onTeams(actor: Actor, patientIds: string[], now = new Date
 }
 
 /** Whether this person, with care-team access on, is outside this patient's team. */
-const outsideTeam = async (actor: Actor, patientId: string) => teamOnly(actor) && !(await onTeams(actor, [patientId])).has(patientId);
+export const outsideTeam = async (actor: Actor, patientId: string) => teamOnly(actor) && !(await onTeams(actor, [patientId])).has(patientId);
 
 /**
  * Throws unless this person may read the record now: it is not restricted and they are on the care team (or the clinic does not use
