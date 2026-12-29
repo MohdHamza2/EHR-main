@@ -378,7 +378,12 @@ describe("the operation note", () => {
       expect(await why(fourth), "a month on, a reason is asked again").toBeNull();
       // the note is still owed, and the reminder names the patient and the day but not the operation
       expect((await theatre.theatreList(fourth)).awaiting.find((x) => x.id === o.id)).toMatchObject({ procedure: NOT_SHOWN, drafted: false });
-      await db.operation.update({ where: { id: o.id }, data: { status: "CANCELLED", signInAt: null, timeOutAt: null, signOutAt: null, start: at(23) } });
+      // called off after the sign in (an anaesthetic may have been given): as one that finished; called off before it: nobody
+      await db.operation.update({ where: { id: o.id }, data: { status: "CANCELLED", signInAt: new Date(), timeOutAt: null, signOutAt: null, cancelledAt: new Date() } });
+      expect([await why(fourth), await why(who["nurse.priya"])]).toEqual(["SURGEON", "THEATRE"]);
+      await db.operation.update({ where: { id: o.id }, data: { cancelledAt: new Date(Date.now() - 31 * 24 * HOUR) } });
+      expect([await why(fourth), await why(who["nurse.priya"])]).toEqual([null, null]);
+      await db.operation.update({ where: { id: o.id }, data: { signInAt: null, cancelledAt: new Date(), start: at(23) } });
       expect([await why(fourth), await why(who["nurse.priya"])]).toEqual([null, null]);
     } finally { setting.CARE_TEAM_ACCESS = before; }
   });
@@ -424,7 +429,7 @@ describe("the anaesthetic record and the printed operation note", () => {
     await theatre.saveAnaestheticRecord(fourth, open, { ...given, events: "Pressure fell to 70 systolic after the spinal", seen: await seen(open) }, true);
     expect(await theatre.operationSheet(who["nurse.priya"], open)).toMatchObject({ status: "CANCELLED", cancelReason: "Blood pressure too high after the spinal", opNote: null, anaesthetic: { drugs: given.drugs, authorName: fourth.name } });
     const gone = (await procedures()).find((r) => r.id === open)!;
-    expect(gone).toMatchObject({ status: "not-done", statusReason: { text: "Blood pressure too high after the spinal" } });
+    expect(gone).toMatchObject({ status: "not-done", statusReason: { text: "Blood pressure too high after the spinal" }, performedPeriod: { start: expect.any(String), end: expect.any(String) } });
     expect(gone.note![0].text).toContain("Bupivacaine heavy 12 mg");
   });
 

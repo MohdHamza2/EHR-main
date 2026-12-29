@@ -15,7 +15,7 @@ const Line = ({ label, children }: { label: string; children: React.ReactNode })
 export function OperationSheet({ op }: { op: Awaited<ReturnType<typeof operationSheet>> }) {
   const n = op.opNote, r = op.anaesthetic;
   return (
-    <PrintSheet title="Operation note" patient={op.patient}
+    <PrintSheet title={op.status === "CANCELLED" ? "Anaesthetic record (operation called off)" : "Operation note"} patient={op.patient}
       foot={<>{n && <p>Operation note signed by {n.authorName} on {formatDate(n.signedAt, TIME)}.</p>}{r && <p>Anaesthetic record signed by {r.authorName} on {formatDate(r.signedAt, TIME)}.</p>}<p className="pt-6">Signature: ______________________</p></>}>
       <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-4">
         <div className="col-span-2"><dt className="hint">Operation</dt><dd className="break-words font-medium">{op.procedure}</dd></div>

@@ -306,7 +306,8 @@ const recordInput = z.object({
 
 /**
  * Write the anaesthetic record, or sign it. It opens at the sign in, so the assessment can be written before the anaesthetic is given,
- * and like the operation note it is a draft any physician who may open the chart can carry on, signed once after the sign out.
+ * and like the operation note it is a draft any physician who may open the chart can carry on, signed once after the sign out,
+ * or once the operation is called off: an anaesthetic given before that stays on the record.
  */
 export async function saveAnaestheticRecord(actor: Actor, id: string, raw: unknown, sign: boolean) {
   authorize(actor, "theatre:note");
@@ -315,7 +316,7 @@ export async function saveAnaestheticRecord(actor: Actor, id: string, raw: unkno
   const { seen, ...r } = recordInput.parse(raw);
   const now = new Date();
   for (const t of [r.startedAt, r.endedAt]) if (t && t.getTime() > now.getTime() + 5 * 60_000) throw new AppError("A time in this record is in the future. Check the day and the hour.", 400);
-  for (const t of [r.startedAt, r.endedAt]) if (t && t.getTime() < op.signInAt!.getTime() - 24 * 3_600_000) throw new AppError("A time in this record is more than a day before the sign in. Check the day.", 400);
+  for (const t of [r.startedAt, r.endedAt]) if (t && t.getTime() < op.signInAt!.getTime() - 24 * HOUR) throw new AppError("A time in this record is more than a day before the sign in. Check the day.", 400);
   if (r.startedAt && r.endedAt && r.endedAt < r.startedAt) throw new AppError("The anaesthetic ends after it starts. Check the two times.", 400);
   if (r.asaEmergency && !r.asaClass) throw new AppError("Choose the ASA class, or untick Emergency.", 400);
   if (sign && !canSignRecord(op)) throw new AppError("The record is signed after the sign out. Until then, save it as a draft.", 409);

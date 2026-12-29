@@ -35,7 +35,7 @@ import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
 import { operationsOf, surgeonChoices, theatres } from "@/server/theatre";
 import { AnaestheticRecordForm, OperationNoteForm } from "@/components/chart/operation-note";
-import { ANAESTHESIA, ASA, asaLabel, OP_STATUS, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
@@ -654,8 +654,8 @@ async function CareTab({ chart, actor }: TabProps) {
                       ) : writes ? (
                         <details open={o.recordState === "DRAFT"}>
                           <summary className="cursor-pointer font-medium text-primary">{o.anaesthetic ? `Anaesthetic record: draft last saved by ${o.anaesthetic.authorName}` : "Write the anaesthetic record"}<span className="sr-only"> ({o.procedure})</span></summary>
-                          {o.status !== "DONE" && <p className="hint mt-2">The operation is still under way: save a draft now, and sign after the sign out.</p>}
-                          <div className="mt-2"><AnaestheticRecordForm save={act.saveAnaestheticRecordAction.bind(null, chart.id, o.id)} id={o.id} canSign={o.status === "DONE" || o.status === "CANCELLED"} booked={o.anaesthesia ?? ""} techniques={ANAESTHESIA} asa={ASA}
+                          {o.status === "IN_THEATRE" && <p className="hint mt-2">The operation is still under way: save a draft now, and sign after the sign out.</p>}{o.status === "CANCELLED" && <p className="hint mt-2">This operation was called off. Write what was given before that, and sign.</p>}
+                          <div className="mt-2"><AnaestheticRecordForm save={act.saveAnaestheticRecordAction.bind(null, chart.id, o.id)} id={o.id} canSign={canSignRecord(o)} booked={o.anaesthesia ?? ""} techniques={ANAESTHESIA} asa={ASA}
                             initial={o.anaesthetic && "drugs" in o.anaesthetic ? { asaClass: o.anaesthetic.asaClass, asaEmergency: o.anaesthetic.asaEmergency, assessment: o.anaesthetic.assessment, technique: o.anaesthetic.technique, airway: o.anaesthetic.airway, drugs: o.anaesthetic.drugs, events: o.anaesthetic.events, recovery: o.anaesthetic.recovery, startedAt: o.anaesthetic.startedAt ? formatDate(o.anaesthetic.startedAt, "yyyy-MM-dd'T'HH:mm") : "", endedAt: o.anaesthetic.endedAt ? formatDate(o.anaesthetic.endedAt, "yyyy-MM-dd'T'HH:mm") : "", seen: o.anaesthetic.updatedAt.toISOString() } : undefined} /></div>
                         </details>
                       ) : <p className="hint">{o.anaesthetic ? `Anaesthetic record: a draft by ${o.anaesthetic.authorName}, not signed yet.` : "No anaesthetic record yet."}</p>}

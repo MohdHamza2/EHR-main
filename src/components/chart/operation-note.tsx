@@ -81,8 +81,8 @@ export function AnaestheticRecordForm({ save, id, initial, canSign, booked, tech
       <div><label className="label" htmlFor={f("recovery")}>Care in recovery</label><textarea id={f("recovery")} name="recovery" rows={2} maxLength={4000} className="field" defaultValue={initial?.recovery} /></div>
       <Feedback state={state} />
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" name="intent" value="draft" variant="outline" disabled={pending}>Save draft</Button>
         {/* the draft button comes first, so Enter in a one-line field saves a draft and never signs */}
+        <Button type="submit" name="intent" value="draft" variant="outline" disabled={pending}>Save draft</Button>
         {canSign && <Button type="submit" name="intent" value="sign" disabled={pending}>Sign record</Button>}
       </div>
     </form>

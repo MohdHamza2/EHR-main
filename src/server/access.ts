@@ -57,10 +57,11 @@ export async function onTeams(actor: Actor, patientIds: string[], now = new Date
   const tomorrow = new Date(morning.getTime() + 86_400_000), notMine = { OR: [{ bookedById: null }, { bookedById: { not: actor.id } }] };
   // shortcut: every nurse is on the team on the day of an operation, as on the day of a visit; a theatre roster would narrow it, when the clinic keeps one here.
   // Both ties end: an operation booked and never started, or signed in and never signed out, does not keep anyone on a team for good.
+  // One called off after the sign in counts like one that finished (the patient may have had an anaesthetic); one called off before it ties nobody.
   const weeksAgo = new Date(now.getTime() - SURGEON_DAYS * 86_400_000);
-  const theatre = actor.role === "PHYSICIAN" ? { surgeonId: actor.id, OR: [{ status: "BOOKED", start: { gte: weeksAgo } }, { status: "IN_THEATRE", signInAt: { gte: weeksAgo } }, { status: "DONE", signOutAt: { gte: weeksAgo } }] }
+  const theatre = actor.role === "PHYSICIAN" ? { surgeonId: actor.id, OR: [{ status: "BOOKED", start: { gte: weeksAgo } }, { status: "IN_THEATRE", signInAt: { gte: weeksAgo } }, { status: "DONE", signOutAt: { gte: weeksAgo } }, { status: "CANCELLED", signInAt: { not: null }, cancelledAt: { gte: weeksAgo } }] }
     // the nurses: from the morning of the operation, while it is under way, and for the rest of the day it ends on (recovery)
-    : actor.role === "NURSE" ? { OR: [{ status: "BOOKED", start: { gte: morning, lt: tomorrow } }, { status: "IN_THEATRE", signInAt: { gte: new Date(now.getTime() - OPEN_DAYS * 86_400_000) } }, { status: "DONE", signOutAt: { gte: morning } }] } : null;
+    : actor.role === "NURSE" ? { OR: [{ status: "BOOKED", start: { gte: morning, lt: tomorrow } }, { status: "IN_THEATRE", signInAt: { gte: new Date(now.getTime() - OPEN_DAYS * 86_400_000) } }, { status: "DONE", signOutAt: { gte: morning } }, { status: "CANCELLED", signInAt: { not: null }, cancelledAt: { gte: morning } }] } : null;
   const [named, own, visits, today, wards, ops] = await Promise.all([
     db.careTeamMember.findMany({ where: { patientId, userId: actor.id }, select: { patientId: true } }),
     mine ? db.patient.findMany({ where: { id: patientId, primaryPhysicianId: mine }, select: { id: true } }) : [],
