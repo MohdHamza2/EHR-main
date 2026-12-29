@@ -860,14 +860,18 @@ describe("the count sheet and the implants of an operation", () => {
       await expect(theatre.implantCard(meena, p), "the clinic's page is not the patient's").rejects.toEqual(status(403));
       for (const actor of [nurse(), cutter, who.admin]) await expect(theatre.ownImplantCard(actor)).rejects.toEqual(status(403));
 
-      // the portal shows what is finished: nothing of an operation still under way, which the clinic's own card does show
-      await db.operation.update({ where: { id: op }, data: { status: "IN_THEATRE" } });
-      try { expect((await theatre.ownImplantCard(meena)).implants).toEqual([]); } finally { await db.operation.update({ where: { id: op }, data: { status: "DONE" } }); }
-
       // one withdrawn later leaves the card
       await db.patient.update({ where: { id: p }, data: { restricted: false } });
-      await theatre.voidImplant(nurse(), card.implants.find((m) => m.serial === "SN-001")!.id, { reason: "Sticker of another pack" });
-      expect((await theatre.ownImplantCard(meena)).implants.map((m) => m.serial)).not.toContain("SN-001");
+      // the portal shows what is finished: nothing of an operation still under way, which the clinic's own card does show
+      await db.operation.update({ where: { id: op }, data: { status: "IN_THEATRE" } });
+      try {
+        expect((await theatre.ownImplantCard(meena)).implants).toEqual([]);
+        expect((await theatre.implantCard(nurse(), p)).implants).toHaveLength(card.implants.length);
+      } finally { await db.operation.update({ where: { id: op }, data: { status: "DONE" } }); }
+
+      const mesh2 = card.implants.find((m) => m.serial === "SN-001")!.id;
+      await theatre.voidImplant(nurse(), mesh2, { reason: "Sticker of another pack" });
+      expect((await theatre.ownImplantCard(meena)).implants.map((m) => m.id), "the others stay").toEqual(card.implants.map((m) => m.id).filter((id) => id !== mesh2));
     } finally { await db.patient.update({ where: { id: p }, data: { restricted: false } }); }
 
     // most people have no implant: an empty card, and nothing in their trail

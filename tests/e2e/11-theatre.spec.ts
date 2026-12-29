@@ -323,6 +323,8 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record sign out" }).click();
   await expect(row).toContainText("done");
+  await nurse.reload(); // signed out in the database: the patient's own card waits for it
+  await expect(nurse.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Fixation of a fractured ankle" })).toContainText(/sign out .* by Priya Nair/);
 
   // the clinic's card, from the chart
   await openChart(nurse, "Verma", "care");
