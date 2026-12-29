@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canMove, canNote, canRecord, dayRange, endOf, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canMove, canNote, canRecord, canSignRecord, dayRange, endOf, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 
 const HOUR = 3_600_000;
@@ -311,18 +311,18 @@ const recordInput = z.object({
 export async function saveAnaestheticRecord(actor: Actor, id: string, raw: unknown, sign: boolean) {
   authorize(actor, "theatre:note");
   const op = await operationOf(actor, id);
-  if (!canRecord(op)) throw new AppError("The anaesthetic record is written from the sign in on, and not for an operation that was called off.", 409);
+  if (!canRecord(op)) throw new AppError("The anaesthetic record is written from the sign in on.", 409);
   const { seen, ...r } = recordInput.parse(raw);
   const now = new Date();
   for (const t of [r.startedAt, r.endedAt]) if (t && t.getTime() > now.getTime() + 5 * 60_000) throw new AppError("A time in this record is in the future. Check the day and the hour.", 400);
+  for (const t of [r.startedAt, r.endedAt]) if (t && t.getTime() < op.signInAt!.getTime() - 24 * 3_600_000) throw new AppError("A time in this record is more than a day before the sign in. Check the day.", 400);
   if (r.startedAt && r.endedAt && r.endedAt < r.startedAt) throw new AppError("The anaesthetic ends after it starts. Check the two times.", 400);
-  if (sign && !op.signOutAt) throw new AppError("The record is signed after the sign out. Until then, save it as a draft.", 409);
+  if (r.asaEmergency && !r.asaClass) throw new AppError("Choose the ASA class, or untick Emergency.", 400);
+  if (sign && !canSignRecord(op)) throw new AppError("The record is signed after the sign out. Until then, save it as a draft.", 409);
   if (sign && !recordReady(r)) throw new AppError("Choose the anaesthesia given and write the drugs given before signing.", 400);
   const data = { ...r, asaClass: r.asaClass ?? null, startedAt: r.startedAt ?? null, endedAt: r.endedAt ?? null, authorId: actor.id, authorName: actor.name, signedAt: sign ? now : null };
   const { had: before, savedAt } = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`;
-    // called off since this page was opened (possible until the time out): nothing more is written
-    if ((await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true } })).status === "CANCELLED") throw new AppError("This operation has been called off.", 409);
     const had = await tx.anaestheticRecord.findUnique({ where: { operationId: op.id }, select: { id: true, authorId: true, authorName: true, signedAt: true, updatedAt: true } });
     if (had?.signedAt) throw new AppError("This record is signed and cannot be changed. Add to it instead.", 409);
     if (had && had.updatedAt.toISOString() !== seen) throw new AppError(`${had.authorName} saved this draft after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);

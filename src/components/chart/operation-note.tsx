@@ -69,7 +69,7 @@ export function AnaestheticRecordForm({ save, id, initial, canSign, booked, tech
       </div>
       <div><label className="label" htmlFor={f("assessment")}>Assessment before the operation</label><textarea id={f("assessment")} name="assessment" rows={3} maxLength={4000} className="field" defaultValue={initial?.assessment} placeholder="Airway, fasting, what matters in the history" /></div>
       <div className="grid items-end gap-3 sm:grid-cols-2">
-        <div><label className="label" htmlFor={f("technique")}>Anaesthesia given</label><select id={f("technique")} name="technique" className="field" defaultValue={initial?.technique || booked}>{Object.entries(techniques).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+        <div><label className="label" htmlFor={f("technique")}>Anaesthesia given{booked && <span className="hint"> (booked: {techniques[booked] ?? booked})</span>}</label><select id={f("technique")} name="technique" className="field" defaultValue={initial?.technique ?? ""}><option value="">Choose</option>{Object.entries(techniques).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
         <div><label className="label" htmlFor={f("airway")}>Airway</label><input id={f("airway")} name="airway" maxLength={300} className="field" defaultValue={initial?.airway} /></div>
       </div>
       <div><label className="label" htmlFor={f("drugs")}>Drugs and fluids given</label><textarea id={f("drugs")} name="drugs" rows={3} maxLength={4000} className="field" defaultValue={initial?.drugs} /></div>
@@ -82,6 +82,7 @@ export function AnaestheticRecordForm({ save, id, initial, canSign, booked, tech
       <Feedback state={state} />
       <div className="flex flex-wrap gap-2">
         <Button type="submit" name="intent" value="draft" variant="outline" disabled={pending}>Save draft</Button>
+        {/* the draft button comes first, so Enter in a one-line field saves a draft and never signs */}
         {canSign && <Button type="submit" name="intent" value="sign" disabled={pending}>Sign record</Button>}
       </div>
     </form>

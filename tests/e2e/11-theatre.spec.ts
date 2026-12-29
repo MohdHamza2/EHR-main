@@ -121,11 +121,13 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await openChart(surgeon, "Sharma", "care");
   const record = surgeon.getByRole("group", { name: /Anaesthetic record/ });
   await record.getByText("Write the anaesthetic record").click();
-  await expect(record.getByLabel("Anaesthesia given"), "it starts from the anaesthesia that was booked").toHaveValue("SPINAL");
+  await expect(record.getByLabel("Anaesthesia given"), "what was given is chosen, not copied from the booking").toHaveValue("");
+  await expect(record).toContainText("booked: Spinal or epidural");
   await record.getByLabel("ASA physical status").selectOption("2");
   await record.getByLabel("Assessment before the operation").fill("Mallampati 2, fasted 8 hours");
   await record.getByRole("button", { name: "Sign record" }).click();
   await expect(record.getByRole("alert")).toContainText("drugs given");
+  await record.getByLabel("Anaesthesia given").selectOption("SPINAL");
   await record.getByLabel("Drugs and fluids given").fill("Bupivacaine heavy 12 mg; Ringer lactate 1 litre");
   await record.getByRole("button", { name: "Sign record" }).click();
   await expect(record).toContainText(/Signed by Dr\. Meera Rao/);

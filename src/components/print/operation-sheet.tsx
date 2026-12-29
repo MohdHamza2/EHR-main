@@ -23,7 +23,8 @@ export function OperationSheet({ op }: { op: Awaited<ReturnType<typeof operation
         <div><dt className="hint">Anaesthesia booked</dt><dd>{ANAESTHESIA[op.anaesthesia as Anaesthesia] ?? op.anaesthesia}</dd></div>
         <div><dt className="hint">Surgeon</dt><dd>{op.surgeonName}</dd></div>
         <div><dt className="hint">Theatre</dt><dd>{op.theatre.name}</dd></div>
-        <div className="col-span-2"><dt className="hint">Safety pauses</dt><dd>{[op.signInAt && `sign in ${formatDate(op.signInAt, TIME)}`, op.timeOutAt && `time out ${formatDate(op.timeOutAt, "h:mm a")}`, op.signOutAt && `sign out ${formatDate(op.signOutAt, "h:mm a")}`].filter(Boolean).join(" · ")}</dd></div>
+        <div className="col-span-2"><dt className="hint">Safety pauses</dt><dd>{[op.signInAt && `sign in ${formatDate(op.signInAt, TIME)}`, op.timeOutAt && `time out ${formatDate(op.timeOutAt, TIME)}`, op.signOutAt && `sign out ${formatDate(op.signOutAt, TIME)}`].filter(Boolean).join(" · ")}</dd></div>
+        {op.status === "CANCELLED" && <div className="col-span-2 sm:col-span-4"><dt className="hint">Called off</dt><dd className="break-words">{op.cancelledAt ? `${formatDate(op.cancelledAt, TIME)}, ` : ""}by {op.cancelledByName ?? "staff"}: {op.cancelReason ?? "no reason recorded"}</dd></div>}
       </dl>
       {n ? (
         <SheetSection title="Operation note">
@@ -38,7 +39,7 @@ export function OperationSheet({ op }: { op: Awaited<ReturnType<typeof operation
           </dl>
           <Added items={n.addenda} />
         </SheetSection>
-      ) : <p className="hint text-sm">The operation note is not signed yet and is not printed.</p>}
+      ) : op.status === "CANCELLED" ? null : <p className="hint text-sm">The operation note is not signed yet and is not printed.</p>}
       {r ? (
         <SheetSection title="Anaesthetic record">
           <dl className="space-y-2">

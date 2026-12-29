@@ -10,7 +10,7 @@ export const metadata = { title: "Operation note" };
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const op = await operationSheet(await requireUser(), id).catch((e) => {
-    if (e instanceof AppError && e.status === 404) notFound();
+    if (e instanceof AppError && (e.status === 404 || e.status === 403)) notFound(); // no theatre permission: the page does not exist for this person
     throw e;
   });
   return (
