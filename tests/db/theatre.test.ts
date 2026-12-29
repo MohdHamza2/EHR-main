@@ -523,6 +523,15 @@ describe("the anaesthetist of an operation", () => {
     expect(await by(own)).toBe(fourth.id);
     await theatre.setAnaesthetist(who["nurse.priya"], own, { anaesthetistId: fourth.id });
     expect(await by(own)).toBe(who["nurse.priya"].id);
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.operation.anaesthetist", resourceId: own } })).outcomeDescription, "the trail says it was a confirmation").toBe(`${fourth.name} (confirmed by a colleague; had named themself)`);
+    // an account closed since: saving the same name again changes nothing and clears nothing; a self-naming of a closed account is not confirmed
+    const leaver = await db.user.create({ data: { email: "theatre.leaver@test.invalid", name: "Dr. Leaver Gas", role: "PHYSICIAN", password: "x" } });
+    await theatre.setAnaesthetist(who["nurse.priya"], own, { anaesthetistId: leaver.id });
+    await db.user.update({ where: { id: leaver.id }, data: { isActive: false } });
+    await theatre.setAnaesthetist(who["nurse.priya"], own, { anaesthetistId: leaver.id });
+    expect((await row(r, own)).anaesthetistName).toBe(leaver.name);
+    await db.operation.update({ where: { id: own }, data: { anaesthetistById: leaver.id } });
+    await expect(theatre.setAnaesthetist(who["nurse.priya"], own, { anaesthetistId: leaver.id })).rejects.toThrow(/physician with an open account/);
     await theatre.setAnaesthetist(who["nurse.priya"], other, { anaesthetistId: "" });
     expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.operation.anaesthetist", resourceId: other, outcomeDescription: { startsWith: "name cleared" } } })).outcomeDescription).toBe(`name cleared (was ${fourth.name})`);
     expect(await db.operation.findUniqueOrThrow({ where: { id: other }, select: { anaesthetistId: true, anaesthetistName: true, anaesthetistById: true } })).toEqual({ anaesthetistId: null, anaesthetistName: null, anaesthetistById: null });
@@ -531,10 +540,17 @@ describe("the anaesthetist of an operation", () => {
     const list = (await theatre.theatreList(who["nurse.priya"], day())).theatres.flatMap((t) => t.operations);
     expect(list.find((o) => o.id === other)).toMatchObject({ anaesthetistName: second.name, anaesthetistId: second.id, canName: true });
     // under way, the plan no longer says where people are: someone free now is named, someone in another theatre now is not
-    const [x, w] = await Promise.all([15, 16].map(async (n) => (await db.operation.create({ data: { patientId: (await person(n, "Nila")).id, theatreId: n === 15 ? one : two, procedure: "Excision of a lipoma", side: "LEFT", anaesthesia: "GENERAL", surgeonId: n === 15 ? who["dr.rao"].id : fourth.id, surgeonName: "test", start: at(9, 30), minutes: 60, bookedByName: "test", status: "IN_THEATRE", signInAt: new Date(), signInByName: "test" } })).id));
-    await theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: third.id }); // planned into the first at this hour, but not in theatre now
-    await expect(theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: fourth.id }), "operating next door").rejects.toThrow(/is in another operation that is under way/);
-    await db.operation.deleteMany({ where: { id: { in: [x, w] } } });
+    const busy = await db.user.create({ data: { email: "theatre.busy@test.invalid", name: "Dr. Busy Gas", role: "PHYSICIAN", password: "x" } }); // of this test alone
+    const under = async (n: number, theatreId: string, surgeonId: string) => (await db.operation.create({ data: { patientId: (await person(n, "Nila")).id, theatreId, procedure: "Excision of a lipoma", side: "LEFT", anaesthesia: "GENERAL", surgeonId, surgeonName: "test", start: at(9, 30), minutes: 60, bookedByName: "test", status: "IN_THEATRE", signInAt: new Date(), signInByName: "test" } })).id;
+    const x = await under(15, one, who["dr.rao"].id);
+    try {
+      await theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: third.id }); // planned into the first at this hour, but not in theatre now
+      await theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: busy.id }); // free too
+      await theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: third.id });
+      const w = await under(16, two, busy.id);
+      try { await expect(theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: busy.id }), "operating next door now").rejects.toThrow(/is in another operation that is under way/); }
+      finally { await db.operation.delete({ where: { id: w } }); }
+    } finally { await db.operation.delete({ where: { id: x } }); }
     // once it has ended, the name stands
     await db.operation.update({ where: { id: other }, data: finished });
     await expect(theatre.setAnaesthetist(who["nurse.priya"], other, { anaesthetistId: fourth.id })).rejects.toEqual(status(409));

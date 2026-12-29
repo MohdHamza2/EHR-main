@@ -181,22 +181,26 @@ export async function setAnaesthetist(actor: Actor, id: string, raw: unknown) {
   if ((anaesthetistId ?? null) === op.anaesthetistId && !confirms) return;
   const gas = anaesthetistId ? await physician(anaesthetistId, "anaesthetist") : null;
   const was = await db.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "Patient" WHERE id = ${op.patientId} FOR UPDATE`; // in turn with a move or a pause of this operation, which hold the patient too
+    // In turn with a move or the sign in of this operation, which hold the patient too. NO KEY: the first save of a note or record
+    // holds the operation and then needs the patient for its foreign key, so a full lock here could leave the two waiting on each other.
+    await tx.$queryRaw`SELECT id FROM "Patient" WHERE id = ${op.patientId} FOR NO KEY UPDATE`;
     const now = await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true, start: true, minutes: true, signInAt: true, anaesthetistName: true } });
     if (!canNameAnaesthetist(now)) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
     // shortcut: as for the surgeon, the person is not held, so the same person named on two operations in the same instant can pass twice
     if (gas && now.signInAt) {
       // under way: the planned hour no longer says where people are, so the question is who is in theatre now
+      // shortcut: someone free now but booked into an operation that starts before this one ends passes, and the sign in checks the patient, not the people; check the people at the sign in when a clinic runs theatres side by side
       if (await tx.operation.count({ where: { id: { not: op.id }, status: "IN_THEATRE", OR: [{ surgeonId: gas.id }, { anaesthetistId: gas.id }], patient: { deletedAt: null } } })) throw new AppError(`${gas.name} is in another operation that is under way.`, 409);
     } else if (gas) {
       const busy = await elsewhere(tx, gas.id, now, op.id);
       if (busy) throw new AppError(`${gas.name} is in another operation at that time (${until(busy)}).`, 409);
     }
-    await tx.operation.update({ where: { id: op.id }, data: { anaesthetistId: gas?.id ?? null, anaesthetistName: gas?.name ?? null, anaesthetistById: gas ? actor.id : null } });
+    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: { in: ["BOOKED", "IN_THEATRE"] } }, data: { anaesthetistId: gas?.id ?? null, anaesthetistName: gas?.name ?? null, anaesthetistById: gas ? actor.id : null } });
+    if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409); // signed out or called off in this instant: those do not hold the patient
     return now.anaesthetistName;
   });
   // who was named, and who before: the trail explains why each of them could open the chart
-  await audit(actor, { type: "update", action: "theatre.operation.anaesthetist", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: `${gas?.name ?? "name cleared"} (was ${was ?? "not named"})` });
+  await audit(actor, { type: "update", action: "theatre.operation.anaesthetist", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: gas && gas.id === op.anaesthetistId ? `${gas.name} (confirmed by a colleague; had named themself)` : `${gas?.name ?? "name cleared"} (was ${was ?? "not named"})` });
 }
 
 /** Call an operation off, with the reason. Possible until the first cut. */
