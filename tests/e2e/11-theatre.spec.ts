@@ -61,6 +61,7 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await row.getByRole("button", { name: "Save anaesthetist" }).click();
   await expect(row).toContainText("anaesthetist Dr. Meera Rao");
   await expect(row.getByText("Change the anaesthetist of Sunita Sharma")).toBeVisible();
+  await expect(row.getByLabel("Anaesthetist", { exact: true }).locator("option:checked"), "the box shows who is named now").toHaveText("Dr. Meera Rao");
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record sign in" }).click();
   await expect(row).toContainText("in theatre");

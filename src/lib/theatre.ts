@@ -44,6 +44,8 @@ export const needsAnaesthetist = (anaesthesia: string | null) => !!anaesthesia &
 export const SURGEON_DAYS = 30;
 /** How long after the sign out the anaesthetist stays on the patient's care team by the operation alone. Our choice, for the days after an anaesthetic; a clinic may want another number. */
 export const ANAESTHETIST_DAYS = 7;
+/** How far ahead a booked operation puts its anaesthetist on the team: the weeks of the assessment before it. Our choice too. */
+export const ANAESTHETIST_AHEAD_DAYS = 30;
 /** The anaesthetist is named, changed or cleared while the operation is booked or under way. */
 export const canNameAnaesthetist = (op: { status: string }) => op.status === "BOOKED" || op.status === "IN_THEATRE";
 /** How long an operation left open (signed in, never signed out) keeps the nurses on the patient's care team. */

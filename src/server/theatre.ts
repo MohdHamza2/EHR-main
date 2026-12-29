@@ -105,7 +105,9 @@ async function reserve<T>(want: Want, except: string | null, write: (tx: Prisma.
     if (same) throw new AppError(`This patient already has an operation booked at that time (${until(same)}).`, 409);
     if (room) throw new AppError(`${theatre.name} is taken at that time (${until(room)}). Choose a later time or another theatre.`, 409);
     // shortcut: the surgeon and the anaesthetist are not held, so two bookings for one of them in two theatres made in the same instant can both pass; hold their account rows when lists are booked by many hands at once
-    const hands = await elsewhere(tx, want.surgeonId, want, except), gas = want.anaesthetistId ? await elsewhere(tx, want.anaesthetistId, want, except) : undefined;
+    // a move keeps the anaesthetist the operation has now, read here, after the patient is held, so a move and a naming go in turn
+    const gasId = except ? (await tx.operation.findUnique({ where: { id: except }, select: { anaesthetistId: true } }))?.anaesthetistId : want.anaesthetistId;
+    const hands = await elsewhere(tx, want.surgeonId, want, except), gas = gasId ? await elsewhere(tx, gasId, want, except) : undefined;
     if (hands) throw new AppError(`The surgeon is in another operation at that time (${until(hands)}).`, 409);
     if (gas) throw new AppError(`The anaesthetist is in another operation at that time (${until(gas)}).`, 409);
     return write(tx, theatre.name);
@@ -136,11 +138,11 @@ export async function bookOperation(actor: Actor, patientId: string, raw: unknow
     theatre,
     row: await tx.operation.create({ data: { patientId, theatreId: i.theatreId, procedure: i.procedure, side: i.side, anaesthesia: i.anaesthesia, surgeonId: who.id, surgeonName: who.name, anaesthetistId: gas?.id, anaesthetistName: gas?.name, anaesthetistById: gas ? actor.id : null, start: i.start, minutes: i.minutes, note: i.note, bookedById: actor.id, bookedByName: actor.name } }),
   }));
-  await audit(actor, { type: "create", action: "theatre.operation.book", resourceType: "Operation", resourceId: row.id, patientId, detail: `${theatre}, ${clock(i.start)}` });
+  await audit(actor, { type: "create", action: "theatre.operation.book", resourceType: "Operation", resourceId: row.id, patientId, detail: `${theatre}, ${clock(i.start)}${gas ? `, anaesthetist ${gas.name}` : ""}` });
   return row;
 }
 
-const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true } as const;
+const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true } as const;
 /** The operation, after the check that this person may open the patient's chart. Every change below starts with it. */
 async function operationOf(actor: Actor, id: string) {
   const op = await db.operation.findFirst({ where: { id: z.string().parse(id), patient: { deletedAt: null } }, select: OP });
@@ -156,7 +158,7 @@ export async function moveOperation(actor: Actor, id: string, raw: unknown) {
   const op = await operationOf(actor, id);
   if (!canMove(op)) throw new AppError("Only an operation that has not started can be moved.", 409);
   assertTime(i.start);
-  const theatre = await reserve({ ...i, patientId: op.patientId, surgeonId: op.surgeonId, anaesthetistId: op.anaesthetistId }, op.id, async (tx, theatre) => {
+  const theatre = await reserve({ ...i, patientId: op.patientId, surgeonId: op.surgeonId }, op.id, async (tx, theatre) => {
     const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes } });
     if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
     return theatre;
@@ -173,16 +175,28 @@ export async function setAnaesthetist(actor: Actor, id: string, raw: unknown) {
   const { anaesthetistId } = z.object({ anaesthetistId: optional(60) }).parse(raw);
   const op = await operationOf(actor, id);
   if (!canNameAnaesthetist(op)) throw new AppError("The anaesthetist is named while the operation is booked or under way.", 409);
+  // The same name again changes nothing, and who named them stays as it was.
+  // The one case that is a change: a colleague saving the name of someone who had named themself, which makes it a colleague's naming.
+  const confirms = !!op.anaesthetistId && op.anaesthetistById === op.anaesthetistId && actor.id !== op.anaesthetistId;
+  if ((anaesthetistId ?? null) === op.anaesthetistId && !confirms) return;
   const gas = anaesthetistId ? await physician(anaesthetistId, "anaesthetist") : null;
-  if ((gas?.id ?? null) === op.anaesthetistId) return; // nothing changes, and who named them stays as it was
-  await db.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`;
-    const busy = gas && (await elsewhere(tx, gas.id, op, op.id));
-    if (busy) throw new AppError(`${gas.name} is in another operation at that time (${until(busy)}).`, 409);
-    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: { in: ["BOOKED", "IN_THEATRE"] } }, data: { anaesthetistId: gas?.id ?? null, anaesthetistName: gas?.name ?? null, anaesthetistById: gas ? actor.id : null } });
-    if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
+  const was = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Patient" WHERE id = ${op.patientId} FOR UPDATE`; // in turn with a move or a pause of this operation, which hold the patient too
+    const now = await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true, start: true, minutes: true, signInAt: true, anaesthetistName: true } });
+    if (!canNameAnaesthetist(now)) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
+    // shortcut: as for the surgeon, the person is not held, so the same person named on two operations in the same instant can pass twice
+    if (gas && now.signInAt) {
+      // under way: the planned hour no longer says where people are, so the question is who is in theatre now
+      if (await tx.operation.count({ where: { id: { not: op.id }, status: "IN_THEATRE", OR: [{ surgeonId: gas.id }, { anaesthetistId: gas.id }], patient: { deletedAt: null } } })) throw new AppError(`${gas.name} is in another operation that is under way.`, 409);
+    } else if (gas) {
+      const busy = await elsewhere(tx, gas.id, now, op.id);
+      if (busy) throw new AppError(`${gas.name} is in another operation at that time (${until(busy)}).`, 409);
+    }
+    await tx.operation.update({ where: { id: op.id }, data: { anaesthetistId: gas?.id ?? null, anaesthetistName: gas?.name ?? null, anaesthetistById: gas ? actor.id : null } });
+    return now.anaesthetistName;
   });
-  await audit(actor, { type: "update", action: "theatre.operation.anaesthetist", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: gas ? gas.name : "name cleared" });
+  // who was named, and who before: the trail explains why each of them could open the chart
+  await audit(actor, { type: "update", action: "theatre.operation.anaesthetist", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: `${gas?.name ?? "name cleared"} (was ${was ?? "not named"})` });
 }
 
 /** Call an operation off, with the reason. Possible until the first cut. */
@@ -249,8 +263,8 @@ export async function theatreList(actor: Actor, day?: string) {
     where: unsigned, orderBy: { signOutAt: "asc" }, take: 20,
     select: { id: true, patientId: true, procedure: true, start: true, opNote: { select: { signedAt: true } }, patient: { select: { firstName: true, lastName: true, mrn: true } } },
   }) : [];
-  // and the operations this person was named the anaesthetist of that have no signed record: finished, or called off with a draft left
-  const unrecorded = { anaesthetistId: actor.id, patient: { deletedAt: null }, OR: [{ status: "DONE", OR: [{ anaesthetic: { is: null } }, { anaesthetic: { is: { signedAt: null } } }] }, { status: "CANCELLED", anaesthetic: { is: { signedAt: null } } }] };
+  // and the operations this person was named the anaesthetist of that have no signed record: finished (a local case owes none unless one was begun), or called off with a draft left
+  const unrecorded = { anaesthetistId: actor.id, patient: { deletedAt: null }, OR: [{ status: "DONE", OR: [{ anaesthetic: { is: { signedAt: null } } }, { anaesthetic: { is: null }, anaesthesia: { notIn: ["LOCAL", "NONE"] } }] }, { status: "CANCELLED", anaesthetic: { is: { signedAt: null } } }] };
   const records = can(actor, "theatre:note") ? await db.operation.findMany({
     where: unrecorded, orderBy: { start: "asc" }, take: 20,
     select: { id: true, patientId: true, procedure: true, start: true, anaesthetic: { select: { signedAt: true } }, patient: { select: { firstName: true, lastName: true, mrn: true } } },

@@ -6,7 +6,7 @@
 // the patient's care team; anyone else states a reason in the same way. The team is worked out from the record, so
 // nobody keeps a list for it to work: see onTeams. A name can also be added by hand.
 import { z } from "zod";
-import { ANAESTHETIST_DAYS, OPEN_DAYS, SURGEON_DAYS } from "@/lib/theatre";
+import { ANAESTHETIST_AHEAD_DAYS, ANAESTHETIST_DAYS, OPEN_DAYS, SURGEON_DAYS } from "@/lib/theatre";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, can, type Actor } from "@/lib/auth/session";
@@ -26,7 +26,7 @@ export const TEAM_REASONS = {
   PRIMARY: "you are the patient's own physician",
   VISIT: `you are the clinician of a visit in the last ${TEAM_VISIT_MONTHS} months or coming up`,
   SURGEON: `you are the surgeon of an operation booked, under way or finished in the last ${SURGEON_DAYS} days`,
-  ANAESTHETIST: `you are the anaesthetist of an operation booked, under way or finished in the last ${ANAESTHETIST_DAYS} days`,
+  ANAESTHETIST: `you are the anaesthetist of an operation in the coming ${ANAESTHETIST_AHEAD_DAYS} days, under way, or finished in the last ${ANAESTHETIST_DAYS} days`,
   TODAY: "the patient has a visit today",
   THEATRE: "the patient has an operation today",
   WARD: "the patient is in hospital now",
@@ -63,9 +63,9 @@ export async function onTeams(actor: Actor, patientIds: string[], now = new Date
   const theatre = actor.role === "PHYSICIAN" ? { surgeonId: actor.id, OR: [{ status: "BOOKED", start: { gte: weeksAgo } }, { status: "IN_THEATRE", signInAt: { gte: weeksAgo } }, { status: "DONE", signOutAt: { gte: weeksAgo } }, { status: "CANCELLED", signInAt: { not: null }, cancelledAt: { gte: weeksAgo } }] }
     // the nurses: from the morning of the operation, while it is under way, and for the rest of the day it ends on (recovery)
     : actor.role === "NURSE" ? { OR: [{ status: "BOOKED", start: { gte: morning, lt: tomorrow } }, { status: "IN_THEATRE", signInAt: { gte: new Date(now.getTime() - OPEN_DAYS * 86_400_000) } }, { status: "DONE", signOutAt: { gte: morning } }, { status: "CANCELLED", signInAt: { not: null }, cancelledAt: { gte: morning } }] } : null;
-  // the anaesthetist named on an operation, for a shorter time than the surgeon, and never by naming themself
+  // the anaesthetist named on an operation, for a shorter time than the surgeon (and not from a booking far ahead), and never by naming themself
   const daysAgo = new Date(now.getTime() - ANAESTHETIST_DAYS * 86_400_000);
-  const gas = actor.role === "PHYSICIAN" ? { anaesthetistId: actor.id, anaesthetistById: { not: actor.id }, OR: [{ status: "BOOKED", start: { gte: daysAgo } }, { status: "IN_THEATRE", signInAt: { gte: daysAgo } }, { status: "DONE", signOutAt: { gte: daysAgo } }, { status: "CANCELLED", signInAt: { not: null }, cancelledAt: { gte: daysAgo } }] } : null;
+  const gas = actor.role === "PHYSICIAN" ? { anaesthetistId: actor.id, anaesthetistById: { not: actor.id }, OR: [{ status: "BOOKED", start: { gte: daysAgo, lte: new Date(now.getTime() + ANAESTHETIST_AHEAD_DAYS * 86_400_000) } }, { status: "IN_THEATRE", signInAt: { gte: daysAgo } }, { status: "DONE", signOutAt: { gte: daysAgo } }, { status: "CANCELLED", signInAt: { not: null }, cancelledAt: { gte: daysAgo } }] } : null;
   const [named, own, visits, today, wards, ops, gases] = await Promise.all([
     db.careTeamMember.findMany({ where: { patientId, userId: actor.id }, select: { patientId: true } }),
     mine ? db.patient.findMany({ where: { id: patientId, primaryPhysicianId: mine }, select: { id: true } }) : [],
