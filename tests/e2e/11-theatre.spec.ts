@@ -416,7 +416,10 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   expect(await quality(asha)).toEqual({ serious: [], overflow: 0 });
   await asha.goto("/portal/appointments"); // the operation is done: it is no longer something to come
   await expect(asha.getByRole("heading", { name: "Appointments", level: 1 })).toBeVisible();
-  await expect(asha.getByRole("region", { name: "My operation" })).toHaveCount(0);
+  const left = asha.getByRole("region", { name: "My operation" }); // only the one called off today is still listed
+  await expect(left).toContainText("Release of a trigger finger");
+  await expect(left).not.toContainText("Fixation of a fractured ankle");
+  await expect(left).not.toContainText("not when to arrive");
   await asha.goto("/portal/access"); // that the clinic printed it is in her own trail
   await expect(asha.getByText("Opened your implant card to print").first()).toBeVisible();
   await asha.context().close();
