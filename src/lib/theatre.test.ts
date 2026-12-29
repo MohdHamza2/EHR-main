@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canCancel, canMove, canNote, dayRange, nextStep, noteReady, noteState, overlaps } from "./theatre";
+import { asaLabel, canCancel, canMove, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -49,5 +49,21 @@ describe("theatre times", () => {
     expect(noteReady({ findings: "Indirect sac", performed: "Mesh repair" })).toBe(true);
     expect(noteReady({ findings: "  ", performed: "Mesh repair" })).toBe(false);
     expect(noteReady({ findings: "Indirect sac", performed: "ok" })).toBe(false);
+  });
+
+  it("opens the anaesthetic record at the sign in, keeps it for an operation then called off, and lets it be signed once the patient has left theatre and it says what was given", () => {
+    expect(canRecord({ signInAt: null })).toBe(false);
+    expect(canRecord({ signInAt: at(8) })).toBe(true);
+    // signed after the sign out, or when the operation was called off (an anaesthetic may have been given before that)
+    expect([canSignRecord({ signOutAt: null, status: "IN_THEATRE" }), canSignRecord({ signOutAt: at(10), status: "DONE" }), canSignRecord({ signOutAt: null, status: "CANCELLED" })]).toEqual([false, true, true]);
+    expect(recordState({ signInAt: null }, null)).toBeNull();
+    expect(recordState({ signInAt: at(8) }, null)).toBe("NONE");
+    expect(recordState({ signInAt: at(8) }, { signedAt: null })).toBe("DRAFT");
+    expect(recordState({ signInAt: at(8) }, { signedAt: at(11) })).toBe("SIGNED");
+    expect(recordReady({ technique: "SPINAL", drugs: "Bupivacaine 12 mg" })).toBe(true);
+    expect(recordReady({ technique: "", drugs: "Bupivacaine 12 mg" })).toBe(false);
+    expect(recordReady({ technique: "SPINAL", drugs: " " })).toBe(false);
+    expect([asaLabel({ asaClass: 2, asaEmergency: false }), asaLabel({ asaClass: 3, asaEmergency: true }), asaLabel({ asaClass: null, asaEmergency: true })]).toEqual(["ASA II", "ASA IIIE", null]);
+    expect(["GENERAL", "SPINAL", "REGIONAL", "SEDATION", "LOCAL", "NONE", null].map(needsAnaesthetist)).toEqual([true, true, true, true, false, false, false]);
   });
 });

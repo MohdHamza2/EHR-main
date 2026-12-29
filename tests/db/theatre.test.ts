@@ -378,8 +378,103 @@ describe("the operation note", () => {
       expect(await why(fourth), "a month on, a reason is asked again").toBeNull();
       // the note is still owed, and the reminder names the patient and the day but not the operation
       expect((await theatre.theatreList(fourth)).awaiting.find((x) => x.id === o.id)).toMatchObject({ procedure: NOT_SHOWN, drafted: false });
-      await db.operation.update({ where: { id: o.id }, data: { status: "CANCELLED", signInAt: null, timeOutAt: null, signOutAt: null, start: at(23) } });
+      // called off after the sign in (an anaesthetic may have been given): as one that finished; called off before it: nobody
+      await db.operation.update({ where: { id: o.id }, data: { status: "CANCELLED", signInAt: new Date(), timeOutAt: null, signOutAt: null, cancelledAt: new Date() } });
+      expect([await why(fourth), await why(who["nurse.priya"])]).toEqual(["SURGEON", "THEATRE"]);
+      await db.operation.update({ where: { id: o.id }, data: { cancelledAt: new Date(Date.now() - 31 * 24 * HOUR) } });
+      expect([await why(fourth), await why(who["nurse.priya"])]).toEqual([null, null]);
+      await db.operation.update({ where: { id: o.id }, data: { signInAt: null, cancelledAt: new Date(), start: at(23) } });
       expect([await why(fourth), await why(who["nurse.priya"])]).toEqual([null, null]);
     } finally { setting.CARE_TEAM_ACCESS = before; }
+  });
+});
+
+describe("the anaesthetic record and the printed operation note", () => {
+  let h: string, op: string;
+  const given = { asaClass: "2", asaEmergency: "", assessment: "Mallampati 2, fasted 8 hours", technique: "SPINAL", airway: "Face mask, spontaneous", drugs: "Bupivacaine heavy 12 mg; Ringer lactate 1 litre", events: "", recovery: "Flat for 6 hours", startedAt: "", endedAt: "" };
+  const operation = (stage: "BOOKED" | "IN" | "DONE", start: Date) => db.operation.create({ data: {
+    patientId: h, theatreId: two, procedure: "Repair of umbilical hernia", side: "NONE", anaesthesia: "SPINAL", surgeonId: fourth.id, surgeonName: fourth.name, start, minutes: 60, bookedById: who["nurse.priya"].id, bookedByName: "test",
+    ...(stage === "BOOKED" ? {} : { status: stage === "DONE" ? "DONE" : "IN_THEATRE", signInAt: new Date(), signInByName: "test", ...(stage === "DONE" ? { timeOutAt: new Date(), timeOutByName: "test", signOutAt: new Date(), signOutByName: "test" } : {}) }),
+  } });
+  const of = async (actor: Actor, id: string) => (await theatre.operationsOf(actor, h)).find((o) => o.id === id)!;
+  const seen = async (id: string) => (await db.anaestheticRecord.findUnique({ where: { operationId: id }, select: { updatedAt: true } }))?.updatedAt.toISOString() ?? "";
+  type Proc = { resourceType: string; id: string; status?: string; statusReason?: { text: string }; note?: { text: string; authorString: string }[] };
+  const procedures = async () => ((await fhirEverything(who["dr.rao"], h)).entry.map((e: { resource: Proc }) => e.resource) as Proc[]).filter((r) => r.resourceType === "Procedure");
+
+  it("opens at the sign in, is a physician's draft until the patient leaves theatre, and stays on the record of an operation that is called off", async () => {
+    h = (await db.patient.create({ data: { mrn: "SHTHEATRE8", firstName: "Hema", lastName: "Theatretest", dateOfBirth: new Date("1970-01-01"), gender: "FEMALE" } })).id;
+    const booked = await operation("BOOKED", at(7, 20));
+    await expect(theatre.saveAnaestheticRecord(who["dr.rao"], booked.id, given, false), "not before the sign in").rejects.toThrow(/from the sign in on/);
+    await db.operation.delete({ where: { id: booked.id } });
+    const open = (await operation("IN", at(7, 21))).id; // signed in, before the first cut
+    await expect(theatre.saveAnaestheticRecord(who["nurse.priya"], open, given, false)).rejects.toEqual(status(403));
+    await theatre.saveAnaestheticRecord(who["dr.rao"], open, { assessment: "Mallampati 2", asaClass: "2" }, false); // the assessment, before anything is given
+    expect(await of(who["nurse.priya"], open)).toMatchObject({ recordState: "DRAFT", noteState: null, anaesthetic: { authorName: who["dr.rao"].name, signedAt: null } });
+    expect((await of(who["nurse.priya"], open)).anaesthetic, "a draft's text is for those who can write one").not.toHaveProperty("assessment");
+    expect((await of(fourth, open)).anaesthetic).toMatchObject({ assessment: "Mallampati 2", asaClass: 2, asaEmergency: false, technique: "" });
+    const now = Date.now(), again = async (more: object) => theatre.saveAnaestheticRecord(who["dr.rao"], open, { ...given, seen: await seen(open), ...more }, false);
+    await expect(again({ startedAt: local(new Date(now - HOUR)), endedAt: local(new Date(now - 2 * HOUR)) })).rejects.toThrow(/ends after it starts/);
+    await expect(again({ startedAt: local(new Date(now + 3 * HOUR)) })).rejects.toThrow(/in the future/);
+    await expect(again({ startedAt: local(new Date(now - 48 * HOUR)) }), "a wrong day").rejects.toThrow(/more than a day before the sign in/);
+    await expect(again({ asaClass: "", asaEmergency: "on" }), "E means nothing without a class").rejects.toThrow(/ASA class/);
+    await expect(again({ asaClass: "7" })).rejects.toMatchObject({ name: "ZodError" });
+    await expect(again({ technique: "ETHER" })).rejects.toMatchObject({ name: "ZodError" });
+    await again({}); // and what is rightly filled in is saved
+    await expect(theatre.saveAnaestheticRecord(who["dr.rao"], open, { ...given, seen: await seen(open) }, true), "the patient is still in theatre").rejects.toThrow(/after the sign out/);
+    // called off before the first cut, after the spinal was given: what the patient had stays on the record, and is signed, printed and exported
+    await theatre.cancelOperation(who["dr.rao"], open, { reason: "Blood pressure too high after the spinal" });
+    await again({ events: "Pressure fell to 70 systolic after the spinal" });
+    expect((await of(who["nurse.priya"], open)).recordState).toBe("DRAFT");
+    expect((await procedures()).find((r) => r.id === open), "called off with only a draft: nothing is exported").toBeUndefined();
+    await theatre.saveAnaestheticRecord(fourth, open, { ...given, events: "Pressure fell to 70 systolic after the spinal", seen: await seen(open) }, true);
+    expect(await theatre.operationSheet(who["nurse.priya"], open)).toMatchObject({ status: "CANCELLED", cancelReason: "Blood pressure too high after the spinal", opNote: null, anaesthetic: { drugs: given.drugs, authorName: fourth.name } });
+    const gone = (await procedures()).find((r) => r.id === open)!;
+    expect(gone).toMatchObject({ status: "not-done", statusReason: { text: "Blood pressure too high after the spinal" }, performedPeriod: { start: expect.any(String), end: expect.any(String) } });
+    expect(gone.note![0].text).toContain("Bupivacaine heavy 12 mg");
+  });
+
+  it("is not wiped by an older copy of the form, is signed once it says what was given, and is then only added to", async () => {
+    op = (await operation("DONE", at(7, 22))).id;
+    const first = await theatre.saveAnaestheticRecord(who["dr.rao"], op, { assessment: "Mallampati 2" }, false);
+    expect(first, "a save tells the form which copy it now holds").toBe(await seen(op));
+    for (const sign of [false, true]) await expect(theatre.saveAnaestheticRecord(fourth, op, given, sign), "a form opened before that save").rejects.toThrow(new RegExp(`${who["dr.rao"].name} saved this draft after you opened`));
+    await expect(theatre.saveAnaestheticRecord(fourth, op, { assessment: "Mallampati 2", technique: "SPINAL", seen: first }, true), "it does not say what was given").rejects.toThrow(/drugs given/);
+    await expect(theatre.addToAnaestheticRecord(fourth, op, { text: "Headache on day 2" }), "a draft is changed, not added to").rejects.toThrow(/not signed yet/);
+    const began = new Date(Date.now() - 2 * HOUR), ended = new Date(Date.now() - HOUR);
+    await theatre.saveAnaestheticRecord(fourth, op, { ...given, asaEmergency: "on", startedAt: local(began), endedAt: local(ended), seen: first }, true);
+    expect(await of(who["nurse.priya"], op)).toMatchObject({ recordState: "SIGNED", anaesthetic: { asaClass: 2, asaEmergency: true, technique: "SPINAL", drugs: given.drugs, authorName: fourth.name } });
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.anaesthetic.sign", resourceId: op } })).outcomeDescription).toBe(`draft begun by ${who["dr.rao"].name}`);
+    await expect(theatre.saveAnaestheticRecord(fourth, op, { ...given, drugs: "Something else", seen: await seen(op) }, false), "signed is permanent").rejects.toEqual(status(409));
+    await expect(theatre.addToAnaestheticRecord(who["nurse.priya"], op, { text: "Headache on day 2" })).rejects.toEqual(status(403));
+    await theatre.addToAnaestheticRecord(who["dr.rao"], op, { text: "Headache on day 2, settled with fluids" });
+    const r = (await of(fourth, op)).anaesthetic as { drugs: string; addenda: { byName: string; text: string }[] };
+    expect([r.drugs, r.addenda.map((x) => [x.byName, x.text])]).toEqual([given.drugs, [[who["dr.rao"].name, "Headache on day 2, settled with fluids"]]]);
+    const row = (await theatre.theatreList(who["nurse.priya"], dayOf(at(7, 22)))).theatres.flatMap((t) => t.operations).find((o) => o.id === op)!;
+    expect(row).toMatchObject({ recordState: "SIGNED", noteState: "NONE" });
+  });
+
+  it("is printed with the operation note, each only once signed, for those who may open the chart", async () => {
+    const sheet = await theatre.operationSheet(who["nurse.priya"], op);
+    expect(sheet).toMatchObject({ procedure: "Repair of umbilical hernia", opNote: null, anaesthetic: { drugs: given.drugs, addenda: [{ text: "Headache on day 2, settled with fluids" }] }, patient: { mrn: "SHTHEATRE8" } });
+    await theatre.saveOperationNote(fourth, op, { findings: "Small umbilical defect", performed: "Sutured repair" }, false);
+    expect((await theatre.operationSheet(fourth, op)).opNote, "a draft is not printed, even for its author").toBeNull();
+    await theatre.saveOperationNote(fourth, op, { findings: "Small umbilical defect", performed: "Sutured repair", seen: (await db.operationNote.findUniqueOrThrow({ where: { operationId: op } })).updatedAt.toISOString() }, true);
+    expect((await theatre.operationSheet(fourth, op)).opNote).toMatchObject({ performed: "Sutured repair" });
+    expect(await db.auditEvent.count({ where: { action: "theatre.note.print", resourceId: op } })).toBe(3);
+    const unsigned = (await operation("DONE", at(7, 23))).id;
+    await theatre.saveAnaestheticRecord(fourth, unsigned, given, false);
+    await expect(theatre.operationSheet(fourth, unsigned), "nothing signed, nothing to print").rejects.toEqual(status(404));
+    await expect(theatre.operationSheet(fourth, "no-such-operation")).rejects.toEqual(status(404));
+    await expect(theatre.operationSheet(who.frontdesk, op)).rejects.toEqual(status(403));
+    await setRestricted(who["dr.rao"], h, true);
+    try { await expect(theatre.operationSheet(who["nurse.priya"], op), "a restricted record asks for a reason first").rejects.toEqual(status(423)); } finally { await db.patient.update({ where: { id: h }, data: { restricted: false } }); }
+  });
+
+  it("is exported with its procedure once signed, beside the operation note", async () => {
+    const procedure = await procedures();
+    const texts = procedure.find((r) => r.id === op)!.note!.map((x) => x.text);
+    expect(texts[1]).toMatch(/\nAnaesthetic started: \d{4}-[^\n]+\nAnaesthetic ended: \d{4}-/);
+    expect(texts).toEqual([expect.stringContaining("What was done: Sutured repair"), expect.stringMatching(/^Anaesthetic record\nASA IIE\nAssessment: Mallampati 2, fasted 8 hours\nAnaesthesia given: Spinal/), "Added to the anaesthetic record: Headache on day 2, settled with fluids"]);
+    expect(procedure.filter((r) => !r.note).length, "the one whose record is still a draft carries nothing").toBe(1);
   });
 });

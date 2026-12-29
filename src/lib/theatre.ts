@@ -24,6 +24,22 @@ export const canNote = (op: { timeOutAt: Date | null }) => !!op.timeOutAt;
 export const noteReady = (n: { findings: string; performed: string }) => n.findings.trim().length >= 3 && n.performed.trim().length >= 3;
 /** Where the note of an operation stands. */
 export const noteState = (op: { timeOutAt: Date | null }, note: { signedAt: Date | null } | null) => (!canNote(op) ? null : note?.signedAt ? "SIGNED" : note ? "DRAFT" : "NONE");
+/**
+ * ASA physical status, classes I to VI with "E" for an emergency (American Society of Anesthesiologists, Physical Status
+ * Classification System). Only the class is recorded here: the Society's definitions are its own and are not reproduced.
+ */
+export const ASA: Record<number, string> = { 1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI" };
+export const asaLabel = (r: { asaClass: number | null; asaEmergency: boolean }) => (r.asaClass ? `ASA ${ASA[r.asaClass] ?? r.asaClass}${r.asaEmergency ? "E" : ""}` : null);
+/** The anaesthetic record opens at the sign in (before anaesthesia). It stays open if the operation is then called off: an anaesthetic may already have been given. */
+export const canRecord = (op: { signInAt: Date | null }) => !!op.signInAt;
+/** The record is signed once the patient has left theatre: after the sign out, or when the operation was called off. */
+export const canSignRecord = (op: { signOutAt: Date | null; status: string }) => !!op.signOutAt || op.status === "CANCELLED";
+/** A record can be signed once it says what was given. */
+export const recordReady = (r: { technique: string; drugs: string }) => !!r.technique && r.drugs.trim().length >= 3;
+export const recordState = (op: { signInAt: Date | null }, record: { signedAt: Date | null } | null) => (!canRecord(op) ? null : record?.signedAt ? "SIGNED" : record ? "DRAFT" : "NONE");
+/** Anaesthesia an anaesthetist gives, so a record is expected; local infiltration by the surgeon is not. */
+export const needsAnaesthetist = (anaesthesia: string | null) => !!anaesthesia && anaesthesia !== "LOCAL" && anaesthesia !== "NONE";
+
 /** How long after the sign out the surgeon stays on the patient's care team by the operation alone. */
 export const SURGEON_DAYS = 30;
 /** How long an operation left open (signed in, never signed out) keeps the nurses on the patient's care team. */

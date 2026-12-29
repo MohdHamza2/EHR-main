@@ -4,7 +4,7 @@ import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill, type Tone } from "@/components/tone";
 import { cancelOperationAction, createTheatreAction, moveOperationAction, operationStepAction, setTheatreActiveAction } from "@/app/actions";
-import { ANAESTHESIA, OP_STATUS, SIDES, STEPS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, OP_STATUS, SIDES, STEPS, type Anaesthesia, type Side, needsAnaesthetist } from "@/lib/theatre";
 import { theatreList, theatres } from "@/server/theatre";
 
 export const metadata = { title: "Theatre" };
@@ -62,6 +62,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                         <span><span className="font-medium">{o.carried ? `${o.status === "BOOKED" ? "Planned for" : "Since"} ${formatDateTime(o.start)}${o.status === "BOOKED" ? ", not started" : ""}` : `${formatTime(o.start)} to ${formatTime(o.end)}`}</span> · <Link href={`/patients/${o.patient.id}`} className={link}>{o.patient.firstName} {o.patient.lastName}</Link> <span className="hint">· {o.patient.mrn}{o.bed ? ` · ${o.bed}` : ""}</span></span>
                         <span className="flex flex-wrap items-center gap-2">
                           {o.noteState === "SIGNED" ? <Pill tone="green">note signed</Pill> : o.noteState === "DRAFT" ? <Pill tone="amber">note in draft</Pill> : o.noteState === "NONE" && o.status === "DONE" ? <Pill tone="amber">no note yet</Pill> : null}
+                          {o.recordState === "SIGNED" ? <Pill tone="green">anaesthetic record signed</Pill> : o.recordState === "DRAFT" ? <Pill tone="amber">anaesthetic record in draft</Pill> : o.recordState === "NONE" && o.status === "DONE" && needsAnaesthetist(o.anaesthesia) ? <Pill tone="amber">no anaesthetic record yet</Pill> : null}
                           <Pill tone={TONE[o.status] ?? "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill>
                         </span>
                       </div>

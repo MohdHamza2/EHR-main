@@ -8,7 +8,7 @@ import { BRAND } from "@/lib/brand";
 import { LOCAL_SYSTEM } from "@/lib/clinical/catalog";
 import { dayOf } from "@/lib/death";
 import { fhirPlanStatus } from "@/lib/care-plan";
-import { SIDES, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, asaLabel, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { assertChartAccess } from "./access";
 
 const LOINC = "http://loinc.org";
@@ -21,7 +21,7 @@ async function everything(patientId: string): Promise<Resource[]> {
   const p = await db.patient.findFirst({
     where: { id: patientId, deletedAt: null },
     include: { telecoms: true, addresses: true, deathRecords: { where: { outcome: "CONFIRMED", diedAt: { not: null } }, orderBy: { decidedAt: "desc" }, take: 1, select: { timeKnown: true } }, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true,
-      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true, operations: { where: { signInAt: { not: null }, status: { in: ["IN_THEATRE", "DONE"] } }, include: { theatre: { select: { name: true } }, opNote: { include: { addenda: { orderBy: { at: "asc" } } } } } }, carePlan: { include: { reviews: { orderBy: { at: "desc" }, take: 1, select: { progress: true } } } },
+      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true, operations: { where: { signInAt: { not: null }, OR: [{ status: { in: ["IN_THEATRE", "DONE"] } }, { status: "CANCELLED", anaesthetic: { signedAt: { not: null } } }] }, include: { theatre: { select: { name: true } }, opNote: { include: { addenda: { orderBy: { at: "asc" } } } }, anaesthetic: { include: { addenda: { orderBy: { at: "asc" } } } } } }, carePlan: { include: { reviews: { orderBy: { at: "desc" }, take: 1, select: { progress: true } } } },
       imagingStudies: { include: { images: { select: { id: true, sopInstanceUid: true, instanceNumber: true } } } } },
   });
   if (!p) throw notFound("Patient not found.");
@@ -79,21 +79,16 @@ async function everything(patientId: string): Promise<Resource[]> {
       identifier: [{ value: e.identifier }], type: e.type ? [{ text: e.type }] : undefined, period: { start: e.periodStart.toISOString(), end: e.periodEnd?.toISOString() },
     })),
     // the nursing care plan of a stay: one CarePlan per need, in the nurse's own words
-    // operations that took place or are under way; one only booked, or called off, is a plan and is not exported as done
+    // operations that took place or are under way; one only booked, or called off, is a plan and is not exported.
+    // One called off after an anaesthetic was given and recorded is exported as not done, with why, so the drugs the patient had are in their record.
     ...p.operations.map((o) => ({
-      resourceType: "Procedure", id: o.id, subject, status: o.status === "DONE" ? "completed" : "in-progress", code: { text: o.procedure },
+      resourceType: "Procedure", id: o.id, subject, status: o.status === "DONE" ? "completed" : o.status === "CANCELLED" ? "not-done" : "in-progress", code: { text: o.procedure },
+      statusReason: o.status === "CANCELLED" && o.cancelReason ? { text: o.cancelReason } : undefined,
       bodySite: o.side === "NONE" ? undefined : [{ text: SIDES[o.side as Side] ?? o.side }],
-      performedPeriod: { start: (o.timeOutAt ?? o.signInAt)!.toISOString(), end: o.signOutAt?.toISOString() },
+      performedPeriod: { start: (o.timeOutAt ?? o.signInAt)!.toISOString(), end: (o.signOutAt ?? o.cancelledAt)?.toISOString() },
       performer: [{ actor: { display: o.surgeonName } }], location: { display: o.theatre.name },
-      // the operation note, once signed: a draft is not part of the record
-      ...(o.opNote?.signedAt ? {
-        complication: o.opNote.complications ? [{ text: o.opNote.complications }] : undefined,
-        followUp: o.opNote.plan ? [{ text: o.opNote.plan }] : undefined,
-        note: [
-          { authorString: o.opNote.authorName, time: o.opNote.signedAt.toISOString(), text: [`Findings: ${o.opNote.findings}`, `What was done: ${o.opNote.performed}`, o.opNote.bloodLossMl != null && `Blood loss: ${o.opNote.bloodLossMl} ml`, o.opNote.specimens && `Specimens: ${o.opNote.specimens}`, o.opNote.team && `Team: ${o.opNote.team}`].filter(Boolean).join("\n") },
-          ...o.opNote.addenda.map((a) => ({ authorString: a.byName, time: a.at.toISOString(), text: `Added: ${a.text}` })),
-        ],
-      } : {}),
+      // the operation note and the anaesthetic record, each once signed: a draft is not part of the record
+      ...signedDocs(o),
     })),
     ...p.carePlan.map((n) => {
       const stay = p.admissions.find((a) => a.id === n.admissionId);
@@ -171,6 +166,30 @@ export async function fhirOwnRecord(actor: Actor) {
 }
 
 /** Resource types served under Patient/{id}/{type}. The route and the capability statement both read this list. */
+type Added = { byName: string; at: Date; text: string };
+type SignedNote = { signedAt: Date | null; authorName: string; findings: string; performed: string; complications: string; bloodLossMl: number | null; specimens: string; team: string; plan: string; addenda: Added[] };
+type SignedRecord = { signedAt: Date | null; authorName: string; asaClass: number | null; asaEmergency: boolean; assessment: string; technique: string; airway: string; drugs: string; events: string; startedAt: Date | null; endedAt: Date | null; recovery: string; addenda: Added[] };
+/** What a FHIR Procedure carries of the two signed papers of an operation. */
+function signedDocs(o: { opNote: SignedNote | null; anaesthetic: SignedRecord | null }) {
+  const n = o.opNote?.signedAt ? o.opNote : null, r = o.anaesthetic?.signedAt ? o.anaesthetic : null;
+  if (!n && !r) return {};
+  const lines = (parts: (string | false | null)[]) => parts.filter(Boolean).join("\n");
+  return {
+    complication: n?.complications ? [{ text: n.complications }] : undefined,
+    followUp: n?.plan ? [{ text: n.plan }] : undefined,
+    note: [
+      ...(n ? [
+        { authorString: n.authorName, time: n.signedAt!.toISOString(), text: lines([`Findings: ${n.findings}`, `What was done: ${n.performed}`, n.bloodLossMl != null && `Blood loss: ${n.bloodLossMl} ml`, n.specimens && `Specimens: ${n.specimens}`, n.team && `Team: ${n.team}`]) },
+        ...n.addenda.map((a) => ({ authorString: a.byName, time: a.at.toISOString(), text: `Added: ${a.text}` })),
+      ] : []),
+      ...(r ? [
+        { authorString: r.authorName, time: r.signedAt!.toISOString(), text: lines(["Anaesthetic record", asaLabel(r), r.assessment && `Assessment: ${r.assessment}`, `Anaesthesia given: ${ANAESTHESIA[r.technique as Anaesthesia] ?? r.technique}`, r.airway && `Airway: ${r.airway}`, `Drugs and fluids: ${r.drugs}`, r.events && `Events: ${r.events}`, r.startedAt && `Anaesthetic started: ${r.startedAt.toISOString()}`, r.endedAt && `Anaesthetic ended: ${r.endedAt.toISOString()}`, r.recovery && `Care in recovery: ${r.recovery}`]) },
+        ...r.addenda.map((a) => ({ authorString: a.byName, time: a.at.toISOString(), text: `Added to the anaesthetic record: ${a.text}` })),
+      ] : []),
+    ],
+  };
+}
+
 export const FHIR_TYPES = ["Observation", "Condition", "AllergyIntolerance", "MedicationRequest", "MedicationDispense", "MedicationAdministration", "Immunization", "Encounter", "Procedure", "CarePlan", "ServiceRequest", "ImagingStudy", "DiagnosticReport"];
 
 export const capabilityStatement = () => ({

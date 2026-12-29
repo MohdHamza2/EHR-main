@@ -204,6 +204,7 @@ check("a page past the end of a results list is empty, not an error", (await doc
 check("an unknown visit, stay or bill is not found", (await doc.text(`/patients/${asha}/visit/none`)).status === 404 && (await doc.text("/wards/stay/none/summary")).status === 404 && (await desk.text("/billing/none/print")).status === 404);
 check("a patient's own papers: unknown ones are not found", (await pt.text("/portal/visit/none")).status === 404 && (await pt.text("/portal/stay/none")).status === 404 && (await pt.text("/portal/bills/none")).status === 404);
 check("a patient cannot open the staff print pages", (await pt.text(`/patients/${asha}/visit/none`)).status === 307 && (await pt.text("/wards/stay/none/summary")).status === 307 && (await pt.text("/billing/none/print")).status === 307);
+check("an unknown operation has no printed note, and a patient cannot open that page", (await doc.text("/theatre/operation/none")).status === 404 && (await nurse.text("/theatre/operation/none")).status === 404 && (await pt.text("/theatre/operation/none")).status === 307);
 check("staff are kept out of the portal's papers", (await doc.text("/portal/visit/none")).status === 307 && (await desk.text("/portal/bills/none")).status === 307);
 check("the printed prescription offers a Telugu line and says it is unreviewed", ((b) => b.includes("lang=te") && b.includes("native speaker"))((await doc.text(`/patients/${asha}/prescription?lang=te`)).body));
 
