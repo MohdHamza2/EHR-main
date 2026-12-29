@@ -535,6 +535,18 @@ One independent read of the whole change (reading an implant's barcode; the stor
 - Not checked by anyone: a real scanner. How a given scanner sends the separator, the keyboard layout and Caps Lock were imitated or reasoned. The steps a clinic should run on its own scanner are in the changelog.
 - Not read by anyone independent: the changes made after the second reader.
 
+### Twenty-seventh review, version 1.25.0
+
+One independent security read of the whole change (the patient's coming operation on the portal), then a second reader on the fixes. Neither ran the tests or a browser. Nothing critical or high.
+
+- Found sound: only the patient reaches these rows (the same gate as the rest of the portal; staff and unlinked accounts are refused, an archived record gives nothing); the function is not a server action; the selected fields leave out the theatre note, the reason for calling off and who booked or cancelled, and a test pins the list of fields; midnight follows the same clinic clock as the theatre list; operations under way, finished, or called off after the sign in are left out; one audit row per look, with the patient.
+- **Medium, fixed and tested.** A booking mistake is corrected by cancelling and booking again, and the patient then read the mistaken one (another patient's operation, or their own with the wrong side) as "called off" for as long as its planned day lay ahead. A cancellation can now be marked "booked by mistake" and is then not shown.
+- **Medium, fixed.** The planned start in theatre looked like an appointment time, and a patient could arrive at it, late and not fasted. The line now says "Planned start in theatre", and a sentence above the list says it is not when to arrive.
+- **Medium, found by the second reader in that fix, fixed and tested.** Staff could not see the new tick afterwards, so a tick on a real cancellation would silently hide it from the patient. The theatre list and the chart now say "booked by mistake, not shown to the patient".
+- Low, fixed: the tick was offered after the sign in, where it means nothing (now hidden and not stored); the patient's access history showed a booking and a cancellation of an operation they never saw, unexplained (it now says "booked by mistake", fixed words only); a called-off row led with "Planned start"; "planned anaesthesia: none"; the staff hint did not name everything the patient reads; no test for an archived record; no browser step for a called-off or mistaken booking.
+- Accepted and written down: the tick cannot be changed after the cancellation; the words staff type as the operation's name are read by the patient, or by a parent or carer holding the login (staff are told beside the box); an operation left booked on a past day vanishes from the patient's list at midnight; after a wrongly recorded death is withdrawn, "called off on" shows the day the death was recorded.
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The death record.** It is the clinic's own note that a patient has died, recorded by one member of staff and confirmed by another on what they were told; nothing checks it against a certificate or a registry. Until the second person acts, reminders have stopped but the portal is open and visits are booked. A clinic with one clinician and no other staff cannot confirm at all. The dates compare by the server's calendar day (`TZ`).

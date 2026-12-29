@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.25.0 (30 December 2026): the patient sees their coming operation
+
+### Added
+
+- **"My operation" on the portal's Appointments page.** A patient sees each operation booked for them from today on: the planned start in theatre, the operation and its side, the theatre, the surgeon, the anaesthetist when one is named, and the planned anaesthesia. Each look is written in the audit trail.
+- **It says what it is not.** Above the list: the time is the planned start in theatre, not when to arrive, and the clinic tells the patient when to come and how to prepare. An operation cannot be changed or cancelled from the portal.
+- **Called off before theatre:** the operation stays on the list as "Was planned for ... called off" until its planned day has passed, without the reason, with a line to message the clinic if nobody has explained.
+- **A booking made by mistake** (wrong patient, wrong details) is cancelled on the Theatre page with a new tick that says so. It is then not shown to the patient, who would otherwise read someone else's operation, or their own with the wrong side, as "called off". Staff see "booked by mistake, not shown to the patient" on the theatre list and the chart, and the patient's own access history says the cancelled booking was a mistake (fixed words; nothing staff typed).
+- **Staff are told what the patient reads:** beside the operation's name in the booking form, and in the cancel form.
+
+### Not shown to the patient
+
+The note for the theatre, why an operation was called off, who booked or cancelled it, an operation that has begun or is finished (its implants are on the implant card; its papers are in the downloaded record), and one called off after the sign in, when the patient was there.
+
+### Changed
+
+- **The database** gains one column on an operation (booked by mistake, off for every existing row).
+
+### Not in this change
+
+- **No message or reminder** is sent when an operation is booked, moved or called off; the patient sees it when they open the portal.
+- **No instructions** on fasting, medicines or arrival time: the clinic gives those, and the page says so.
+- **The "booked by mistake" tick cannot be changed** after the cancellation (a shortcut in `server/theatre.ts`).
+- **An operation booked for a past day and never begun or called off** disappears from the patient's list at midnight with no notice.
+- **English only.**
+
 ## 1.24.0 (30 December 2026): an implant's barcode is read, not typed
 
 ### Added
