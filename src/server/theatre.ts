@@ -590,6 +590,22 @@ export async function implantCard(actor: Actor, patientId: string) {
   return card;
 }
 
+/**
+ * My operations still to come, from today on, and any called off before I went to theatre: when, what, where and by whom.
+ * It is a plan, so it is shown to the patient it is for and is not in the record export. Nothing the team wrote for itself
+ * (the booking remark, why one was called off, who booked it) is given.
+ */
+export async function ownComingOperations(actor: Actor) {
+  const patientId = ownPatientId(actor);
+  const ops = await db.operation.findMany({
+    where: { patientId, patient: { deletedAt: null }, start: { gte: dayRange(undefined).from }, OR: [{ status: "BOOKED" }, { status: "CANCELLED", signInAt: null }] },
+    orderBy: { start: "asc" }, take: 20,
+    select: { id: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistName: true, start: true, status: true, cancelledAt: true, theatre: { select: { name: true } } },
+  });
+  if (ops.length) await audit(actor, { type: "read", action: "portal.operations.view", resourceType: "Operation", patientId });
+  return ops.map(({ theatre, ...o }) => ({ ...o, theatre: theatre.name }));
+}
+
 /** My own implant card. An empty one is not an error: most people have no implant. Like the rest of the portal it shows what is finished: an implant appears once its operation is signed out. */
 export async function ownImplantCard(actor: Actor) {
   const patientId = ownPatientId(actor);

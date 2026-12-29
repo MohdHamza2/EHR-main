@@ -238,6 +238,49 @@ describe("reading the list", () => {
   });
 });
 
+describe("the patient's own coming operations", () => {
+  it("shows the patient what is booked and what was called off before theatre, and nothing the team wrote for itself", async () => {
+    const person = await db.patient.create({ data: { mrn: "SHTHEATRE31", firstName: "Lata", lastName: "Theatretest", dateOfBirth: new Date("1975-01-01"), gender: "FEMALE" } });
+    const u = await db.user.create({ data: { email: "lata.portal@test.invalid", name: "Lata Theatretest", role: "PATIENT", password: "x", patientId: person.id } });
+    const lata: Actor = { id: u.id, name: u.name, role: "PATIENT", patientId: person.id }, nurse = who["nurse.priya"];
+    const views = () => db.auditEvent.count({ where: { action: "portal.operations.view", patientId: person.id } });
+    expect(await theatre.ownComingOperations(lata), "nothing booked: nothing shown, nothing in the trail").toEqual([]);
+    expect(await views()).toBe(0);
+    for (const actor of [nurse, who["dr.rao"], who.admin, who.frontdesk]) await expect(theatre.ownComingOperations(actor), "staff have none of their own").rejects.toEqual(status(403));
+
+    const book = (days: number, more: object = {}) => theatre.bookOperation(nurse, person.id, { ...hernia(), surgeonId: fourth.id, start: local(at(9, days)), note: "Latex allergy", ...more });
+    const soon = await book(3), later = await book(10, { procedure: "Removal of a skin lesion", side: "NONE", anaesthesia: "LOCAL" });
+    const mine = await theatre.ownComingOperations(lata);
+    expect(mine.map((o) => [o.id, o.status, o.procedure, o.side, o.anaesthesia, o.surgeonName, o.theatre]), "the soonest first").toEqual([
+      [soon.id, "BOOKED", "Repair of inguinal hernia", "RIGHT", "SPINAL", fourth.name, "Theatre Test 1"],
+      [later.id, "BOOKED", "Removal of a skin lesion", "NONE", "LOCAL", fourth.name, "Theatre Test 1"],
+    ]);
+    expect(Object.keys(mine[0]).sort(), "no booking remark, no reason, nobody's name but the surgeon's and anaesthetist's").toEqual(["anaesthesia", "anaesthetistName", "cancelledAt", "id", "procedure", "side", "start", "status", "surgeonName", "theatre"]);
+    expect(await views()).toBe(1);
+    expect((await theatre.ownComingOperations(who["asha.verma"])).map((o) => o.id), "another patient sees none of them").not.toContain(soon.id);
+
+    // called off before theatre: still shown, as called off, without the reason
+    await theatre.cancelOperation(nurse, later.id, { reason: "Surgeon unwell" });
+    const after = await theatre.ownComingOperations(lata);
+    expect(after.map((o) => [o.id, o.status, !!o.cancelledAt])).toEqual([[soon.id, "BOOKED", false], [later.id, "CANCELLED", true]]);
+    expect(JSON.stringify(after)).not.toMatch(/Surgeon unwell|Latex allergy/);
+
+    // one that has begun, one called off after the sign in, and one whose day has passed are no longer plans
+    const set = (id: string, data: object) => db.operation.update({ where: { id }, data });
+    await set(soon.id, { status: "IN_THEATRE", signInAt: new Date() });
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([later.id]);
+    await set(soon.id, { status: "CANCELLED", cancelledAt: new Date() }); // called off on the table: the patient was there
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([later.id]);
+    await set(soon.id, { status: "BOOKED", signInAt: null, cancelledAt: null, start: at(9, -1) }); // booked for yesterday and never begun
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([later.id]);
+    await set(soon.id, { start: at(0) }); // from midnight today it is today's
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([soon.id, later.id]);
+    await set(later.id, { start: at(9, -2) });
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id), "a called-off one is dropped once its day has passed").toEqual([soon.id]);
+    await db.operation.updateMany({ where: { id: { in: [soon.id, later.id] } }, data: { status: "CANCELLED", start: at(9, -5) } }); // out of the way of the tests below
+  });
+});
+
 describe("the operation note", () => {
   let f: string, op: string;
   const full = { findings: "Indirect inguinal sac, no bowel in it", performed: "Sac reduced, mesh repair, skin closed in layers", complications: "", bloodLossMl: "40", specimens: "", team: "Dr. Second Surgeon assisting", plan: "Home tomorrow if comfortable" };

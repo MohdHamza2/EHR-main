@@ -304,6 +304,18 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await done(doctor, /Operation booked/);
   await doctor.context().close();
 
+  // Version 1.25: once booked, the patient sees the plan on the portal; one called off on the table (the test above) is not a plan
+  const waiting = await as(browser, "asha");
+  await waiting.goto("/portal/appointments");
+  const planned = waiting.getByRole("region", { name: "My operation" });
+  await expect(planned).toContainText("Fixation of a fractured ankle, left side · Theatre 1");
+  await expect(planned).toContainText("Surgeon Dr. Meera Rao · planned anaesthesia: local");
+  await expect(planned.getByText("booked", { exact: true })).toBeVisible();
+  await expect(planned).not.toContainText("Excision of a lipoma");
+  await waiting.screenshot({ path: "test-results/evidence/portal-operation.png", fullPage: true });
+  expect(await quality(waiting)).toEqual({ serious: [], overflow: 0 });
+  await waiting.context().close();
+
   const nurse = await as(browser, "nurse");
   await nurse.goto("/theatre");
   const row = nurse.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Fixation of a fractured ankle" });
@@ -377,6 +389,9 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   for (const text of ["Asha Verma", "LOT-5521", "PL-0042", "09506000134352", "It does not say whether a scan", "Only implants placed and recorded at this clinic are listed"]) await expect(own).toContainText(text);
   await asha.screenshot({ path: "test-results/evidence/portal-implant-card.png", fullPage: true });
   expect(await quality(asha)).toEqual({ serious: [], overflow: 0 });
+  await asha.goto("/portal/appointments"); // the operation is done: it is no longer something to come
+  await expect(asha.getByRole("heading", { name: "Appointments", level: 1 })).toBeVisible();
+  await expect(asha.getByRole("region", { name: "My operation" })).toHaveCount(0);
   await asha.goto("/portal/access"); // that the clinic printed it is in her own trail
   await expect(asha.getByText("Opened your implant card to print").first()).toBeVisible();
   await asha.context().close();

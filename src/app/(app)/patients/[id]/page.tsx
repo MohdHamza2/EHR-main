@@ -680,6 +680,7 @@ async function CareTab({ chart, actor }: TabProps) {
               </div>
               <div><label className="label" htmlFor="op-anaesthetist">Anaesthetist <span className="hint">(optional)</span></label><select id="op-anaesthetist" name="anaesthetistId" defaultValue="" className="field"><option value="">Not named yet</option>{surgeons.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select><p className="hint">The one named is reminded of the anaesthetic record. It can also be done from the theatre list.</p></div>
               <div><label className="label" htmlFor="op-note">Note for the theatre <span className="hint">(optional)</span></label><input id="op-note" name="note" maxLength={500} className="field" placeholder="Latex allergy; needs the image intensifier" /><p className="hint">The side and the anaesthesia are chosen each time; nothing is filled in for you.</p></div>
+              <p className="hint">Once booked, the patient sees the day and time, the operation, the theatre and the names of the surgeon and anaesthetist on their portal, and is shown if it is called off. They do not see the note for the theatre or the reason it was called off.</p>
             </ActionForm>
           ))}
         </section>
