@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { canCount, canImplant, countState, countWords, implantExpired } from "./theatre";
 import { asaLabel, canCancel, canMove, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
@@ -68,5 +69,37 @@ describe("theatre times", () => {
     expect(recordReady({ technique: "SPINAL", drugs: " " })).toBe(false);
     expect([asaLabel({ asaClass: 2, asaEmergency: false }), asaLabel({ asaClass: 3, asaEmergency: true }), asaLabel({ asaClass: null, asaEmergency: true })]).toEqual(["ASA II", "ASA IIIE", null]);
     expect(["GENERAL", "SPINAL", "REGIONAL", "SEDATION", "LOCAL", "NONE", null].map(needsAnaesthetist)).toEqual([true, true, true, true, false, false, false]);
+  });
+});
+
+describe("the counts and implants of an operation", () => {
+  const row = (kind: string, h: number, swabs: number, sharps: number, instruments: number, voided = false) => ({ kind, at: at(h), swabs, sharps, instruments, voidedAt: voided ? at(h, 30) : null });
+
+  it("counts do not apply when nothing was counted, and stay open until a closing count follows the last thing added", () => {
+    expect(countState([]).state).toBe("NONE");
+    expect(countState([row("FIRST", 9, 10, 4, 20, true)]).state).toBe("NONE");
+    expect(countState([row("FIRST", 9, 10, 4, 20, true), row("CLOSING", 10, 5, 2, 20)]).state).toBe("OPEN");
+    expect(countState([row("FIRST", 9, 10, 4, 20)])).toMatchObject({ state: "OPEN", expected: { swabs: 10, sharps: 4, instruments: 20 } });
+    expect(countState([row("FIRST", 9, 10, 4, 20), row("CLOSING", 11, 10, 4, 20), row("ADDED", 12, 5, 0, 0)]).state).toBe("OPEN");
+  });
+
+  it("the latest closing count is compared with the first count plus everything added, and struck-out counts are left out", () => {
+    const rows = [row("FIRST", 9, 10, 4, 20), row("ADDED", 10, 5, 1, 0), row("CLOSING", 11, 14, 5, 21)];
+    const off = countState(rows);
+    expect(off).toMatchObject({ state: "DIFFERS", expected: { swabs: 15, sharps: 5, instruments: 20 } });
+    expect(countWords(off.differences)).toBe("1 swab missing, 1 instrument more than expected");
+    expect(countState([...rows, row("CLOSING", 12, 15, 5, 20)]).state).toBe("AGREES");
+    // the order they were entered in does not matter, only when each was counted
+    expect(countState([row("CLOSING", 12, 15, 5, 20), ...rows]).state).toBe("AGREES");
+    expect(countState([row("FIRST", 9, 99, 4, 20, true), row("FIRST", 9, 10, 4, 20), row("CLOSING", 11, 10, 4, 20)]).state).toBe("AGREES");
+    expect(countState([row("FIRST", 9, 10, 4, 20), row("CLOSING", 11, 10, 4, 20, true)]).state).toBe("OPEN");
+    expect(countWords([{ item: "sharps", expected: 5, found: 3 }, { item: "sharps", expected: 5, found: 4 }])).toBe("2 needles and blades missing, 1 needle or blade missing");
+  });
+
+  it("counts are taken in theatre, implants from the first cut on, and an implant past its date is said to be", () => {
+    expect(["BOOKED", "IN_THEATRE", "DONE", "CANCELLED"].map((status) => canCount({ status }))).toEqual([false, true, false, false]);
+    expect([canImplant({ timeOutAt: null }), canImplant({ timeOutAt: at(9) })]).toEqual([false, true]);
+    const day = (d: string) => new Date(`${d}T00:00:00.000Z`); // a date column comes back as midnight UTC
+    expect([implantExpired(null, at(9)), implantExpired(day("2027-01-09"), at(9)), implantExpired(day("2027-01-10"), at(9)), implantExpired(day("2027-01-11"), at(9))]).toEqual([false, true, false, false]);
   });
 });

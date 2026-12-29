@@ -1582,6 +1582,8 @@ model Operation {
 
   opNote OperationNote? // "note" above is the booking remark
   anaesthetic AnaestheticRecord?
+  counts      OperationCount[]
+  implants    OperationImplant[]
 
   @@index([theatreId, start])
   @@index([patientId, start])
@@ -1672,6 +1674,49 @@ model AnaestheticAddendum {
   at       DateTime          @default(now())
 
   @@index([recordId])
+}
+
+/// One count of what is on the sterile field: at the start, what was added during the operation, and before the wound is closed.
+/// Kept as written. One entered wrongly is struck out with a reason, never edited.
+model OperationCount {
+  id           String    @id @default(cuid())
+  operationId  String
+  operation    Operation @relation(fields: [operationId], references: [id])
+  kind         String // FIRST | ADDED | CLOSING
+  swabs        Int
+  sharps       Int
+  instruments  Int
+  withName     String // the second person who counted
+  note         String? // what was done about a closing count that does not agree
+  byId         String
+  byName       String
+  at           DateTime  @default(now())
+  voidedAt     DateTime?
+  voidedByName String?
+  voidReason   String?
+
+  @@index([operationId, at])
+}
+
+/// Something left in the patient on purpose. The maker, lot and serial number are what a recall is traced by.
+model OperationImplant {
+  id           String    @id @default(cuid())
+  operationId  String
+  operation    Operation @relation(fields: [operationId], references: [id])
+  description  String
+  manufacturer String
+  lot          String
+  serial       String?
+  expiresOn    DateTime? @db.Date
+  site         String?
+  byId         String
+  byName       String
+  at           DateTime  @default(now())
+  voidedAt     DateTime?
+  voidedByName String?
+  voidReason   String?
+
+  @@index([operationId])
 }
 
 /// One nursing need of a patient in hospital: what it is, what the aim is, what is to be done, and how often it is looked at again.
