@@ -194,7 +194,7 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(record).toContainText("ASA II");
   await surgeon.screenshot({ path: "test-results/evidence/anaesthetic-record.png", fullPage: true });
   // both signed papers on one sheet to print
-  await surgeon.getByRole("link", { name: /^Print/ }).click();
+  await surgeon.getByRole("link", { name: /^Print the signed papers/ }).click();
   const sheet = surgeon.getByRole("article");
   await expect(sheet.getByRole("heading", { level: 1 })).toHaveText("Operation note");
   await expect(sheet).toContainText("Sunita Sharma");
@@ -267,7 +267,7 @@ test("an operation called off after the anaesthetic keeps its anaesthetic record
   await record.getByLabel("Events and complications").fill("Pressure fell to 70 systolic after induction");
   await record.getByRole("button", { name: "Sign record" }).click();
   await expect(record).toContainText(/Signed by Dr\. Meera Rao/);
-  await doctor.getByRole("region", { name: "Operations" }).getByRole("link", { name: /^Print/ }).click();
+  await doctor.getByRole("region", { name: "Operations" }).getByRole("link", { name: /^Print the signed papers/ }).click();
   const sheet = doctor.getByRole("article");
   await expect(sheet.getByRole("heading", { level: 1 })).toHaveText("Anaesthetic record (operation called off)");
   await expect(sheet).toContainText("Pressure fell after induction");
@@ -279,6 +279,15 @@ test("an operation called off after the anaesthetic keeps its anaesthetic record
 
 // Version 1.23: the patient's implant card, printed by the clinic and opened by the patient on the portal.
 test("an implant goes on a card the clinic prints and the patient opens on the portal", async ({ browser }) => {
+  // before any implant: the patient is told there is none, and has no section for it
+  const before = await as(browser, "asha");
+  await before.goto("/portal/implants");
+  await expect(before.getByText("No implant is recorded for you at this clinic.")).toBeVisible();
+  await before.goto("/portal");
+  await expect(before.getByRole("heading", { name: "My medicines" })).toBeVisible();
+  await expect(before.getByRole("region", { name: "My implants" })).toHaveCount(0);
+  await before.context().close();
+
   const doctor = await as(browser, "doctor");
   await doctor.goto("/theatre");
   const previous = new URL((await doctor.getByRole("link", { name: "← Previous" }).getAttribute("href"))!, "http://x").searchParams.get("day")!;
@@ -332,18 +341,10 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await asha.screenshot({ path: "test-results/evidence/portal-implants.png", fullPage: true });
   await mine.getByRole("link", { name: "Open my implant card" }).click();
   const own = asha.getByRole("article", { name: "Implant card" });
-  for (const text of ["Asha Verma", "LOT-5521", "Not recorded", "It does not say whether a scan"]) await expect(own).toContainText(text);
+  for (const text of ["Asha Verma", "LOT-5521", "Not recorded", "It does not say whether a scan", "Only implants placed and recorded at this clinic are listed"]) await expect(own).toContainText(text);
   await asha.screenshot({ path: "test-results/evidence/portal-implant-card.png", fullPage: true });
   expect(await quality(asha)).toEqual({ serious: [], overflow: 0 });
   await asha.goto("/portal/access"); // that the clinic printed it is in her own trail
   await expect(asha.getByText("Opened your implant card to print").first()).toBeVisible();
   await asha.context().close();
-
-  // a patient with no implant is told so, and has no section for it
-  const other = await as(browser, "farhan");
-  await other.goto("/portal/implants");
-  await expect(other.getByText("No implant is recorded for you at this clinic.")).toBeVisible();
-  await other.goto("/portal");
-  await expect(other.getByRole("region", { name: "My implants" })).toHaveCount(0);
-  await other.context().close();
 });

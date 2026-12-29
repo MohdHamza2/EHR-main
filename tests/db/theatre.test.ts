@@ -847,6 +847,8 @@ describe("the count sheet and the implants of an operation", () => {
     await db.patient.update({ where: { id: p }, data: { restricted: true } });
     try {
       await expect(theatre.implantCard(cutter, p)).rejects.toEqual(status(423));
+      await db.patient.update({ where: { id: none.id }, data: { restricted: true } });
+      await expect(theatre.implantCard(cutter, none.id), "closed is closed: the answer does not say whether there is an implant").rejects.toEqual(status(423));
 
       // the patient's own card: theirs only, also when the record is restricted, and staff have none
       const u = await db.user.create({ data: { email: "meena.card@test.invalid", name: "Meena Theatretest", role: "PATIENT", password: "x", patientId: p } });
@@ -857,6 +859,10 @@ describe("the count sheet and the implants of an operation", () => {
       expect(await db.auditEvent.count({ where: { action: "portal.implants.view", patientId: p, userId: u.id } })).toBe(1);
       await expect(theatre.implantCard(meena, p), "the clinic's page is not the patient's").rejects.toEqual(status(403));
       for (const actor of [nurse(), cutter, who.admin]) await expect(theatre.ownImplantCard(actor)).rejects.toEqual(status(403));
+
+      // the portal shows what is finished: nothing of an operation still under way, which the clinic's own card does show
+      await db.operation.update({ where: { id: op }, data: { status: "IN_THEATRE" } });
+      try { expect((await theatre.ownImplantCard(meena)).implants).toEqual([]); } finally { await db.operation.update({ where: { id: op }, data: { status: "DONE" } }); }
 
       // one withdrawn later leaves the card
       await db.patient.update({ where: { id: p }, data: { restricted: false } });

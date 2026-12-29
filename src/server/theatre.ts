@@ -559,11 +559,11 @@ export async function operationSheet(actor: Actor, id: string) {
  * A patient's implant card: every implant recorded as placed in them and not withdrawn, the latest operation first.
  * What a card carries follows Regulation (EU) 2017/745, Article 18(1)(a): the device, its lot and serial number and its maker; plus where and when it went in.
  */
-async function implantsOf(patientId: string) {
+async function implantsOf(patientId: string, finished = false) {
   const patient = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true } });
   if (!patient) throw notFound("Patient not found.");
   const rows = await db.operationImplant.findMany({
-    where: { voidedAt: null, operation: { patientId } },
+    where: { voidedAt: null, operation: { patientId, ...(finished && { status: "DONE" }) } },
     orderBy: [{ operation: { timeOutAt: "desc" } }, { at: "asc" }],
     select: { id: true, description: true, manufacturer: true, lot: true, serial: true, site: true, at: true, operation: { select: { procedure: true, side: true, surgeonName: true, timeOutAt: true } } },
   });
@@ -582,10 +582,10 @@ export async function implantCard(actor: Actor, patientId: string) {
   return card;
 }
 
-/** My own implant card. An empty one is not an error: most people have no implant. */
+/** My own implant card. An empty one is not an error: most people have no implant. Like the rest of the portal it shows what is finished: an implant appears once its operation is signed out. */
 export async function ownImplantCard(actor: Actor) {
   const patientId = ownPatientId(actor);
-  const card = await implantsOf(patientId);
+  const card = await implantsOf(patientId, true);
   if (card.implants.length) await audit(actor, { type: "read", action: "portal.implants.view", resourceType: "Patient", resourceId: patientId, patientId });
   return card;
 }
