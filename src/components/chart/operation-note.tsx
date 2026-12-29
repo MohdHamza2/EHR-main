@@ -43,3 +43,47 @@ export function OperationNoteForm({ save, id, initial, canSign }: { save: FormAc
     </form>
   );
 }
+
+export interface AnaestheticDraft { asaClass: number | null; asaEmergency: boolean; assessment: string; technique: string; airway: string; drugs: string; events: string; startedAt: string; endedAt: string; recovery: string; seen: string }
+
+/** The anaesthetic record while it is a draft. `techniques` and `asa` are the choices; `booked` is the anaesthesia the operation was booked with. */
+export function AnaestheticRecordForm({ save, id, initial, canSign, booked, techniques, asa }: { save: FormAction<string>; id: string; initial?: AnaestheticDraft; canSign: boolean; booked: string; techniques: Record<string, string>; asa: Record<number, string> }) {
+  const [seen, setSeen] = useState(initial?.seen ?? ""); // as in the operation note: the copy this form holds
+  const { state, pending, form, onSubmit } = useFormAction<string>(async (prev, data) => {
+    const result = await save(prev, data);
+    if (result.ok && result.data) setSeen(result.data);
+    return result;
+  }, { keepValues: true });
+  const f = (k: string) => `an-${id}-${k}`;
+  const submit = (e: React.FormEvent<HTMLFormElement>) => {
+    const button = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+    if (button?.value === "sign" && !window.confirm("Sign this record? A signed record cannot be changed, only added to.")) return e.preventDefault();
+    onSubmit(e);
+  };
+  return (
+    <form ref={form} onSubmit={submit} method="post" className="space-y-3">
+      <input type="hidden" name="seen" value={seen} />
+      <div className="grid items-end gap-3 sm:grid-cols-2">
+        <div><label className="label" htmlFor={f("asa")}>ASA physical status</label><select id={f("asa")} name="asaClass" className="field" defaultValue={initial?.asaClass ?? ""}><option value="">Not recorded</option>{Object.entries(asa).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+        <label className="flex items-center gap-2 pb-2 text-sm"><input type="checkbox" name="asaEmergency" defaultChecked={initial?.asaEmergency} /> Emergency (E)</label>
+      </div>
+      <div><label className="label" htmlFor={f("assessment")}>Assessment before the operation</label><textarea id={f("assessment")} name="assessment" rows={3} maxLength={4000} className="field" defaultValue={initial?.assessment} placeholder="Airway, fasting, what matters in the history" /></div>
+      <div className="grid items-end gap-3 sm:grid-cols-2">
+        <div><label className="label" htmlFor={f("technique")}>Anaesthesia given</label><select id={f("technique")} name="technique" className="field" defaultValue={initial?.technique || booked}>{Object.entries(techniques).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+        <div><label className="label" htmlFor={f("airway")}>Airway</label><input id={f("airway")} name="airway" maxLength={300} className="field" defaultValue={initial?.airway} /></div>
+      </div>
+      <div><label className="label" htmlFor={f("drugs")}>Drugs and fluids given</label><textarea id={f("drugs")} name="drugs" rows={3} maxLength={4000} className="field" defaultValue={initial?.drugs} /></div>
+      <div><label className="label" htmlFor={f("events")}>Events and complications</label><textarea id={f("events")} name="events" rows={2} maxLength={2000} className="field" defaultValue={initial?.events} placeholder="Leave empty if there were none" /></div>
+      <div className="grid items-end gap-3 sm:grid-cols-2">
+        <div><label className="label" htmlFor={f("start")}>Anaesthetic started</label><input id={f("start")} name="startedAt" type="datetime-local" className="field" defaultValue={initial?.startedAt} /></div>
+        <div><label className="label" htmlFor={f("end")}>Anaesthetic ended</label><input id={f("end")} name="endedAt" type="datetime-local" className="field" defaultValue={initial?.endedAt} /></div>
+      </div>
+      <div><label className="label" htmlFor={f("recovery")}>Care in recovery</label><textarea id={f("recovery")} name="recovery" rows={2} maxLength={4000} className="field" defaultValue={initial?.recovery} /></div>
+      <Feedback state={state} />
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" name="intent" value="draft" variant="outline" disabled={pending}>Save draft</Button>
+        {canSign && <Button type="submit" name="intent" value="sign" disabled={pending}>Sign record</Button>}
+      </div>
+    </form>
+  );
+}

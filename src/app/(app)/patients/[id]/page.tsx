@@ -34,8 +34,8 @@ import { REPORT_TESTS } from "@/lib/labReport";
 import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
 import { operationsOf, surgeonChoices, theatres } from "@/server/theatre";
-import { OperationNoteForm } from "@/components/chart/operation-note";
-import { ANAESTHESIA, OP_STATUS, SIDES, type Side } from "@/lib/theatre";
+import { AnaestheticRecordForm, OperationNoteForm } from "@/components/chart/operation-note";
+import { ANAESTHESIA, ASA, asaLabel, OP_STATUS, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
@@ -590,7 +590,7 @@ async function CareTab({ chart, actor }: TabProps) {
               {operations.map((o) => (
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}</span>
-                  <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link></span>
+                  <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link>{(o.noteState === "SIGNED" || o.recordState === "SIGNED") && <Link href={`/theatre/operation/${o.id}`} className="font-medium text-primary hover:underline">Print<span className="sr-only"> the signed papers of {o.procedure}</span></Link>}</span>
                   {o.noteState && (
                     <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`Operation note, ${o.procedure}`}>
                       {o.opNote?.signedAt && "findings" in o.opNote ? (
@@ -623,6 +623,42 @@ async function CareTab({ chart, actor }: TabProps) {
                           <div className="mt-2"><OperationNoteForm save={act.saveOperationNoteAction.bind(null, chart.id, o.id)} id={o.id} canSign={o.status === "DONE"} initial={o.opNote && "findings" in o.opNote ? { findings: o.opNote.findings, performed: o.opNote.performed, complications: o.opNote.complications, bloodLossMl: o.opNote.bloodLossMl, specimens: o.opNote.specimens, team: o.opNote.team, plan: o.opNote.plan, seen: o.opNote.updatedAt.toISOString() } : undefined} /></div>
                         </details>
                       ) : <p className="hint">{o.opNote ? `Operation note: a draft by ${o.opNote.authorName}, not signed yet.` : "No operation note yet. The surgeon writes it."}</p>}
+                    </div>
+                  )}
+                  {o.recordState && (
+                    <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`Anaesthetic record, ${o.procedure}`}>
+                      {o.anaesthetic?.signedAt && "drugs" in o.anaesthetic ? (
+                        <>
+                          <p className="font-medium">Anaesthetic record <Pill tone="green">signed</Pill></p>
+                          <dl className="space-y-2 [&_dd]:whitespace-pre-wrap [&_dd]:break-words [&_dt]:text-xs [&_dt]:font-medium [&_dt]:text-muted-foreground">
+                            {asaLabel(o.anaesthetic) && <div><dt>Physical status</dt><dd>{asaLabel(o.anaesthetic)}</dd></div>}
+                            {o.anaesthetic.assessment && <div><dt>Assessment before the operation</dt><dd>{o.anaesthetic.assessment}</dd></div>}
+                            <div><dt>Anaesthesia given</dt><dd>{ANAESTHESIA[o.anaesthetic.technique as Anaesthesia] ?? o.anaesthetic.technique}</dd></div>
+                            {o.anaesthetic.airway && <div><dt>Airway</dt><dd>{o.anaesthetic.airway}</dd></div>}
+                            <div><dt>Drugs and fluids given</dt><dd>{o.anaesthetic.drugs}</dd></div>
+                            <div><dt>Events and complications</dt><dd>{o.anaesthetic.events || "None recorded"}</dd></div>
+                            {(o.anaesthetic.startedAt || o.anaesthetic.endedAt) && <div><dt>Anaesthetic</dt><dd>{o.anaesthetic.startedAt ? `from ${formatDateTime(o.anaesthetic.startedAt)}` : ""}{o.anaesthetic.endedAt ? ` to ${formatDateTime(o.anaesthetic.endedAt)}` : ""}</dd></div>}
+                            {o.anaesthetic.recovery && <div><dt>Care in recovery</dt><dd>{o.anaesthetic.recovery}</dd></div>}
+                          </dl>
+                          <p className="hint">Signed by {o.anaesthetic.authorName} on {formatDateTime(o.anaesthetic.signedAt)}. It cannot be changed, only added to.</p>
+                          {o.anaesthetic.addenda.length > 0 && <ul className="space-y-1 border-t pt-2">{o.anaesthetic.addenda.map((a) => <li key={a.id} className="whitespace-pre-wrap break-words"><span className="hint">Added by {a.byName} on {formatDateTime(a.at)}:</span> {a.text}</li>)}</ul>}
+                          {writes && (
+                            <details>
+                              <summary className="cursor-pointer font-medium text-primary">Add to this record<span className="sr-only"> ({o.procedure})</span></summary>
+                              <ActionForm action={act.addToAnaestheticRecordAction.bind(null, chart.id, o.id)} submit="Add to the record" variant="outline" className="mt-2">
+                                <div><label className="label" htmlFor={`an-add-${o.id}`}>A correction or something found later</label><textarea id={`an-add-${o.id}`} name="text" required minLength={5} maxLength={4000} rows={2} className="field" /></div>
+                              </ActionForm>
+                            </details>
+                          )}
+                        </>
+                      ) : writes ? (
+                        <details open={o.recordState === "DRAFT"}>
+                          <summary className="cursor-pointer font-medium text-primary">{o.anaesthetic ? `Anaesthetic record: draft last saved by ${o.anaesthetic.authorName}` : "Write the anaesthetic record"}<span className="sr-only"> ({o.procedure})</span></summary>
+                          {o.status !== "DONE" && <p className="hint mt-2">The operation is still under way: save a draft now, and sign after the sign out.</p>}
+                          <div className="mt-2"><AnaestheticRecordForm save={act.saveAnaestheticRecordAction.bind(null, chart.id, o.id)} id={o.id} canSign={o.status === "DONE"} booked={o.anaesthesia ?? ""} techniques={ANAESTHESIA} asa={ASA}
+                            initial={o.anaesthetic && "drugs" in o.anaesthetic ? { asaClass: o.anaesthetic.asaClass, asaEmergency: o.anaesthetic.asaEmergency, assessment: o.anaesthetic.assessment, technique: o.anaesthetic.technique, airway: o.anaesthetic.airway, drugs: o.anaesthetic.drugs, events: o.anaesthetic.events, recovery: o.anaesthetic.recovery, startedAt: o.anaesthetic.startedAt ? formatDate(o.anaesthetic.startedAt, "yyyy-MM-dd'T'HH:mm") : "", endedAt: o.anaesthetic.endedAt ? formatDate(o.anaesthetic.endedAt, "yyyy-MM-dd'T'HH:mm") : "", seen: o.anaesthetic.updatedAt.toISOString() } : undefined} /></div>
+                        </details>
+                      ) : <p className="hint">{o.anaesthetic ? `Anaesthetic record: a draft by ${o.anaesthetic.authorName}, not signed yet.` : "No anaesthetic record yet."}</p>}
                     </div>
                   )}
                 </li>
