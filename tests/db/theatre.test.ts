@@ -478,3 +478,159 @@ describe("the anaesthetic record and the printed operation note", () => {
     expect(procedure.filter((r) => !r.note).length, "the one whose record is still a draft carries nothing").toBe(1);
   });
 });
+
+describe("the anaesthetist of an operation", () => {
+  let p: string, q: string, first: string, other: string;
+  const day = () => dayOf(at(9, 30));
+  const book = (patientId: string, more: object) => theatre.bookOperation(who["nurse.priya"], patientId, { ...hernia(), start: local(at(9, 30)), ...more });
+  const row = async (patientId: string, id: string) => (await theatre.operationsOf(who["nurse.priya"], patientId)).find((o) => o.id === id)!;
+  const finished = { status: "DONE", signInAt: new Date(), signInByName: "test", timeOutAt: new Date(), timeOutByName: "test", signOutAt: new Date(), signOutByName: "test" };
+  const given = { technique: "GENERAL", drugs: "Propofol 150 mg; fentanyl 100 micrograms" };
+
+  it("is a physician named at the booking or from the list, changed or cleared until the operation ends, and never in two operations at once", async () => {
+    const person = (n: number, firstName: string) => db.patient.create({ data: { mrn: `SHTHEATRE${n}`, firstName, lastName: "Theatretest", dateOfBirth: new Date("1970-01-01"), gender: "FEMALE" } });
+    [p, q] = (await Promise.all([person(11, "Kavya"), person(12, "Lata")])).map((x) => x.id);
+    await expect(book(p, { anaesthetistId: who["nurse.priya"].id }), "a nurse's account").rejects.toThrow(/physician with an open account as the anaesthetist/);
+    first = (await book(p, { anaesthetistId: third.id })).id; // theatre one, the surgeon is Dr. Rao
+    expect(await row(p, first)).toMatchObject({ anaesthetistName: third.name, canName: true });
+    expect((await db.operation.findUniqueOrThrow({ where: { id: first } })).anaesthetistById, "who named them is kept").toBe(who["nurse.priya"].id);
+    // the same hour in the other theatre: nobody is in both, as surgeon or as anaesthetist
+    const there = { theatreId: two, surgeonId: second.id };
+    await expect(book(q, { ...there, anaesthetistId: third.id })).rejects.toThrow(/The anaesthetist is in another operation/);
+    await expect(book(q, { ...there, anaesthetistId: who["dr.rao"].id }), "the surgeon of the first").rejects.toThrow(/The anaesthetist is in another operation/);
+    await expect(book(q, { ...there, surgeonId: third.id }), "the anaesthetist of the first").rejects.toThrow(/The surgeon is in another operation/);
+    other = (await book(q, there)).id;
+    expect((await row(q, other)).anaesthetistName).toBeNull();
+    // named later, from the list
+    await expect(theatre.setAnaesthetist(who.frontdesk, other, { anaesthetistId: fourth.id })).rejects.toEqual(status(403));
+    await expect(theatre.setAnaesthetist(who["nurse.priya"], other, { anaesthetistId: third.id })).rejects.toThrow(new RegExp(`${third.name} is in another operation`));
+    await expect(theatre.setAnaesthetist(who["nurse.priya"], other, { anaesthetistId: who["nurse.priya"].id })).rejects.toThrow(/physician with an open account/);
+    await theatre.setAnaesthetist(who["nurse.priya"], other, { anaesthetistId: fourth.id });
+    expect((await row(q, other)).anaesthetistName).toBe(fourth.name);
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.operation.anaesthetist", resourceId: other } })).outcomeDescription, "who is named, and who was").toBe(`${fourth.name} (was not named)`);
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.operation.book", resourceId: first } })).outcomeDescription).toContain(`anaesthetist ${third.name}`);
+    // the same name again changes nothing, and who named them stays
+    await theatre.setAnaesthetist(fourth, other, { anaesthetistId: fourth.id });
+    expect((await db.operation.findUniqueOrThrow({ where: { id: other } })).anaesthetistById).toBe(who["nurse.priya"].id);
+    await expect(theatre.moveOperation(who["nurse.priya"], first, { theatreId: one, start: local(at(9.5, 30)), minutes: "60" }), "moved within its own time: it does not clash with itself").resolves.toBeUndefined();
+    // a move is refused when the anaesthetist is elsewhere at the new time
+    const r = (await person(14, "Mala")).id;
+    const late = (await book(r, { ...there, start: local(at(12, 30)), anaesthetistId: third.id })).id;
+    await expect(theatre.moveOperation(who["nurse.priya"], late, { theatreId: two, start: local(at(10, 30)), minutes: "60" })).rejects.toThrow(/The anaesthetist is in another operation/);
+    // someone who names themself is recorded as having done so; a colleague saving the same name makes it a colleague's naming
+    const own = (await theatre.bookOperation(fourth, r, { ...hernia(), theatreId: one, start: local(at(15, 30)), anaesthetistId: fourth.id })).id;
+    const by = async (id: string) => (await db.operation.findUniqueOrThrow({ where: { id } })).anaesthetistById;
+    expect(await by(own)).toBe(fourth.id);
+    await theatre.setAnaesthetist(who["nurse.priya"], own, { anaesthetistId: fourth.id });
+    expect(await by(own)).toBe(who["nurse.priya"].id);
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.operation.anaesthetist", resourceId: own } })).outcomeDescription, "the trail says it was a confirmation").toBe(`${fourth.name} (confirmed by a colleague; had named themself)`);
+    // an account closed since: saving the same name again changes nothing and clears nothing; a self-naming of a closed account is not confirmed
+    const leaver = await db.user.create({ data: { email: "theatre.leaver@test.invalid", name: "Dr. Leaver Gas", role: "PHYSICIAN", password: "x" } });
+    await theatre.setAnaesthetist(who["nurse.priya"], own, { anaesthetistId: leaver.id });
+    await db.user.update({ where: { id: leaver.id }, data: { isActive: false } });
+    await theatre.setAnaesthetist(who["nurse.priya"], own, { anaesthetistId: leaver.id });
+    expect((await row(r, own)).anaesthetistName).toBe(leaver.name);
+    await db.operation.update({ where: { id: own }, data: { anaesthetistById: leaver.id } });
+    await expect(theatre.setAnaesthetist(who["nurse.priya"], own, { anaesthetistId: leaver.id })).rejects.toThrow(/physician with an open account/);
+    await theatre.setAnaesthetist(who["nurse.priya"], other, { anaesthetistId: "" });
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.operation.anaesthetist", resourceId: other, outcomeDescription: { startsWith: "name cleared" } } })).outcomeDescription).toBe(`name cleared (was ${fourth.name})`);
+    expect(await db.operation.findUniqueOrThrow({ where: { id: other }, select: { anaesthetistId: true, anaesthetistName: true, anaesthetistById: true } })).toEqual({ anaesthetistId: null, anaesthetistName: null, anaesthetistById: null });
+    // a surgeon who gives the anaesthetic too (a local case) is one person in one operation
+    await theatre.setAnaesthetist(who["nurse.priya"], other, { anaesthetistId: second.id });
+    const list = (await theatre.theatreList(who["nurse.priya"], day())).theatres.flatMap((t) => t.operations);
+    expect(list.find((o) => o.id === other)).toMatchObject({ anaesthetistName: second.name, anaesthetistId: second.id, canName: true });
+    // under way, the plan no longer says where people are: someone free now is named, someone in another theatre now is not
+    const busy = await db.user.create({ data: { email: "theatre.busy@test.invalid", name: "Dr. Busy Gas", role: "PHYSICIAN", password: "x" } }); // of this test alone
+    const under = async (n: number, theatreId: string, surgeonId: string) => (await db.operation.create({ data: { patientId: (await person(n, "Nila")).id, theatreId, procedure: "Excision of a lipoma", side: "LEFT", anaesthesia: "GENERAL", surgeonId, surgeonName: "test", start: at(9, 30), minutes: 60, bookedByName: "test", status: "IN_THEATRE", signInAt: new Date(), signInByName: "test" } })).id;
+    const x = await under(15, one, who["dr.rao"].id);
+    try {
+      await theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: third.id }); // planned into the first at this hour, but not in theatre now
+      await theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: busy.id }); // free too
+      await theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: third.id });
+      const w = await under(16, two, busy.id);
+      try { await expect(theatre.setAnaesthetist(who["nurse.priya"], x, { anaesthetistId: busy.id }), "operating next door now").rejects.toThrow(/is in another operation that is under way/); }
+      finally { await db.operation.delete({ where: { id: w } }); }
+    } finally { await db.operation.delete({ where: { id: x } }); }
+    // once it has ended, the name stands
+    await db.operation.update({ where: { id: other }, data: finished });
+    await expect(theatre.setAnaesthetist(who["nurse.priya"], other, { anaesthetistId: fourth.id })).rejects.toEqual(status(409));
+    expect((await row(q, other)).canName).toBe(false);
+  });
+
+  it("is reminded of an anaesthetic record still owed: for a finished operation, and for one called off with a draft left", async () => {
+    const mine = async (actor: Actor) => { const l = await theatre.theatreList(actor); return { owed: l.recordsOwed, ids: l.recordsAwaiting.map((o) => o.id) }; };
+    expect((await mine(third)).ids, "not while it is only booked").not.toContain(first);
+    await db.operation.update({ where: { id: first }, data: finished });
+    const before = await mine(third);
+    expect(before.ids).toContain(first);
+    expect(before.owed).toBeGreaterThanOrEqual(1);
+    expect((await theatre.theatreList(third)).recordsAwaiting.find((o) => o.id === first)).toMatchObject({ drafted: false, procedure: "Repair of inguinal hernia", patient: { mrn: "SHTHEATRE11" } });
+    for (const actor of [fourth, who["dr.rao"]]) expect((await mine(actor)).ids, "only the one named").not.toContain(first);
+    expect((await theatre.theatreList(who["nurse.priya"])).recordsAwaiting, "a nurse writes no record").toEqual([]);
+    const seen = await theatre.saveAnaestheticRecord(third, first, given, false);
+    expect((await theatre.theatreList(third)).recordsAwaiting.find((o) => o.id === first)?.drafted).toBe(true);
+    await theatre.saveAnaestheticRecord(third, first, { ...given, seen }, true);
+    expect((await mine(third)).ids, "signed: no longer owed").not.toContain(first);
+    // a local case with someone named owes no record unless one was begun
+    await db.operation.update({ where: { id: other }, data: { anaesthesia: "LOCAL" } }); // finished in the first test, with the second doctor named
+    expect((await mine(second)).ids).not.toContain(other);
+    const begun = await theatre.saveAnaestheticRecord(second, other, { assessment: "Anxious; sedation discussed" }, false);
+    expect((await mine(second)).ids).toContain(other);
+    await theatre.saveAnaestheticRecord(second, other, { technique: "LOCAL", drugs: "Lidocaine 1% 10 ml", seen: begun }, true);
+    // called off after the sign in: owed only once something was written
+    const off = (await db.operation.create({ data: { patientId: q, theatreId: one, procedure: "Excision of a lipoma", side: "LEFT", anaesthesia: "GENERAL", surgeonId: who["dr.rao"].id, surgeonName: "test", anaesthetistId: third.id, anaesthetistName: third.name, anaesthetistById: who["nurse.priya"].id, start: at(13, 30), minutes: 30, bookedByName: "test", status: "CANCELLED", signInAt: new Date(), signInByName: "test", cancelledAt: new Date(), cancelledByName: "test", cancelReason: "Pressure fell after induction" } })).id;
+    expect((await mine(third)).ids).not.toContain(off);
+    const draft = await theatre.saveAnaestheticRecord(third, off, given, false);
+    expect((await mine(third)).ids).toContain(off);
+    await theatre.saveAnaestheticRecord(third, off, { ...given, seen: draft }, true);
+    expect((await mine(third)).ids).not.toContain(off);
+  });
+
+  it("with care-team access on, is on the patient's team for some days, unless they named themself; and travels with the export and the printed sheet", async () => {
+    const texts = (await fhirEverything(who["dr.rao"], p)).entry.map((e: { resource: { id: string; performer?: { function?: { text: string }; actor: { display: string } }[] } }) => e.resource).find((r: { id: string }) => r.id === first)!.performer;
+    expect(texts).toEqual([{ actor: { display: who["dr.rao"].name } }, { function: { text: "Anaesthetist" }, actor: { display: third.name } }]);
+    expect((await theatre.operationSheet(who["nurse.priya"], first)).anaesthetistName).toBe(third.name);
+    const setting = env() as { CARE_TEAM_ACCESS: boolean }, was = setting.CARE_TEAM_ACCESS;
+    const g = (await db.patient.create({ data: { mrn: "SHTHEATRE13", firstName: "Meena", lastName: "Theatretest", dateOfBirth: new Date("1970-01-01"), gender: "FEMALE" } })).id;
+    const why = async (actor: Actor) => (await onTeams(actor, [g])).get(g) ?? null;
+    // people of this test alone, so nothing an earlier test left at this hour is in the way
+    const fresh = async (n: string) => { const u = await db.user.create({ data: { email: `theatre.gas.${n.toLowerCase()}@test.invalid`, name: `Dr. ${n} Gas`, role: "PHYSICIAN", password: "x" } }); return { id: u.id, name: u.name, role: "PHYSICIAN", patientId: null } as Actor; };
+    const [cutter, ann, ben] = [await fresh("Cutter"), await fresh("Ann"), await fresh("Ben")];
+    setting.CARE_TEAM_ACCESS = true;
+    try {
+      const o = await db.operation.create({ data: { patientId: g, theatreId: two, procedure: "Excision of a lipoma", side: "LEFT", anaesthesia: "GENERAL", surgeonId: cutter.id, surgeonName: cutter.name, start: at(22), minutes: 30, bookedById: who["dr.rao"].id, bookedByName: "test" } });
+      const set = (data: object) => db.operation.update({ where: { id: o.id }, data });
+      expect([await why(ann), await why(ben)]).toEqual([null, null]);
+      await expect(theatre.setAnaesthetist(ann, o.id, { anaesthetistId: ann.id }), "someone outside the team cannot reach the operation to name themself").rejects.toEqual(status(423));
+      await theatre.setAnaesthetist(who["nurse.priya"], o.id, { anaesthetistId: ann.id }); // the theatre nurse, on the team on the day
+      expect([await why(ann), await why(ben)]).toEqual(["ANAESTHETIST", null]);
+      await theatre.setAnaesthetist(ann, o.id, { anaesthetistId: ann.id }); // saving their own name again changes nothing
+      expect(await why(ann)).toBe("ANAESTHETIST");
+      // the surgeon, already on the team, names themself: that alone does not keep them there
+      await theatre.setAnaesthetist(cutter, o.id, { anaesthetistId: cutter.id });
+      expect(await why(ann), "no longer named").toBeNull();
+      await set({ surgeonId: ben.id }); // so that only the anaesthetist's tie is in question
+      expect(await why(cutter), "named by their own hand").toBeNull();
+      await theatre.setAnaesthetist(who["nurse.priya"], o.id, { anaesthetistId: cutter.id }); // a colleague confirms it
+      expect(await why(cutter)).toBe("ANAESTHETIST");
+      await set({ anaesthetistById: null });
+      expect(await why(cutter), "nobody on record as having named them").toBeNull();
+      await set({ anaesthetistById: who["nurse.priya"].id });
+      // a booking far ahead does not open the chart yet
+      await set({ start: at(10, 60) });
+      expect(await why(cutter)).toBeNull();
+      await set({ start: at(10, 20) });
+      expect(await why(cutter)).toBe("ANAESTHETIST");
+      // afterwards: for some days, then a reason is asked again; an operation called off before the sign in ties nobody
+      await set({ ...finished, signOutAt: new Date(Date.now() - 6 * 24 * HOUR) });
+      expect(await why(cutter)).toBe("ANAESTHETIST");
+      await set({ signOutAt: new Date(Date.now() - 8 * 24 * HOUR) });
+      expect(await why(cutter)).toBeNull();
+      await set({ status: "CANCELLED", signInAt: new Date(), signOutAt: null, timeOutAt: null, cancelledAt: new Date() });
+      expect(await why(cutter), "called off after the sign in: as one that finished").toBe("ANAESTHETIST");
+      await set({ signInAt: null });
+      expect(await why(cutter)).toBeNull();
+    } finally { setting.CARE_TEAM_ACCESS = was; }
+  });
+});
+

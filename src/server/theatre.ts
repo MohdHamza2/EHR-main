@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canMove, canNote, canRecord, canSignRecord, dayRange, endOf, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canMove, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 
 const HOUR = 3_600_000;
@@ -63,6 +63,7 @@ const bookInput = z.object({
   side: z.enum(Object.keys(SIDES) as [Side, ...Side[]], { message: "Choose the side" }),
   anaesthesia: z.enum(Object.keys(ANAESTHESIA) as [Anaesthesia, ...Anaesthesia[]], { message: "Choose the anaesthesia" }),
   surgeonId: z.string().min(1, "Choose the surgeon"),
+  anaesthetistId: optional(60), // named now, or later from the theatre list
   note: optional(500),
 });
 
@@ -72,9 +73,18 @@ function assertTime(start: Date, now = new Date()) {
   if (start.getTime() > now.getTime() + 366 * 24 * HOUR) throw new AppError("That is more than a year away: check the date.", 400);
 }
 
-type Want = { theatreId: string; patientId: string; surgeonId: string; start: Date; minutes: number };
+type Want = { theatreId: string; patientId: string; surgeonId: string; anaesthetistId?: string | null; start: Date; minutes: number };
+/** Another operation that has this person, as surgeon or as anaesthetist, at an overlapping time. One that finished early has given its time back. */
+async function elsewhere(tx: Prisma.TransactionClient, personId: string, want: { start: Date; minutes: number }, except: string | null) {
+  const near = await tx.operation.findMany({
+    where: { id: except ? { not: except } : undefined, status: { not: "CANCELLED" }, start: { lt: endOf(want), gt: new Date(want.start.getTime() - MAX_MINUTES * 60_000) }, OR: [{ surgeonId: personId }, { anaesthetistId: personId }], patient: { deletedAt: null } },
+    select: { start: true, minutes: true, signOutAt: true },
+  });
+  return near.find((o) => overlaps(o, want) && !(o.signOutAt && o.signOutAt <= want.start));
+}
+const until = (o: { start: Date; minutes: number }) => `until ${endOf(o).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`;
 /**
- * Refuse a time that is taken: the theatre, the patient or the surgeon cannot be in two operations at once.
+ * Refuse a time that is taken: the theatre, the patient, the surgeon or the anaesthetist cannot be in two operations at once.
  * The patient and the theatre are held while this is checked and written, so two bookings for the same theatre or the same patient go in turn.
  */
 async function reserve<T>(want: Want, except: string | null, write: (tx: Prisma.TransactionClient, theatreName: string) => Promise<T>) {
@@ -86,28 +96,31 @@ async function reserve<T>(want: Want, except: string | null, write: (tx: Prisma.
     const [theatre] = await tx.$queryRaw<{ name: string }[]>`SELECT name FROM "Theatre" WHERE id = ${want.theatreId} AND "isActive" FOR UPDATE`;
     if (!theatre) throw new AppError("That theatre is not in use. Choose another.", 409);
     const near = await tx.operation.findMany({
-      where: { id: except ? { not: except } : undefined, status: { not: "CANCELLED" }, start: { lt: endOf(want), gt: new Date(want.start.getTime() - MAX_MINUTES * 60_000) }, OR: [{ theatreId: want.theatreId }, { patientId: want.patientId }, { surgeonId: want.surgeonId }], patient: { deletedAt: null } },
-      select: { theatreId: true, patientId: true, surgeonId: true, start: true, minutes: true, signOutAt: true },
+      where: { id: except ? { not: except } : undefined, status: { not: "CANCELLED" }, start: { lt: endOf(want), gt: new Date(want.start.getTime() - MAX_MINUTES * 60_000) }, OR: [{ theatreId: want.theatreId }, { patientId: want.patientId }], patient: { deletedAt: null } },
+      select: { theatreId: true, patientId: true, start: true, minutes: true, signOutAt: true },
     });
     // an operation that finished early has given its time back: the patient can return to theatre, and the theatre and the surgeon take the next case
     const clash = near.filter((o) => overlaps(o, want) && !(o.signOutAt && o.signOutAt <= want.start));
-    const until = (o: { start: Date; minutes: number }) => `until ${endOf(o).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`;
-    const room = clash.find((o) => o.theatreId === want.theatreId), same = clash.find((o) => o.patientId === want.patientId), hands = clash.find((o) => o.surgeonId === want.surgeonId);
+    const room = clash.find((o) => o.theatreId === want.theatreId), same = clash.find((o) => o.patientId === want.patientId);
     if (same) throw new AppError(`This patient already has an operation booked at that time (${until(same)}).`, 409);
     if (room) throw new AppError(`${theatre.name} is taken at that time (${until(room)}). Choose a later time or another theatre.`, 409);
-    // shortcut: the surgeon is not held, so two bookings for one surgeon in two theatres made in the same instant can both pass; hold the surgeon's account row when lists are booked by many hands at once
+    // shortcut: the surgeon and the anaesthetist are not held, so two bookings for one of them in two theatres made in the same instant can both pass; hold their account rows when lists are booked by many hands at once
+    // a move keeps the anaesthetist the operation has now, read here, after the patient is held, so a move and a naming go in turn
+    const gasId = except ? (await tx.operation.findUnique({ where: { id: except }, select: { anaesthetistId: true } }))?.anaesthetistId : want.anaesthetistId;
+    const hands = await elsewhere(tx, want.surgeonId, want, except), gas = gasId ? await elsewhere(tx, gasId, want, except) : undefined;
     if (hands) throw new AppError(`The surgeon is in another operation at that time (${until(hands)}).`, 409);
+    if (gas) throw new AppError(`The anaesthetist is in another operation at that time (${until(gas)}).`, 409);
     return write(tx, theatre.name);
   });
 }
 
-async function surgeon(id: string) {
+async function physician(id: string, as: "surgeon" | "anaesthetist") {
   const u = await db.user.findFirst({ where: { id, role: "PHYSICIAN", isActive: true }, select: { id: true, name: true } });
-  if (!u) throw new AppError("Choose a physician with an open account as the surgeon.", 400);
+  if (!u) throw new AppError(`Choose a physician with an open account as the ${as}.`, 400);
   return u;
 }
 
-/** The physicians an operation can be booked for. */
+/** The physicians an operation can be booked for, as surgeon or as anaesthetist. */
 export async function surgeonChoices(actor: Actor) {
   authorize(actor, "theatre:manage");
   return db.user.findMany({ where: { role: "PHYSICIAN", isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } });
@@ -120,16 +133,16 @@ export async function bookOperation(actor: Actor, patientId: string, raw: unknow
   const i = bookInput.parse(raw);
   await assertChartAccess(actor, patientId);
   assertTime(i.start);
-  const who = await surgeon(i.surgeonId);
-  const { row, theatre } = await reserve({ ...i, patientId }, null, async (tx, theatre) => ({
+  const who = await physician(i.surgeonId, "surgeon"), gas = i.anaesthetistId ? await physician(i.anaesthetistId, "anaesthetist") : null;
+  const { row, theatre } = await reserve({ ...i, patientId, anaesthetistId: gas?.id }, null, async (tx, theatre) => ({
     theatre,
-    row: await tx.operation.create({ data: { patientId, theatreId: i.theatreId, procedure: i.procedure, side: i.side, anaesthesia: i.anaesthesia, surgeonId: who.id, surgeonName: who.name, start: i.start, minutes: i.minutes, note: i.note, bookedById: actor.id, bookedByName: actor.name } }),
+    row: await tx.operation.create({ data: { patientId, theatreId: i.theatreId, procedure: i.procedure, side: i.side, anaesthesia: i.anaesthesia, surgeonId: who.id, surgeonName: who.name, anaesthetistId: gas?.id, anaesthetistName: gas?.name, anaesthetistById: gas ? actor.id : null, start: i.start, minutes: i.minutes, note: i.note, bookedById: actor.id, bookedByName: actor.name } }),
   }));
-  await audit(actor, { type: "create", action: "theatre.operation.book", resourceType: "Operation", resourceId: row.id, patientId, detail: `${theatre}, ${clock(i.start)}` });
+  await audit(actor, { type: "create", action: "theatre.operation.book", resourceType: "Operation", resourceId: row.id, patientId, detail: `${theatre}, ${clock(i.start)}${gas ? `, anaesthetist ${gas.name}` : ""}` });
   return row;
 }
 
-const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true } as const;
+const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true } as const;
 /** The operation, after the check that this person may open the patient's chart. Every change below starts with it. */
 async function operationOf(actor: Actor, id: string) {
   const op = await db.operation.findFirst({ where: { id: z.string().parse(id), patient: { deletedAt: null } }, select: OP });
@@ -151,6 +164,43 @@ export async function moveOperation(actor: Actor, id: string, raw: unknown) {
     return theatre;
   });
   await audit(actor, { type: "update", action: "theatre.operation.move", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: `${theatre}, ${clock(i.start)} (was ${clock(op.start)})` });
+}
+
+/**
+ * Name the anaesthetist of an operation, change them, or clear the name. Possible while the operation is booked or under way.
+ * The one named is reminded of an anaesthetic record still owed and, where care-team access is on, is on the patient's team, unless they named themself.
+ */
+export async function setAnaesthetist(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "theatre:manage");
+  const { anaesthetistId } = z.object({ anaesthetistId: optional(60) }).parse(raw);
+  const op = await operationOf(actor, id);
+  if (!canNameAnaesthetist(op)) throw new AppError("The anaesthetist is named while the operation is booked or under way.", 409);
+  // The same name again changes nothing, and who named them stays as it was.
+  // The one case that is a change: a colleague saving the name of someone who had named themself, which makes it a colleague's naming.
+  const confirms = !!op.anaesthetistId && op.anaesthetistById === op.anaesthetistId && actor.id !== op.anaesthetistId;
+  if ((anaesthetistId ?? null) === op.anaesthetistId && !confirms) return;
+  const gas = anaesthetistId ? await physician(anaesthetistId, "anaesthetist") : null;
+  const was = await db.$transaction(async (tx) => {
+    // In turn with a move or the sign in of this operation, which hold the patient too. NO KEY: the first save of a note or record
+    // holds the operation and then needs the patient for its foreign key, so a full lock here could leave the two waiting on each other.
+    await tx.$queryRaw`SELECT id FROM "Patient" WHERE id = ${op.patientId} FOR NO KEY UPDATE`;
+    const now = await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true, start: true, minutes: true, signInAt: true, anaesthetistName: true } });
+    if (!canNameAnaesthetist(now)) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
+    // shortcut: as for the surgeon, the person is not held, so the same person named on two operations in the same instant can pass twice
+    if (gas && now.signInAt) {
+      // under way: the planned hour no longer says where people are, so the question is who is in theatre now
+      // shortcut: someone free now but booked into an operation that starts before this one ends passes, and the sign in checks the patient, not the people; check the people at the sign in when a clinic runs theatres side by side
+      if (await tx.operation.count({ where: { id: { not: op.id }, status: "IN_THEATRE", OR: [{ surgeonId: gas.id }, { anaesthetistId: gas.id }], patient: { deletedAt: null } } })) throw new AppError(`${gas.name} is in another operation that is under way.`, 409);
+    } else if (gas) {
+      const busy = await elsewhere(tx, gas.id, now, op.id);
+      if (busy) throw new AppError(`${gas.name} is in another operation at that time (${until(busy)}).`, 409);
+    }
+    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: { in: ["BOOKED", "IN_THEATRE"] } }, data: { anaesthetistId: gas?.id ?? null, anaesthetistName: gas?.name ?? null, anaesthetistById: gas ? actor.id : null } });
+    if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409); // signed out or called off in this instant: those do not hold the patient
+    return now.anaesthetistName;
+  });
+  // who was named, and who before: the trail explains why each of them could open the chart
+  await audit(actor, { type: "update", action: "theatre.operation.anaesthetist", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: gas && gas.id === op.anaesthetistId ? `${gas.name} (confirmed by a colleague; had named themself)` : `${gas?.name ?? "name cleared"} (was ${was ?? "not named"})` });
 }
 
 /** Call an operation off, with the reason. Possible until the first cut. */
@@ -196,10 +246,10 @@ export async function recordStep(actor: Actor, id: string, raw: unknown) {
 }
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
-const ROW = { id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } } } as const;
+const ROW = { id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } } } as const;
 type Row = Prisma.OperationGetPayload<{ select: typeof ROW }>;
 const shown = ({ opNote, anaesthetic, ...o }: Row, closed: boolean) => ({
-  ...o, closed, next: nextStep(o), canCancel: canCancel(o), canMove: canMove(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
+  ...o, closed, next: nextStep(o), canCancel: canCancel(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
   // a record this person may not open without a reason: who is on the list and when, not what is being done
   ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null } : {}),
 });
@@ -217,13 +267,21 @@ export async function theatreList(actor: Actor, day?: string) {
     where: unsigned, orderBy: { signOutAt: "asc" }, take: 20,
     select: { id: true, patientId: true, procedure: true, start: true, opNote: { select: { signedAt: true } }, patient: { select: { firstName: true, lastName: true, mrn: true } } },
   }) : [];
-  const closed = await closedRecords(actor, [...ops, ...owed].map((o) => o.patientId));
+  // and the operations this person was named the anaesthetist of that have no signed record: finished (a local case owes none unless one was begun), or called off with a draft left
+  const unrecorded = { anaesthetistId: actor.id, patient: { deletedAt: null }, OR: [{ status: "DONE", OR: [{ anaesthetic: { is: { signedAt: null } } }, { anaesthetic: { is: null }, anaesthesia: { notIn: ["LOCAL", "NONE"] } }] }, { status: "CANCELLED", anaesthetic: { is: { signedAt: null } } }] };
+  const records = can(actor, "theatre:note") ? await db.operation.findMany({
+    where: unrecorded, orderBy: { start: "asc" }, take: 20,
+    select: { id: true, patientId: true, procedure: true, start: true, anaesthetic: { select: { signedAt: true } }, patient: { select: { firstName: true, lastName: true, mrn: true } } },
+  }) : [];
+  const closed = await closedRecords(actor, [...ops, ...owed, ...records].map((o) => o.patientId));
   const rooms = await db.theatre.findMany({ where: { OR: [{ isActive: true }, { id: { in: ops.map((o) => o.theatreId) } }] }, orderBy: { name: "asc" }, select: { id: true, name: true, isActive: true } });
   await audit(actor, { type: "read", action: "theatre.list.view", resourceType: "Operation", detail: range.key });
   return {
     day: range,
     owed: owed.length < 20 ? owed.length : await db.operation.count({ where: unsigned }), // the list below shows the 20 oldest
     awaiting: owed.map((o) => ({ id: o.id, patientId: o.patientId, patient: o.patient, start: o.start, drafted: !!o.opNote, procedure: closed.has(o.patientId) ? NOT_SHOWN : o.procedure })),
+    recordsOwed: records.length < 20 ? records.length : await db.operation.count({ where: unrecorded }),
+    recordsAwaiting: records.map((o) => ({ id: o.id, patientId: o.patientId, patient: o.patient, start: o.start, drafted: !!o.anaesthetic, procedure: closed.has(o.patientId) ? NOT_SHOWN : o.procedure })),
     theatres: rooms.map((t) => ({
       ...t,
       operations: ops.filter((o) => o.theatreId === t.id).map(({ patient, ...o }) => ({ ...shown(o, closed.has(o.patientId)), carried: o.start < range.from, patient: { id: patient.id, firstName: patient.firstName, lastName: patient.lastName, mrn: patient.mrn }, bed: patient.admissions[0] && `${patient.admissions[0].bed.ward.name}, bed ${patient.admissions[0].bed.label}` })),

@@ -1,6 +1,7 @@
 // Version 1.18: operating theatre lists. An administrator sets a theatre up, a physician books from the chart, a nurse records the three pauses.
 // Version 1.19: the surgeon writes, signs and adds to the operation note.
 // Version 1.20: the anaesthetic record, and the signed papers of an operation on one printed sheet.
+// Version 1.21: the anaesthetist is named at the booking or from the list, and is reminded of a record still owed.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { as, done, openChart } from "./helpers";
@@ -54,6 +55,13 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(row).toContainText("Repair of inguinal hernia · side: Right · anaesthesia: Spinal or epidural");
   await expect(row).toContainText("booked");
   await expect(row.getByText("Sign in, before anaesthesia")).toBeVisible();
+  // the anaesthetist is named from the list
+  await row.getByText("Name the anaesthetist of Sunita Sharma").click();
+  await row.getByLabel("Anaesthetist", { exact: true }).selectOption({ label: "Dr. Meera Rao" });
+  await row.getByRole("button", { name: "Save anaesthetist" }).click();
+  await expect(row).toContainText("anaesthetist Dr. Meera Rao");
+  await expect(row.getByText("Change the anaesthetist of Sunita Sharma")).toBeVisible();
+  await expect(row.getByLabel("Anaesthetist", { exact: true }).locator("option:checked"), "the box shows who is named now").toHaveText("Dr. Meera Rao");
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record sign in" }).click();
   await expect(row).toContainText("in theatre");
@@ -118,6 +126,9 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(surgeon.getByRole("region", { name: /Operation notes awaiting you/ }), "nothing is owed any more").toHaveCount(0);
   await expect(surgeon.getByRole("region", { name: "Theatre 1" })).toContainText("note signed");
   await expect(surgeon.getByRole("region", { name: "Theatre 1" })).toContainText("no anaesthetic record yet");
+  const recordsOwed = surgeon.getByRole("region", { name: /Anaesthetic records awaiting you/ });
+  await expect(recordsOwed, "the one named as anaesthetist is reminded").toContainText("Sunita Sharma");
+  await expect(recordsOwed.getByRole("link", { name: /Write the record/ })).toBeVisible();
   await openChart(surgeon, "Sharma", "care");
   const record = surgeon.getByRole("group", { name: /Anaesthetic record/ });
   await record.getByText("Write the anaesthetic record").click();
@@ -146,6 +157,7 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   expect(await quality(surgeon)).toEqual({ serious: [], overflow: 0 });
   await surgeon.goto("/theatre");
   await expect(surgeon.getByRole("region", { name: "Theatre 1" })).toContainText("anaesthetic record signed");
+  await expect(surgeon.getByRole("region", { name: /Anaesthetic records awaiting you/ }), "signed: nothing is owed").toHaveCount(0);
   await surgeon.context().close();
 
   // a nurse reads the signed note and cannot add to it
@@ -175,6 +187,7 @@ test("an operation called off after the anaesthetic keeps its anaesthetic record
   await ops.getByLabel("Operation", { exact: true }).fill("Excision of a lipoma");
   await ops.getByLabel("Side").selectOption("LEFT");
   await ops.getByLabel("Anaesthesia").selectOption("GENERAL");
+  await ops.getByLabel(/^Anaesthetist/).selectOption({ label: "Dr. Meera Rao" }); // named at the booking
   await ops.getByLabel("Planned start").fill(`${today}T14:00`);
   await ops.getByLabel("Minutes").fill("30");
   await ops.getByRole("button", { name: "Book operation" }).click();
@@ -186,6 +199,7 @@ test("an operation called off after the anaesthetic keeps its anaesthetic record
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record sign in" }).click();
   await expect(row).toContainText("in theatre");
+  await expect(row).toContainText("anaesthetist Dr. Meera Rao");
   await row.getByText(/Cancel the operation of .*Verma/).click();
   await row.getByLabel("Why it is called off").fill("Pressure fell after induction");
   await row.getByRole("button", { name: "Cancel operation" }).click();

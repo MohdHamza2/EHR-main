@@ -171,6 +171,7 @@ export const createTheatreAction = async (_: S, fd: FormData): Promise<S> => att
 export const setTheatreActiveAction = async (id: string, active: boolean): Promise<S> => attempt((a) => theatre.setTheatreActive(a, id, active), { revalidate: "/theatre" });
 export const bookOperationAction = async (patientId: string, _: S, fd: FormData): Promise<S> => attempt(async (a) => void (await theatre.bookOperation(a, patientId, fields(fd))), { revalidate: care(patientId), message: "Operation booked. It is on the theatre list for that day." });
 export const moveOperationAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.moveOperation(a, id, fields(fd)), { revalidate: "/theatre", message: "Operation moved." });
+export const setAnaesthetistAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.setAnaesthetist(a, id, fields(fd)), { revalidate: "/theatre", message: "Anaesthetist saved." });
 export const cancelOperationAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.cancelOperation(a, id, fields(fd)), { revalidate: "/theatre", message: "Operation cancelled." });
 export const saveOperationNoteAction = async (patientId: string, id: string, _: S, fd: FormData): Promise<ActionState<string>> => {
   const sign = fd.get("intent") === "sign";

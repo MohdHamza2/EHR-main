@@ -86,7 +86,7 @@ async function everything(patientId: string): Promise<Resource[]> {
       statusReason: o.status === "CANCELLED" && o.cancelReason ? { text: o.cancelReason } : undefined,
       bodySite: o.side === "NONE" ? undefined : [{ text: SIDES[o.side as Side] ?? o.side }],
       performedPeriod: { start: (o.timeOutAt ?? o.signInAt)!.toISOString(), end: (o.signOutAt ?? o.cancelledAt)?.toISOString() },
-      performer: [{ actor: { display: o.surgeonName } }], location: { display: o.theatre.name },
+      performer: [{ actor: { display: o.surgeonName } }, ...(o.anaesthetistName ? [{ function: { text: "Anaesthetist" }, actor: { display: o.anaesthetistName } }] : [])], location: { display: o.theatre.name },
       // the operation note and the anaesthetic record, each once signed: a draft is not part of the record
       ...signedDocs(o),
     })),

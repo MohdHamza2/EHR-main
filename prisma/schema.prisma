@@ -1558,6 +1558,9 @@ model Operation {
   anaesthesia String // GENERAL | SPINAL | REGIONAL | LOCAL | SEDATION | NONE
   surgeonId   String
   surgeonName String
+  anaesthetistId   String? // the physician giving the anaesthetic, when one is named
+  anaesthetistName String?
+  anaesthetistById String? // who named them: nobody is put on a care team by naming themself
   start       DateTime // planned
   minutes     Int
   note        String?
@@ -1583,6 +1586,7 @@ model Operation {
   @@index([theatreId, start])
   @@index([patientId, start])
   @@index([surgeonId, start])
+  @@index([anaesthetistId, start])
 }
 
 /// What the surgeon found and did. Written once the operation has begun (after the time out); a draft until signed, then permanent.
