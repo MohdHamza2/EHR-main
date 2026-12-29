@@ -104,10 +104,10 @@ export function ImplantList({ op, who, manage }: { op: Sheet; who: string; manag
               <div><label className="label" htmlFor={`il-${op.id}`}>Lot or batch number</label><input id={`il-${op.id}`} name="lot" required maxLength={80} className="field" /></div>
               <div><label className="label" htmlFor={`is-${op.id}`}>Serial number (if it has one)</label><input id={`is-${op.id}`} name="serial" maxLength={80} className="field" /></div>
               <div><label className="label" htmlFor={`ie-${op.id}`}>Expiry date (if printed)</label><input id={`ie-${op.id}`} name="expiresOn" type="date" className="field" /></div>
-              <div><label className="label" htmlFor={`ig-${op.id}`}>Device identifier (the 14 digits after (01), if the label has them)</label><input id={`ig-${op.id}`} name="deviceId" inputMode="numeric" pattern="\d{14}" maxLength={14} className="field" /></div>
+              <div><label className="label" htmlFor={`ig-${op.id}`}>Device identifier (the 14 digits after (01), if the label has them)</label><input id={`ig-${op.id}`} name="deviceId" inputMode="numeric" pattern="\d{14}" maxLength={80} className="field" /></div>
               <div><label className="label" htmlFor={`ip-${op.id}`}>Where it was placed</label><input id={`ip-${op.id}`} name="site" maxLength={120} className="field" /></div>
             </div>
-            <p className="hint">Scan the pack, or copy these from its sticker. A recall is traced by the maker, the lot and the serial number; the barcode does not say what the implant is or who made it.</p>
+            <p className="hint">Scan the pack into the barcode box, or copy these from its sticker. Enter does not save here: press Record implant. A recall is traced by the maker, the lot and the serial number; the barcode does not say what the implant is or who made it.</p>
           </ActionForm>
         </details>
       )}

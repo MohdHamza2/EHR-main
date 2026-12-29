@@ -15,14 +15,18 @@ export function UdiScan({ id }: { id: string }) {
   const [said, setSaid] = useState<{ text: string; tone: "bad" | "warn" | "plain" } | null>(null);
   useEffect(() => { // once the implant is saved the form is emptied, and so is what was said about the last scan
     const form = box.current?.form, clear = () => setSaid(null);
+    // a scanner aimed at the wrong box types the barcode there and presses Enter: in this form Enter in a box never saves, only the button does
+    const enter = (e: KeyboardEvent) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); };
     form?.addEventListener("reset", clear);
-    return () => form?.removeEventListener("reset", clear);
+    form?.addEventListener("keydown", enter);
+    return () => { form?.removeEventListener("reset", clear); form?.removeEventListener("keydown", enter); };
   }, []);
   const read = (caps = false) => {
     const input = box.current, form = input?.form;
     if (!input || !form) return;
     const u = parseUdi(input.value);
     if (!u.ok) {
+      input.focus();
       input.select(); // the next scan replaces this one instead of being joined to it
       return setSaid({ text: u.error, tone: "bad" });
     }
@@ -33,8 +37,8 @@ export function UdiScan({ id }: { id: string }) {
     input.value = "";
     const kept = !another && BOXES.some((name) => u[name] === null);
     setSaid({
-      text: `${udiWords(u)}${another ? " This is another pack: what was read from the last one was cleared." : kept ? " A box the barcode did not fill is left as it was." : ""}${caps ? " Caps Lock is on, so the scanner's letters may be in the wrong case." : ""} Check every box against the sticker, then say what it is and who made it.`,
-      tone: u.note || caps ? "warn" : "plain",
+      text: `${udiWords(u)}${another ? " This is another pack: the lot, serial number and expiry of the last one were emptied." : kept ? " A box the barcode did not fill is left as it was." : ""}${caps ? " Caps Lock is on, so the scanner's letters may be in the wrong case." : ""} Check every box against the sticker, then say what it is and who made it.`,
+      tone: u.partial || caps ? "warn" : "plain",
     });
   };
   return (

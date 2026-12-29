@@ -54,12 +54,19 @@ describe("the barcode on an implant's pack (GS1)", () => {
     // what cannot be recognised inside a lot is still said: every lot read to the end without a separator carries the warning
     for (const [code, field] of [["1727123110LOT5240REF9", "lot"], ["1727123110LOT591XYZ", "lot"], ["21SN73012", "serial"], ["17271231" + "10LOT7781", "lot"]]) {
       const r = read(`01${G}${code}`);
-      expect(r, code).toMatchObject({ ok: true, partial: false, note: expect.stringContaining("if the sticker's is shorter, correct it") });
+      expect(r, code).toMatchObject({ ok: true, partial: false, note: expect.stringContaining("check that it ends where the sticker's does") });
       expect(r.ok && r[field as "lot" | "serial"], code).toBeTruthy();
     }
     expect(read(`01${G}17271231` + "21SN210" + GS + "10LOT21X"), "a separator was sent, so the parts are as sent").toMatchObject({ lot: "LOT21X", serial: "SN210", note: null });
     expect(read(`01${G}` + "21SN-001" + GS + "10A2101"), "the serial number is already read, so 21 in the lot is only a lot").toMatchObject({ lot: "A2101", serial: "SN-001", note: null });
     expect(read(`01${G}` + "10" + "A".repeat(21))).toEqual({ ok: false, error: expect.stringContaining("did not send the separators") });
+    // a separator at the very start or end says nothing about those between the parts
+    expect(read(GS + `01${G}` + "10LOT778121SN001" + GS)).toMatchObject({ lot: null, serial: null, partial: true });
+    // with separators the parts are given as sent, and what may still be joined to the last one is pointed out
+    expect(read(`01${G}` + "10LOT521SN1" + GS + "240REF9")).toMatchObject({ lot: "LOT521SN1", note: null }); // ended by a separator: it is the lot
+    expect(read(`01${G}` + "240REF9" + GS + "10LOT521SN1")).toMatchObject({ lot: "LOT521SN1", partial: false, note: expect.stringContaining("another part may be joined to the last one") });
+    // another part read to the end without a separator may have swallowed the lot
+    expect(udiWords(read(`01${G}` + "240REF910LOT5") as never)).toContain("Not read: lot, serial number, expiry date.");
   });
 
   it("passes over a part it does not know when separators say where it ends, and says what it could not read", () => {
@@ -77,6 +84,10 @@ describe("the barcode on an implant's pack (GS1)", () => {
     expect(error("010950600013A352")).toMatch(/letter where a digit belongs/);
     expect(error(`01${G}` + GS + "0100614141999996"), "two packs in one scan").toMatch(/two different device identifiers/);
     expect(error(`(01)${G}(10)A1(10)B2`)).toMatch(/two different lots/);
+    expect(error(`(01)${G}(17)271231(17)281231`)).toMatch(/two different expiry dates/);
+    expect(error(`01${G}17271231` + "7003281231" + "1200")).toMatch(/two different expiry dates/);
+    expect(read(`01${G}17271231` + "7003271231" + "1200"), "the same day twice is one day").toMatchObject({ expiresOn: "2027-12-31" });
+    expect(error(`(01)${G}(10)`), "an empty lot is not a lot").toMatch(/does not read as a barcode/);
     expect(error(`01${G}` + "10LOT 5" + GS + "21S1"), "a character no barcode holds: the scanner's settings are wrong").toMatch(/scanner's settings/);
     expect(error("+H123ABC01234567890")).toMatch(/an HIBC barcode/);
     expect(error("=W12345678901234")).toMatch(/an ICCBBA barcode/);

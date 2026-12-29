@@ -46,14 +46,15 @@ function day(v: string, today: Date) {
   return `${year}-${String(mm).padStart(2, "0")}-${String(dd || last).padStart(2, "0")}`;
 }
 
-/** With no separator received, could another part of the barcode be hiding inside this lot or serial number? Only what can be recognised: the other of the two, or a date. */
+/** Could another part of the barcode be hiding inside this lot or serial number, the last thing in it? Only what can be recognised: the other of the two, or a date. */
 function hides(value: string, seen: Set<string>, today: Date) {
   if (["10", "21"].some((ai) => !seen.has(ai) && value.indexOf(ai, 1) > 0 && value.indexOf(ai, 1) < value.length - 2)) return true;
   for (let i = 1; i + 8 <= value.length; i++) if (DATES.includes(value.slice(i, i + 2)) && !seen.has(value.slice(i, i + 2)) && day(value.slice(i + 2, i + 8), today)) return true;
   return false;
 }
 
-type Parts = { pairs: [string, string][]; unsure: boolean; cut: boolean; open: boolean };
+// unsure: the lot and serial number cannot be trusted. open and doubt: they are given, with a warning. cut: something was not read.
+type Parts = { pairs: [string, string][]; unsure: boolean; cut: boolean; open: boolean; doubt: boolean };
 
 /** The parts of a GS1 barcode as [identifier, data] pairs, or why it cannot be read. */
 function parts(s: string, today: Date): Parts | string {
@@ -62,10 +63,11 @@ function parts(s: string, today: Date): Parts | string {
     const re = /\((\d{2,4})\)\s*([^(]*)/g;
     let m: RegExpExecArray | null, end = 0;
     while ((m = re.exec(s)) && m.index === end) { pairs.push([m[1], m[2].trim()]); end = re.lastIndex; }
-    return end === s.length && pairs.length ? { pairs, unsure: false, cut: false, open: false } : `This does not read as a barcode. ${COPY}`;
+    return end === s.length && pairs.length && pairs.every(([, data]) => data) ? { pairs, unsure: false, cut: false, open: false, doubt: false } : `This does not read as a barcode. ${COPY}`;
   }
+  // a scanner either passes the separators on or drops them all: one between two parts shows that it passes them
   const separated = s.includes(GS), seen = new Set<string>();
-  let at = 0, unsure = false, cut = false, open = false;
+  let at = 0, cut = false, last: string | null = null; // last: a lot or serial number that ran to the very end of the barcode
   while (at < s.length) {
     if (s[at] === GS) { at++; continue; }
     const ai = [2, 3, 4].map((n) => s.slice(at, at + n)).find((a) => fixed(a) !== undefined || VARIABLE.has(a));
@@ -87,37 +89,43 @@ function parts(s: string, today: Date): Parts | string {
     } else {
       const stop = s.indexOf(GS, at), data = s.slice(at, stop < 0 ? s.length : stop);
       if (!data || data.length > longest(ai)) return `The scanner did not send the separators inside this barcode, so its parts cannot be told apart. ${COPY}`;
-      if (stop < 0 && !separated && (ai === "10" || ai === "21")) { // read to the very end with no separator anywhere: something may be run together with it
-        open = true;
-        if (hides(data, seen, today)) unsure = true;
+      if (stop < 0) {
+        if (ai === "10" || ai === "21") last = data;
+        else if (!separated) cut = true; // another part read to the end with no separator: a lot or serial number may be lost inside it
       }
       pairs.push([ai, data]);
       at += data.length;
     }
   }
-  return pairs.length ? { pairs, unsure, cut, open } : `This does not read as a GS1 barcode, the kind whose numbers start (01). ${COPY}`;
+  if (!pairs.length) return `This does not read as a GS1 barcode, the kind whose numbers start (01). ${COPY}`;
+  // nothing marks where the last part ends. With no separator at all, what may hide inside it is not guessed at; with separators, it is only pointed out.
+  const hidden = last !== null && hides(last, seen, today);
+  return { pairs, cut, unsure: hidden && !separated, open: last !== null && !separated, doubt: hidden && separated };
 }
 
 /** What the barcode on a pack says: the device identifier, the lot, the serial number and the expiry date. Anything it does not carry is null. */
 export function parseUdi(text: string, today = new Date()): Udi {
   // a separator arrives as the character itself, as the sign the box shows for it, or as the ↔ some scanners type for it
-  const s = text.trim().replace(/[\u241d\u2194]|<GS>/gi, GS).replace(/^\][A-Za-z]\d/, "").trim();
+  // one at the very start or end says nothing about those between the parts
+  const s = text.trim().replace(/[\u241d\u2194]|<GS>/gi, GS).replace(/^\][A-Za-z]\d/, "").replace(/^[\u001d\s]+|[\u001d\s]+$/g, "");
   if (!s) return { ok: false, error: "Scan or paste the barcode first." };
   if (s[0] in OTHER_KINDS) return { ok: false, error: `This is ${OTHER_KINDS[s[0]]} barcode. This reader knows only the GS1 kind, whose numbers start (01). ${COPY}` };
   const read = parts(s, today);
   if (typeof read === "string") return { ok: false, error: read };
   const all = (ai: string) => [...new Set(read.pairs.filter(([a]) => a === ai).map(([, d]) => d))];
-  for (const [ai, what] of [["01", "device identifiers"], ["10", "lots"], ["21", "serial numbers"]]) if (all(ai).length > 1) return { ok: false, error: `This holds two different ${what}. Scan one barcode at a time.` };
-  const [deviceId = null] = all("01"), [date = all("7003")[0]?.slice(0, 6)] = all("17");
+  const dates = [...new Set([...all("17"), ...all("7003").map((d) => d.slice(0, 6))])]; // an expiry may be given with its time
+  for (const [n, what] of [[all("01").length, "device identifiers"], [all("10").length, "lots"], [all("21").length, "serial numbers"], [dates.length, "expiry dates"]] as const) if (n > 1) return { ok: false, error: `This holds two different ${what}. Scan one barcode at a time.` };
+  const [deviceId = null] = all("01"), [date] = dates;
   if (deviceId && !gtinValid(deviceId)) return { ok: false, error: "The device identifier in this barcode has a wrong digit. Scan it again." };
   const expiresOn = date ? day(date, today) : null;
   if (date && !expiresOn) return { ok: false, error: "The expiry date in this barcode is not a day in the calendar. Scan it again." };
   const [lot = null] = read.unsure ? [] : all("10"), [serial = null] = read.unsure ? [] : all("21");
-  if ([lot, serial].some((v) => v && !CHARACTERS.test(v))) return { ok: false, error: `The lot or serial number came through with a character a barcode cannot hold, so the scanner's settings do not suit this computer. ${COPY}` };
+  if ([lot, serial].some((v) => v && !CHARACTERS.test(v))) return { ok: false, error: `The lot or serial number has a character a barcode cannot hold, such as a space. If it was scanned, the scanner's settings do not suit this computer. ${COPY}` };
   if (!deviceId && !lot && !serial && !expiresOn && !read.unsure) return { ok: false, error: `This barcode carries no device identifier, lot, serial number or expiry date. ${COPY}` };
   const note = [
-    read.unsure ? "The scanner sent no separator, so the lot and the serial number may be run together: type those two from the sticker."
-      : read.open ? "The scanner sent no separator, so something else may be joined to the end of the lot or serial number: if the sticker's is shorter, correct it." : null,
+    read.unsure ? "No separator came with this barcode, and the lot or serial number may have another part run together with it: type those two from the sticker."
+      : read.open ? "No separator came with this barcode, as when the lot is its last part: check that it ends where the sticker's does."
+      : read.doubt ? "Check that the lot and serial number end where the sticker's do: another part may be joined to the last one." : null,
     read.cut ? "Part of the barcode was not understood and was left out." : null,
     !date && all("15").length ? "It gives a best-before date, not an expiry date: copy the expiry from the sticker if it has one." : null,
   ].filter(Boolean).join(" ") || null;

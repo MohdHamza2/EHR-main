@@ -326,12 +326,21 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await implants.getByRole("button", { name: "Read barcode" }).click();
   await expect(implants.getByText(/device identifier in this barcode has a wrong digit/)).toBeVisible();
   await expect(lot).toHaveValue("AB21");
-  // with everything else filled in, Enter in the barcode box still reads and does not save
-  await implants.getByLabel("What it is").fill("Titanium plate, 6 holes");
-  await implants.getByLabel("Maker").fill("Plateco");
-  await scan.fill("(17)301231(10)LOT-5521(21)PL-0042"); // the label's second barcode: it fills what it holds and leaves the device identifier
+  // the failed scan is selected, so the next one replaces it: the label's second barcode, which fills what it holds and leaves the device identifier
+  await scan.pressSequentially("(17)301231(10)LOT-5521(21)PL-0042");
   await scan.press("Enter");
   await expect(implants.getByText(/Not in it: device identifier\. A box the barcode did not fill is left as it was\./)).toBeVisible();
+  await expect(lot).toHaveValue("LOT-5521");
+  // with everything needed filled in, Enter in a box does not save: not in the barcode box, and not in the lot box a scanner was aimed at by mistake
+  await implants.getByLabel("What it is").fill("Titanium plate, 6 holes");
+  await implants.getByLabel("Maker").fill("Plateco");
+  await scan.fill("(01)00614141999996(10)OTHER"); // another pack: nothing of the last one stays
+  await scan.press("Enter");
+  await expect(implants.getByText(/This is another pack/)).toBeVisible();
+  await expect(implants.getByLabel(/^Serial number/)).toHaveValue("");
+  await lot.press("Enter");
+  await scan.fill("(01)09506000134352(17)301231(10)LOT-5521(21)PL-0042"); // as printed beside the barcode
+  await scan.press("Enter");
   await expect(lot).toHaveValue("LOT-5521");
   await expect(implants.getByLabel(/^Serial number/)).toHaveValue("PL-0042");
   await expect(implants.getByLabel(/^Expiry date/)).toHaveValue("2030-12-31");
