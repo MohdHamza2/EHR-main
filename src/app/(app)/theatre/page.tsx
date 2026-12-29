@@ -3,9 +3,9 @@ import { authorize, can, requireUser } from "@/lib/auth/session";
 import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill, type Tone } from "@/components/tone";
-import { cancelOperationAction, createTheatreAction, moveOperationAction, operationStepAction, setTheatreActiveAction } from "@/app/actions";
+import { cancelOperationAction, createTheatreAction, moveOperationAction, operationStepAction, setAnaesthetistAction, setTheatreActiveAction } from "@/app/actions";
 import { ANAESTHESIA, OP_STATUS, SIDES, STEPS, type Anaesthesia, type Side, needsAnaesthetist } from "@/lib/theatre";
-import { theatreList, theatres } from "@/server/theatre";
+import { surgeonChoices, theatreList, theatres } from "@/server/theatre";
 
 export const metadata = { title: "Theatre" };
 const TONE: Record<string, Tone> = { BOOKED: "slate", IN_THEATRE: "blue", DONE: "green", CANCELLED: "amber" };
@@ -17,6 +17,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
   const { day } = await searchParams;
   const [list, setup] = await Promise.all([can(actor, "theatre:read") ? theatreList(actor, day) : null, can(actor, "wards:manage") ? theatres(actor) : null]);
   const manage = can(actor, "theatre:manage");
+  const physicians = manage && list ? await surgeonChoices(actor) : [];
   const rooms = list?.theatres.filter((t) => t.isActive) ?? [];
 
   return (
@@ -35,6 +36,21 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
               <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="min-w-0 break-words"><span className="font-medium">{o.patient.firstName} {o.patient.lastName}</span> <span className="hint">· {o.patient.mrn}</span> · {o.procedure} · {formatDate(o.start)}</span>
                 <Link href={`/patients/${o.patientId}?tab=care#ops`} className={link}>{o.drafted ? "Continue the draft" : "Write the note"}<span className="sr-only"> for {o.patient.firstName} {o.patient.lastName}</span></Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {list && list.recordsAwaiting.length > 0 && (
+        <section className="panel space-y-2" aria-labelledby="owed-records">
+          <h2 id="owed-records">Anaesthetic records awaiting you ({list.recordsOwed})</h2>
+          <p className="hint">Operations you were named the anaesthetist of that are finished, or were called off with a draft left, and have no signed record, oldest first.{list.recordsOwed > list.recordsAwaiting.length ? ` The ${list.recordsAwaiting.length} oldest are shown.` : ""}</p>
+          <ul className="divide-y text-sm">
+            {list.recordsAwaiting.map((o) => (
+              <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span className="min-w-0 break-words"><span className="font-medium">{o.patient.firstName} {o.patient.lastName}</span> <span className="hint">· {o.patient.mrn}</span> · {o.procedure} · {formatDate(o.start)}</span>
+                <Link href={`/patients/${o.patientId}?tab=care#ops`} className={link}>{o.drafted ? "Continue the draft" : "Write the record"}<span className="sr-only"> for {o.patient.firstName} {o.patient.lastName}</span></Link>
               </li>
             ))}
           </ul>
@@ -66,7 +82,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                           <Pill tone={TONE[o.status] ?? "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill>
                         </span>
                       </div>
-                      <p className="break-words text-sm"><span className="font-medium">{o.procedure}</span>{o.side ? ` · side: ${SIDES[o.side as Side] ?? o.side}` : ""}{o.anaesthesia ? ` · anaesthesia: ${ANAESTHESIA[o.anaesthesia as Anaesthesia] ?? o.anaesthesia}` : ""} · surgeon {o.surgeonName}</p>
+                      <p className="break-words text-sm"><span className="font-medium">{o.procedure}</span>{o.side ? ` · side: ${SIDES[o.side as Side] ?? o.side}` : ""}{o.anaesthesia ? ` · anaesthesia: ${ANAESTHESIA[o.anaesthesia as Anaesthesia] ?? o.anaesthesia}` : ""} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}</p>
                       {o.note && <p className="hint whitespace-pre-wrap break-words">{o.note}</p>}
                       {o.signInAt && <p className="hint">Sign in {formatTime(o.signInAt)} by {o.signInByName}{o.timeOutAt ? ` · time out ${formatTime(o.timeOutAt)} by ${o.timeOutByName}` : ""}{o.signOutAt ? ` · sign out ${formatTime(o.signOutAt)} by ${o.signOutByName}` : ""}</p>}
                       {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}</p>}
@@ -80,6 +96,14 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                               <p className="break-words font-semibold">{o.patient.firstName} {o.patient.lastName} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side}</p>
                               <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="confirmed" required className="mt-1" /><span>{STEPS[o.next].confirm}<span className="sr-only"> ({o.patient.firstName} {o.patient.lastName})</span></span></label>
                             </ActionForm>
+                          )}
+                          {o.canName && (
+                            <details>
+                              <summary className="cursor-pointer text-sm font-medium text-primary">{o.anaesthetistName ? "Change" : "Name"} the anaesthetist of {o.patient.firstName} {o.patient.lastName}</summary>
+                              <ActionForm action={setAnaesthetistAction.bind(null, o.id)} submit="Save anaesthetist" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
+                                <div><label className="label" htmlFor={`gas-${o.id}`}>Anaesthetist</label><select id={`gas-${o.id}`} name="anaesthetistId" defaultValue={o.anaesthetistId ?? ""} className="field"><option value="">Not named</option>{physicians.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></div>
+                              </ActionForm>
+                            </details>
                           )}
                           {o.canMove && rooms.length > 0 && (
                             <details>

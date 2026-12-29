@@ -589,7 +589,7 @@ async function CareTab({ chart, actor }: TabProps) {
             <ul className="divide-y text-sm">
               {operations.map((o) => (
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                  <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}</span>
+                  <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}</span>
                   <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link>{(o.noteState === "SIGNED" || o.recordState === "SIGNED") && <Link href={`/theatre/operation/${o.id}`} className="font-medium text-primary hover:underline">Print<span className="sr-only"> the signed papers of {o.procedure}</span></Link>}</span>
                   {o.noteState && (
                     <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`Operation note, ${o.procedure}`}>
@@ -676,6 +676,7 @@ async function CareTab({ chart, actor }: TabProps) {
                 <div><label className="label" htmlFor="op-start">Planned start</label><input id="op-start" name="start" type="datetime-local" required className="field" /></div>
                 <div><label className="label" htmlFor="op-minutes">Minutes</label><input id="op-minutes" name="minutes" type="number" min={10} max={720} required defaultValue={60} className="field" /></div>
               </div>
+              <div><label className="label" htmlFor="op-anaesthetist">Anaesthetist <span className="hint">(optional)</span></label><select id="op-anaesthetist" name="anaesthetistId" defaultValue="" className="field"><option value="">Not named yet</option>{surgeons.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select><p className="hint">The one named is reminded of the anaesthetic record. It can also be done from the theatre list.</p></div>
               <div><label className="label" htmlFor="op-note">Note for the theatre <span className="hint">(optional)</span></label><input id="op-note" name="note" maxLength={500} className="field" placeholder="Latex allergy; needs the image intensifier" /><p className="hint">The side and the anaesthesia are chosen each time; nothing is filled in for you.</p></div>
             </ActionForm>
           ))}
