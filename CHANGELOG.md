@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.21.0 (29 December 2026): the anaesthetist of an operation
+
+### Added
+
+- **The anaesthetist is named.** When an operation is booked on the chart a physician can be named as its anaesthetist. A nurse or physician can also name, change or clear the anaesthetist from the theatre list, while the operation is booked or under way.
+- **Nobody is in two operations at once.** A person cannot be the surgeon of one operation and the anaesthetist of another at the same time, or the anaesthetist of two. One person may be both in the same operation (a local case). For an operation already under way the question asked is who is in theatre now, not the planned hour.
+- **A reminder of records owed.** The Theatre page lists, for the anaesthetist who was named, their finished operations with no signed anaesthetic record, oldest first, and any called off with a draft left. A local case owes none unless one was begun.
+- **Shown where the surgeon is shown:** on the chart, on each row of the theatre list, on the printed sheet and in the record export (FHIR `Procedure` performer).
+- **In the audit trail.** A naming says who was named and who was named before; a booking says whom it named. The patient sees it in their access history.
+
+### Changed
+
+- **Care-team access (only where the clinic has turned it on).** The anaesthetist named on an operation is on the patient's care team from 30 days before the planned day until 7 days after the sign out, or after the operation is called off following the sign in. Someone who named themself is not on the team by that; a colleague saving the same name makes it count. Both numbers are our choice, not a standard.
+- **A move is refused when the operation's anaesthetist is in another operation at the new time,** as it already was for the surgeon.
+
+### Not in this change
+
+- **No anaesthetist's own list or rota:** the name is on the operation, nothing more.
+- **Any physician can be named;** the system holds no record of who is trained to give an anaesthetic.
+- **The name cannot be changed once the operation has finished or been called off.** A record written by someone else still carries its author's name.
+- **Two namings of the same person made in the same instant can both pass** (marked as a shortcut, as for the surgeon).
+- **An operation left signed in and never signed out** keeps its people from being named on another operation that is under way, until it is signed out.
+- **At the sign in the people are not checked, only the patient.** Someone named on an operation under way who is booked into another that starts before it ends is not refused (marked as a shortcut).
+
 ## 1.20.0 (29 December 2026): the anaesthetic record, and the signed papers of an operation on one printed sheet
 
 ### Added
