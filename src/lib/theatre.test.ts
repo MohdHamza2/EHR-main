@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asaLabel, canCancel, canMove, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
+import { asaLabel, canCancel, canMove, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -51,6 +51,9 @@ describe("theatre times", () => {
     expect(noteReady({ findings: "Indirect sac", performed: "ok" })).toBe(false);
   });
 
+  it("lets the anaesthetist be named while an operation is booked or under way, and not once it has ended", () => {
+    expect(["BOOKED", "IN_THEATRE", "DONE", "CANCELLED"].map((status) => canNameAnaesthetist({ status }))).toEqual([true, true, false, false]);
+  });
   it("opens the anaesthetic record at the sign in, keeps it for an operation then called off, and lets it be signed once the patient has left theatre and it says what was given", () => {
     expect(canRecord({ signInAt: null })).toBe(false);
     expect(canRecord({ signInAt: at(8) })).toBe(true);
