@@ -209,10 +209,11 @@ export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
   const { reason, inError } = z.object({ reason: z.string().trim().min(5, "Say why the operation is called off").max(300), inError: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()) }).parse(raw);
   const op = await operationOf(actor, id);
+  const mistake = inError && !op.signInAt; // after the sign in the patient was there: the portal shows no such cancellation, so the tick means nothing
   if (!canCancel(op)) throw new AppError(op.status === "IN_THEATRE" ? "The operation has started, so it is finished with the sign out. Write what happened in the notes." : "This operation is already finished or cancelled.", 409);
-  const { count } = await db.operation.updateMany({ where: { id: op.id, OR: [{ status: "BOOKED" }, { status: "IN_THEATRE", timeOutAt: null }] }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledByName: actor.name, cancelReason: reason, bookedInError: inError } });
+  const { count } = await db.operation.updateMany({ where: { id: op.id, OR: [{ status: "BOOKED" }, { status: "IN_THEATRE", timeOutAt: null }] }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledByName: actor.name, cancelReason: reason, bookedInError: mistake } });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
-  await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: inError ? "booked by mistake" : undefined });
+  await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: mistake ? "booked by mistake" : undefined });
 }
 
 const stepInput = z.object({ step: z.enum(STEP_KEYS), confirmed: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()), counts: z.string().max(10).optional() });
@@ -385,12 +386,13 @@ export async function implantRegister(actor: Actor, raw: unknown) {
 }
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
-const ROW = { id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } }, counts: { orderBy: { at: "asc" }, select: COUNT }, implants: { orderBy: { at: "asc" }, select: IMPLANT } } as const;
+// shortcut: the "booked by mistake" tick cannot be changed once the operation is cancelled; staff see it on the list and the chart. Add a correction step if clinics tick it wrongly.
+const ROW = { bookedInError: true, id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } }, counts: { orderBy: { at: "asc" }, select: COUNT }, implants: { orderBy: { at: "asc" }, select: IMPLANT } } as const;
 type Row = Prisma.OperationGetPayload<{ select: typeof ROW }>;
 const shown = ({ opNote, anaesthetic, counts, implants, ...o }: Row, closed: boolean) => ({
   ...o, closed, canCount: canCount(o), canImplant: canImplant(o), count: countState(closed ? [] : counts), counts: closed ? [] : counts, implants: closed ? [] : implants.map((m) => ({ ...m, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start) })), next: nextStep(o), canCancel: canCancel(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
   // a record this person may not open without a reason: who is on the list and when, not what is being done
-  ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null } : {}),
+  ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null, bookedInError: false } : {}),
 });
 
 /** One day's list, theatre by theatre, in the order the operations are planned. */

@@ -8,6 +8,7 @@ import { dayRange } from "@/lib/theatre";
 import { breakGlass, NOT_SHOWN, onTeams, setRestricted } from "@/server/access";
 import * as deaths from "@/server/deaths";
 import { fhirEverything } from "@/server/fhir";
+import * as portal from "@/server/portal";
 import * as theatre from "@/server/theatre";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
@@ -270,6 +271,16 @@ describe("the patient's own coming operations", () => {
     await theatre.cancelOperation(nurse, wrong.id, { reason: "Booked on the wrong chart", inError: "on" });
     expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([soon.id, later.id]);
     expect((await db.auditEvent.findMany({ where: { action: "theatre.operation.cancel", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["booked by mistake", null].sort());
+    // the patient's own access history says why a booking they never saw was cancelled; staff see the tick on the list
+    expect((await portal.accessLog(lata)).filter((e) => e.action === "theatre.operation.cancel").map((e) => e.reason).sort()).toEqual(["booked by mistake", null].sort());
+    const listed = (await theatre.theatreList(nurse, dayOf(at(9, 12)))).theatres.flatMap((t) => t.operations).find((o) => o.id === wrong.id);
+    expect(listed?.bookedInError).toBe(true);
+    // the tick means nothing once the patient has been signed in: it is not stored
+    const begun = await book(14);
+    await db.operation.update({ where: { id: begun.id }, data: { status: "IN_THEATRE", signInAt: new Date() } });
+    await theatre.cancelOperation(nurse, begun.id, { reason: "Pressure fell after induction", inError: "on" });
+    expect((await db.operation.findUniqueOrThrow({ where: { id: begun.id } })).bookedInError).toBe(false);
+    await db.operation.update({ where: { id: begun.id }, data: { start: at(9, -5) } });
     // an archived record shows nothing
     await db.patient.update({ where: { id: person.id }, data: { deletedAt: new Date() } });
     try { expect(await theatre.ownComingOperations(lata)).toEqual([]); } finally { await db.patient.update({ where: { id: person.id }, data: { deletedAt: null } }); }
