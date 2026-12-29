@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.24.0 (30 December 2026): an implant's barcode is read, not typed
+
+### Added
+
+- **A barcode box in the implant form.** A nurse scans the pack's barcode (or pastes the numbers printed beside it) and presses Enter. The device identifier, the lot, the serial number and the expiry date are filled in for her to check against the sticker. Nothing is saved until she presses Record implant. What the implant is and who made it are still typed: the barcode does not say.
+- **It reads the GS1 kind,** the one whose numbers start (01), following the GS1 General Specifications: the device identifier with its check digit, the lot, the serial number, the expiry date (also when given with a time), and the rule for the century of a two-digit year. An HIBC or ICCBBA barcode is named as such and the nurse is told to copy from the sticker.
+- **It does not guess.** A scanner that does not pass on the separator between the parts of a barcode leaves no way to tell where the lot ends. Then a lot or serial number that may have another part run together with it is left empty, to be typed; one that merely ends the barcode is filled in with a line saying to check where it ends. A device identifier with a wrong digit, two different lots, or a character no barcode holds is refused with the reason.
+- **A label with two barcodes** is read one after the other: each fills what it holds. A different device identifier is another pack, and nothing of the last one stays.
+- **The device identifier is kept** with the implant (a new column) and shown on the chart, the printed operation sheet, the patient's implant card, the register and the record export. The register is searched by it too. Of a record closed to the reader it is not shown, and it does not find one: it says what the implant is.
+- **The same pack twice** is refused by device identifier and serial number, whatever the spelling of the maker.
+
+### Changed
+
+- **In the implant form, Enter in a box no longer saves;** only the Record implant button does. A scanner ends with Enter, and one aimed at the wrong box would otherwise record its barcode as a lot.
+- **A lot or serial number that is a whole barcode** (it begins with a device identifier that checks) is refused by the server.
+
+### Before a clinic relies on a scanner
+
+Nobody here had a scanner. The reader was tested on barcode text, and in a browser with a scanner's keystrokes imitated. On the clinic's own scanner and computer, check once:
+
+- Scan a pack that has both a lot and a serial number, and see that the two boxes hold what the sticker says. If they come out empty with a line about "no separator", switch on the scanner's setting that sends control characters (the separator arrives as Ctrl+]).
+- Keyboard layout as the scanner expects (usually US), Caps Lock off, and Enter as the only suffix.
+- A square (2D) barcode needs a scanner that reads images.
+
+### Not in this change
+
+- **No camera scanning** from a phone or webcam, and no barcode printed on the implant card.
+- **No lookup of the device identifier** in a public device database (GUDID, EUDAMED), so the maker, model and MRI conditions are not filled in.
+- **HIBC and ICCBBA barcodes are not read.**
+- **With a scanner that drops separators,** about one numeric lot in twenty is left to be typed although nothing was wrong with it. That is the price of not guessing.
+
 ## 1.23.0 (29 December 2026): the patient's implant card
 
 ### Added
