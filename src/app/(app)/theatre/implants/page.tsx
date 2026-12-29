@@ -19,7 +19,7 @@ export default async function ImplantRegisterPage({ searchParams }: { searchPara
         <p className="hint">Every implant recorded at an operation. Search by lot, serial number, device identifier, maker or kind to find who received it, for a recall or a safety notice. <Link href="/theatre" className={link}>Back to the theatre list</Link></p>
       </header>
       <form method="get" className="panel flex flex-wrap items-end gap-2" role="search">
-        <div className="min-w-0 flex-1"><label className="label" htmlFor="implant-q">Lot, serial number, maker or kind of implant</label><input id="implant-q" name="q" defaultValue={q} required minLength={2} maxLength={80} className="field" /></div>
+        <div className="min-w-0 flex-1"><label className="label" htmlFor="implant-q">Lot, serial number, device identifier, maker or kind of implant</label><input id="implant-q" name="q" defaultValue={q} required minLength={2} maxLength={80} className="field" /></div>
         <Button type="submit" variant="outline">Search</Button>
       </form>
       {q.length >= 2 && (

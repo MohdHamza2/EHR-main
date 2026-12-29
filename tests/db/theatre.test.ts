@@ -883,15 +883,21 @@ describe("the count sheet and the implants of an operation", () => {
   it("keeps the device identifier of a scanned pack: checked, searched, on the card and in the export, and never shown of a closed record", async () => {
     const G = "09506000134352"; // a sample number from GS1's demonstration range
     const plate = { description: "Locking plate", manufacturer: "Plateco", lot: "PL-90", serial: "PX-1" };
-    await expect(theatre.recordImplant(nurse(), op, { ...plate, deviceId: "09506000134353" }), "one digit wrong").rejects.toThrow(/does not check/);
+    await expect(theatre.recordImplant(nurse(), op, { ...plate, deviceId: "09506000134353" }), "one digit wrong").rejects.toThrow(/has a wrong digit/);
     await expect(theatre.recordImplant(nurse(), op, { ...plate, deviceId: "9506000134352" })).rejects.toThrow(/14 digits/);
+    // a scanner aimed at the lot box types the whole barcode and presses Enter
+    await expect(theatre.recordImplant(nurse(), op, { ...plate, lot: `01${G}17301231` + "10PL-90" })).rejects.toThrow(/whole barcode, not the lot/);
+    await expect(theatre.recordImplant(nurse(), op, { ...plate, serial: `(01)${G}(21)PX-1` })).rejects.toThrow(/whole barcode, not the serial number/);
     await expect(theatre.recordImplant(nurse(), op, { ...plate, deviceId: "(01)09506000134352" })).rejects.toThrow(/14 digits/);
     expect(await db.operationImplant.count({ where: { lot: "PL-90" } }), "nothing was saved").toBe(0);
     await theatre.recordImplant(nurse(), op, { ...plate, deviceId: ` ${G} ` });
     await theatre.recordImplant(nurse(), op, { ...plate, serial: "PX-2", deviceId: "" }); // a pack with no barcode: typed from the sticker as before
     expect((await row(p, op)).implants.filter((m) => m.lot === "PL-90").map((m) => [m.serial, m.deviceId])).toEqual([["PX-1", G], ["PX-2", null]]);
+    // the same pack under a maker spelt another way is still the same pack
+    await expect(theatre.recordImplant(nurse(), other, { ...plate, manufacturer: "Plateco Ltd", lot: "PL-91", deviceId: G })).rejects.toThrow(/device identifier and serial number is already recorded/);
+    await theatre.recordImplant(nurse(), other, { ...plate, manufacturer: "Plateco Ltd", lot: "PL-91", serial: "PX-3", deviceId: G }); // another serial number of the same model
 
-    expect((await theatre.implantRegister(nurse(), G)).rows.map((m) => [m.serial, m.deviceId]), "a recall by model").toEqual([["PX-1", G]]);
+    expect((await theatre.implantRegister(nurse(), G)).rows.map((m) => [m.serial, m.deviceId]).sort(), "a recall by model").toEqual([["PX-1", G], ["PX-3", G]]);
     expect((await theatre.implantCard(nurse(), p)).implants.filter((m) => m.lot === "PL-90").map((m) => m.deviceId).sort()).toEqual([G, null].sort());
     const [procedure] = (await fhirEverything(cutter, p, "Procedure")).entry.map((e) => e.resource as unknown as { focalDevice: { manipulated: { display: string } }[] });
     expect(procedure.focalDevice.map((f) => f.manipulated.display).filter((d) => d.includes("PL-90"))).toEqual([`Locking plate; Plateco; device identifier (GTIN) ${G}; lot PL-90; serial PX-1`, "Locking plate; Plateco; lot PL-90; serial PX-2"]);
@@ -899,7 +905,7 @@ describe("the count sheet and the implants of an operation", () => {
     // a device identifier says what the implant is: it does not find a closed record, and is not shown of one found by its lot
     await db.patient.update({ where: { id: p }, data: { restricted: true } });
     try {
-      expect((await theatre.implantRegister(cutter, G)).rows).toEqual([]);
+      expect((await theatre.implantRegister(cutter, G)).rows.map((m) => m.patientId), "only the record that is open").toEqual([q]);
       const byLot = (await theatre.implantRegister(cutter, "pl-90")).rows;
       expect(byLot.map((m) => [m.closed, m.serial, m.deviceId, m.description])).toEqual([[true, "PX-1", null, NOT_SHOWN], [true, "PX-2", null, NOT_SHOWN]]);
     } finally { await db.patient.update({ where: { id: p }, data: { restricted: false } }); }
