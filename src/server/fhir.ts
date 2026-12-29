@@ -88,7 +88,7 @@ async function everything(patientId: string): Promise<Resource[]> {
       performedPeriod: { start: (o.timeOutAt ?? o.signInAt)!.toISOString(), end: (o.signOutAt ?? o.cancelledAt)?.toISOString() },
       performer: [{ actor: { display: o.surgeonName } }, ...(o.anaesthetistName ? [{ function: { text: "Anaesthetist" }, actor: { display: o.anaesthetistName } }] : [])], location: { display: o.theatre.name },
       // what was left in the patient: the maker, lot and serial number are what a recall is traced by
-      focalDevice: o.implants.length ? o.implants.map((m) => ({ action: { text: "Implanted" }, manipulated: { display: `${m.description}${m.site ? ` (${m.site})` : ""}; ${m.manufacturer}; lot ${m.lot}${m.serial ? `; serial ${m.serial}` : ""}${m.expiresOn ? `; expiry ${m.expiresOn.toISOString().slice(0, 10)}` : ""}` } })) : undefined,
+      focalDevice: o.implants.length ? o.implants.map((m) => ({ action: { text: "Implanted" }, manipulated: { display: `${m.description}${m.site ? ` (${m.site})` : ""}; ${m.manufacturer}${m.deviceId ? `; device identifier (GTIN) ${m.deviceId}` : ""}; lot ${m.lot}${m.serial ? `; serial ${m.serial}` : ""}${m.expiresOn ? `; expiry ${m.expiresOn.toISOString().slice(0, 10)}` : ""}` } })) : undefined,
       // the operation note and the anaesthetic record, each once signed: a draft is not part of the record
       ...signedDocs(o),
     })),

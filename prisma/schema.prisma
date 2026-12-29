@@ -1706,6 +1706,7 @@ model OperationImplant {
   description  String
   manufacturer String
   lot          String
+  deviceId     String? // the GTIN from the pack's barcode (the device identifier of its UDI), when it was scanned or typed
   serial       String?
   expiresOn    DateTime? @db.Date
   site         String?

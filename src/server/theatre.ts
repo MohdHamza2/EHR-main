@@ -8,6 +8,7 @@ import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
 import { ANAESTHESIA, canCancel, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 
 const HOUR = 3_600_000;
@@ -303,12 +304,15 @@ export async function voidCount(actor: Actor, countId: string, raw: unknown) {
 }
 
 // ─── Implants ────────────────────────────────────────────────────────────────
-const IMPLANT = { id: true, description: true, manufacturer: true, lot: true, serial: true, expiresOn: true, site: true, byName: true, at: true, voidedAt: true, voidedByName: true, voidReason: true } as const;
+const IMPLANT = { id: true, description: true, manufacturer: true, deviceId: true, lot: true, serial: true, expiresOn: true, site: true, byName: true, at: true, voidedAt: true, voidedByName: true, voidReason: true } as const;
 const implantInput = z.object({
   description: z.string().trim().min(3, "Say what the implant is").max(200),
   manufacturer: z.string().trim().min(2, "Give the maker").max(120),
-  lot: z.string().trim().min(1, "Give the lot or batch number").max(80),
-  serial: optional(80),
+  // a scanner aimed at the wrong box types the whole barcode into it and presses Enter: that is not a lot
+  lot: z.string().trim().min(1, "Give the lot or batch number").max(80).refine((v) => !looksLikeBarcode(v), "This is the whole barcode, not the lot. Scan it into the barcode box, or type only the lot"),
+  serial: optional(80).refine((v) => !v || !looksLikeBarcode(v), "This is the whole barcode, not the serial number. Scan it into the barcode box, or type only the serial number"),
+  // the GTIN of the pack's barcode: 14 digits, the last one checking the others, so a mistyped one is refused
+  deviceId: z.preprocess((v) => (typeof v === "string" && !v.trim() ? undefined : v), z.string().trim().regex(/^\d{14}$/, "The device identifier is the 14 digits after (01) on the label").refine(gtinValid, "That device identifier has a wrong digit. Scan the barcode again, or leave it empty").optional()),
   expiresOn: z.preprocess((v) => (v === "" || v == null ? undefined : v), z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Give the expiry date as a day").optional()),
   site: optional(120),
 });
@@ -329,6 +333,10 @@ export async function recordImplant(actor: Actor, id: string, raw: unknown) {
       // a serial number belongs to one implant: a second one is a sticker read twice, or put on the wrong record. Two saves of the same sticker go in turn.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${[i.manufacturer, i.lot, i.serial].join("|").toLowerCase()}))`;
       if (await tx.operationImplant.count({ where: { voidedAt: null, operation: { patient: { deletedAt: null } }, manufacturer: same(i.manufacturer), lot: same(i.lot), serial: same(i.serial) } })) throw new AppError("An implant with this maker, lot and serial number is already recorded. A serial number belongs to one implant: check the sticker.", 409);
+      if (i.deviceId) { // the maker is typed and may be spelt two ways; the device identifier is not
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${[i.deviceId, i.serial].join("|").toLowerCase()}))`;
+        if (await tx.operationImplant.count({ where: { voidedAt: null, operation: { patient: { deletedAt: null } }, deviceId: i.deviceId, serial: same(i.serial) } })) throw new AppError("An implant with this device identifier and serial number is already recorded. A serial number belongs to one implant: check the sticker.", 409);
+      }
     }
     return tx.operationImplant.create({ data: { operationId: op.id, ...i, expiresOn, byId: actor.id, byName: actor.name }, select: { id: true } });
   });
@@ -355,7 +363,7 @@ export async function implantRegister(actor: Actor, raw: unknown) {
   authorize(actor, "theatre:read");
   const q = z.string().trim().max(80).catch("").parse(raw ?? "");
   if (q.length < 2) return { q, rows: [], more: false, archived: 0 };
-  const has = { contains: like(q), mode: "insensitive" as const }, match = [{ lot: has }, { serial: has }, { manufacturer: has }, { description: has }];
+  const has = { contains: like(q), mode: "insensitive" as const }, match = [{ lot: has }, { serial: has }, { deviceId: has }, { manufacturer: has }, { description: has }];
   const found = await db.operationImplant.findMany({
     where: { voidedAt: null, operation: { patient: { deletedAt: null } }, OR: match },
     orderBy: { operation: { start: "desc" } }, take: 501, // closed records are dropped below, so more is read than is shown
@@ -366,7 +374,7 @@ export async function implantRegister(actor: Actor, raw: unknown) {
   const all = found.filter((m) => !closed.has(m.operation.patientId) || (low.length >= 4 && (m.lot.toLowerCase() === low || m.serial?.toLowerCase() === low))) // four characters at least: a short number is too easy to guess
     .map(({ operation: o, ...m }) => {
     const shut = closed.has(o.patientId);
-    return { ...m, ...(shut ? { description: NOT_SHOWN, manufacturer: NOT_SHOWN, site: null, expiresOn: null } : {}), closed: shut, expired: !shut && implantExpired(m.expiresOn, o.signInAt ?? o.start), operationId: o.id, start: o.start, patientId: o.patientId, patient: o.patient };
+    return { ...m, ...(shut ? { description: NOT_SHOWN, manufacturer: NOT_SHOWN, deviceId: null, site: null, expiresOn: null } : {}), closed: shut, expired: !shut && implantExpired(m.expiresOn, o.signInAt ?? o.start), operationId: o.id, start: o.start, patientId: o.patientId, patient: o.patient };
   });
   const rows = all.slice(0, 100), more = all.length > 100 || found.length > 500;
   // a recall is the one search where a patient in an archived record still matters: they are counted, not listed
@@ -565,7 +573,7 @@ async function implantsOf(patientId: string, finished = false) {
   const rows = await db.operationImplant.findMany({
     where: { voidedAt: null, operation: { patientId, ...(finished && { status: "DONE" }) } },
     orderBy: [{ operation: { timeOutAt: "desc" } }, { at: "asc" }],
-    select: { id: true, description: true, manufacturer: true, lot: true, serial: true, site: true, at: true, operation: { select: { procedure: true, side: true, surgeonName: true, timeOutAt: true } } },
+    select: { id: true, description: true, manufacturer: true, deviceId: true, lot: true, serial: true, site: true, at: true, operation: { select: { procedure: true, side: true, surgeonName: true, timeOutAt: true } } },
   });
   // an implant is recorded only from the first cut on, so the time out is the day it went in
   return { patientId, patient, implants: rows.map(({ operation: o, at, ...m }) => ({ ...m, placedOn: o.timeOutAt ?? at, procedure: o.procedure, side: o.side, surgeonName: o.surgeonName })) };

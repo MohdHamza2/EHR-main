@@ -59,7 +59,7 @@ export function OperationSheet({ op }: { op: Awaited<ReturnType<typeof operation
       ) : <p className="hint text-sm">The anaesthetic record is not signed yet and is not printed.</p>}
       {implants.length > 0 && (
         <SheetSection title="Implants">
-          <ul className="space-y-1">{implants.map((m) => <li key={m.id} className="break-words"><span className="font-medium">{m.description}</span>{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.expiresOn ? ` · expiry ${formatDate(dateOnly(m.expiresOn), "d MMM yyyy")}${implantExpired(m.expiresOn, op.signInAt ?? op.start) ? " (past its expiry date when placed)" : ""}` : ""}</li>)}</ul>
+          <ul className="space-y-1">{implants.map((m) => <li key={m.id} className="break-words"><span className="font-medium">{m.description}</span>{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.deviceId ? ` · device identifier ${m.deviceId}` : ""}{m.expiresOn ? ` · expiry ${formatDate(dateOnly(m.expiresOn), "d MMM yyyy")}${implantExpired(m.expiresOn, op.signInAt ?? op.start) ? " (past its expiry date when placed)" : ""}` : ""}</li>)}</ul>
         </SheetSection>
       )}
       {counts.length > 0 && (

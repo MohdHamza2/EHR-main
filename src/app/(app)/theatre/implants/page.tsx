@@ -16,10 +16,10 @@ export default async function ImplantRegisterPage({ searchParams }: { searchPara
     <div className="mx-auto max-w-5xl space-y-4">
       <header>
         <h1>Implant register</h1>
-        <p className="hint">Every implant recorded at an operation. Search by lot, serial number, maker or kind to find who received it, for a recall or a safety notice. <Link href="/theatre" className={link}>Back to the theatre list</Link></p>
+        <p className="hint">Every implant recorded at an operation. Search by lot, serial number, device identifier, maker or kind to find who received it, for a recall or a safety notice. <Link href="/theatre" className={link}>Back to the theatre list</Link></p>
       </header>
       <form method="get" className="panel flex flex-wrap items-end gap-2" role="search">
-        <div className="min-w-0 flex-1"><label className="label" htmlFor="implant-q">Lot, serial number, maker or kind of implant</label><input id="implant-q" name="q" defaultValue={q} required minLength={2} maxLength={80} className="field" /></div>
+        <div className="min-w-0 flex-1"><label className="label" htmlFor="implant-q">Lot, serial number, device identifier, maker or kind of implant</label><input id="implant-q" name="q" defaultValue={q} required minLength={2} maxLength={80} className="field" /></div>
         <Button type="submit" variant="outline">Search</Button>
       </form>
       {q.length >= 2 && (
@@ -33,7 +33,7 @@ export default async function ImplantRegisterPage({ searchParams }: { searchPara
               {rows.map((m) => (
                 <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span className="min-w-0 break-words">
-                    <span className="font-medium">{m.patient.firstName} {m.patient.lastName}</span> <span className="hint">· {m.patient.mrn}</span> · {formatDate(m.start)} · {m.description}{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.expiresOn ? ` · expiry ${formatDate(dateOnly(m.expiresOn))}` : ""}
+                    <span className="font-medium">{m.patient.firstName} {m.patient.lastName}</span> <span className="hint">· {m.patient.mrn}</span> · {formatDate(m.start)} · {m.description}{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.deviceId ? ` · device identifier ${m.deviceId}` : ""}{m.expiresOn ? ` · expiry ${formatDate(dateOnly(m.expiresOn))}` : ""}
                     {m.expired && <> <Pill tone="red">past its expiry date when placed</Pill></>}
                   </span>
                   <Link href={m.closed ? `/patients/${m.patientId}` : `/patients/${m.patientId}?tab=care#ops`} className={link}>{m.closed ? "Open chart, with a reason" : "Open chart"}<span className="sr-only">, {m.patient.firstName} {m.patient.lastName}</span></Link>

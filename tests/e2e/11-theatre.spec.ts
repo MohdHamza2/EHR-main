@@ -123,7 +123,7 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(nurse.getByRole("group", { name: /Operation note/ })).toContainText("No operation note yet");
   // the register: who received this lot
   await nurse.goto("/theatre/implants");
-  await nurse.getByLabel("Lot, serial number, maker or kind of implant").fill("lot-7781");
+  await nurse.getByLabel("Lot, serial number, device identifier, maker or kind of implant").fill("lot-7781");
   await nurse.getByRole("button", { name: "Search" }).click();
   const found = nurse.getByRole("region", { name: /1 found for/ });
   await expect(found).toContainText("Sunita Sharma");
@@ -314,12 +314,43 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await row.getByRole("button", { name: "Record time out" }).click();
   const implants = row.getByRole("group", { name: "Implants, Asha Verma" });
   await implants.getByText("Record an implant of Asha Verma").click();
+  // Version 1.24: the pack's barcode is read into the form; reading it saves nothing
+  const scan = implants.getByLabel(/^Barcode on the pack/), lot = implants.getByLabel("Lot or batch number");
+  await scan.pressSequentially("010950600013435210AB21"); // as a scanner types it, with its separator as Ctrl+]
+  await scan.press("Control+]");
+  await scan.pressSequentially("21S-9");
+  await scan.press("Enter");
+  await expect(implants.getByText(/Read from the barcode: device identifier 09506000134352, lot AB21, serial number S-9\. Not in it: expiry date\./)).toBeVisible();
+  await expect(lot).toHaveValue("AB21");
+  await scan.fill("(01)09506000134353(10)WRONG"); // a digit misread: said, and nothing changed
+  await implants.getByRole("button", { name: "Read barcode" }).click();
+  await expect(implants.getByText(/device identifier in this barcode has a wrong digit/)).toBeVisible();
+  await expect(lot).toHaveValue("AB21");
+  // the failed scan is selected, so the next one replaces it: the label's second barcode, which fills what it holds and leaves the device identifier
+  await scan.pressSequentially("(17)301231(10)LOT-5521(21)PL-0042");
+  await scan.press("Enter");
+  await expect(implants.getByText(/Not in it: device identifier\. A box the barcode did not fill is left as it was\./)).toBeVisible();
+  await expect(lot).toHaveValue("LOT-5521");
+  // with everything needed filled in, Enter in a box does not save: not in the barcode box, and not in the lot box a scanner was aimed at by mistake
   await implants.getByLabel("What it is").fill("Titanium plate, 6 holes");
   await implants.getByLabel("Maker").fill("Plateco");
-  await implants.getByLabel("Lot or batch number").fill("LOT-5521");
+  await scan.fill("(01)00614141999996(10)OTHER"); // another pack: nothing of the last one stays
+  await scan.press("Enter");
+  await expect(implants.getByText(/This is another pack/)).toBeVisible();
+  await expect(implants.getByLabel(/^Serial number/)).toHaveValue("");
+  await lot.press("Enter");
+  await scan.fill("(01)09506000134352(17)301231(10)LOT-5521(21)PL-0042"); // as printed beside the barcode
+  await scan.press("Enter");
+  await expect(lot).toHaveValue("LOT-5521");
+  await expect(implants.getByLabel(/^Serial number/)).toHaveValue("PL-0042");
+  await expect(implants.getByLabel(/^Expiry date/)).toHaveValue("2030-12-31");
+  await expect(implants.getByLabel(/^Device identifier/)).toHaveValue("09506000134352");
+  await expect(implants.getByText("None recorded.")).toBeVisible(); // not saved yet
   await implants.getByLabel("Where it was placed").fill("Left ankle");
+  await nurse.screenshot({ path: "test-results/evidence/implant-barcode.png", fullPage: true });
+  expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
   await implants.getByRole("button", { name: "Record implant" }).click();
-  await expect(implants).toContainText("lot LOT-5521");
+  await expect(implants).toContainText("lot LOT-5521 · serial PL-0042 · device identifier 09506000134352");
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record sign out" }).click();
   await expect(row).toContainText("done");
@@ -330,7 +361,7 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await openChart(nurse, "Verma", "care");
   await nurse.getByRole("link", { name: "Print the implant card" }).click();
   const card = nurse.getByRole("article", { name: "Implant card" });
-  for (const text of ["Asha Verma", "Titanium plate, 6 holes", "Plateco", "LOT-5521", "Left ankle", "Fixation of a fractured ankle, left", "Dr. Meera Rao"]) await expect(card).toContainText(text);
+  for (const text of ["Asha Verma", "Titanium plate, 6 holes", "Plateco", "LOT-5521", "PL-0042", "09506000134352", "Left ankle", "Fixation of a fractured ankle, left", "Dr. Meera Rao"]) await expect(card).toContainText(text);
   await nurse.screenshot({ path: "test-results/evidence/implant-card.png", fullPage: true });
   expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
   await nurse.context().close();
@@ -343,7 +374,7 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await asha.screenshot({ path: "test-results/evidence/portal-implants.png", fullPage: true });
   await mine.getByRole("link", { name: "Open my implant card" }).click();
   const own = asha.getByRole("article", { name: "Implant card" });
-  for (const text of ["Asha Verma", "LOT-5521", "Not recorded", "It does not say whether a scan", "Only implants placed and recorded at this clinic are listed"]) await expect(own).toContainText(text);
+  for (const text of ["Asha Verma", "LOT-5521", "PL-0042", "09506000134352", "It does not say whether a scan", "Only implants placed and recorded at this clinic are listed"]) await expect(own).toContainText(text);
   await asha.screenshot({ path: "test-results/evidence/portal-implant-card.png", fullPage: true });
   expect(await quality(asha)).toEqual({ serious: [], overflow: 0 });
   await asha.goto("/portal/access"); // that the clinic printed it is in her own trail

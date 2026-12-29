@@ -1,5 +1,6 @@
 // The count sheet and the implants of one operation. Shown on the theatre list (with the forms) and on the chart (to read).
 import { ActionForm } from "@/components/action-form";
+import { UdiScan } from "@/components/chart/udi-scan";
 import { Callout, Pill } from "@/components/tone";
 import { recordCountAction, recordImplantAction, voidCountAction, voidImplantAction } from "@/app/actions";
 import { COUNT_ITEMS, COUNT_KINDS, countWords, dateOnly, type CountItem, type CountKind, type countState } from "@/lib/theatre";
@@ -7,7 +8,7 @@ import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 
 type Struck = { voidedAt: Date | null; voidedByName: string | null; voidReason: string | null };
 type Count = Struck & { id: string; kind: string; swabs: number; sharps: number; instruments: number; withName: string; note: string | null; byName: string; at: Date };
-type Implant = Struck & { id: string; description: string; manufacturer: string; lot: string; serial: string | null; expiresOn: Date | null; site: string | null; byName: string; at: Date; expired: boolean };
+type Implant = Struck & { id: string; description: string; manufacturer: string; deviceId: string | null; lot: string; serial: string | null; expiresOn: Date | null; site: string | null; byName: string; at: Date; expired: boolean };
 type Sheet = { id: string; canCount: boolean; canImplant: boolean; count: ReturnType<typeof countState>; counts: Count[]; implants: Implant[] };
 
 const ITEMS = Object.keys(COUNT_ITEMS) as CountItem[];
@@ -77,7 +78,7 @@ export function ImplantList({ op, who, manage }: { op: Sheet; who: string; manag
         <ul className="space-y-1 text-sm">
           {op.implants.map((m) => (
             <li key={m.id} className="break-words">
-              <span className={m.voidedAt ? "text-muted-foreground line-through" : undefined}><span className="font-medium">{m.description}</span>{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.expiresOn ? ` · expiry ${formatDate(dateOnly(m.expiresOn))}` : ""}</span>
+              <span className={m.voidedAt ? "text-muted-foreground line-through" : undefined}><span className="font-medium">{m.description}</span>{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.deviceId ? ` · device identifier ${m.deviceId}` : ""}{m.expiresOn ? ` · expiry ${formatDate(dateOnly(m.expiresOn))}` : ""}</span>
               {m.expired && !m.voidedAt && <> <Pill tone="red">past its expiry date when placed</Pill></>}
               <span className="hint"> · recorded {formatDateTime(m.at)} by {m.byName}{m.voidedAt ? ` · withdrawn by ${m.voidedByName}: ${m.voidReason}` : ""}</span>
               {manage && !m.voidedAt && (
@@ -96,15 +97,17 @@ export function ImplantList({ op, who, manage }: { op: Sheet; who: string; manag
         <details className="no-print">
           <summary className={summary}>Record an implant of {who}</summary>
           <ActionForm action={recordImplantAction.bind(null, op.id)} submit="Record implant" variant="outline" className="mt-2 space-y-2">
+            <UdiScan id={`ib-${op.id}`} />
             <div className="grid gap-2 sm:grid-cols-2">
               <div><label className="label" htmlFor={`id-${op.id}`}>What it is</label><input id={`id-${op.id}`} name="description" required minLength={3} maxLength={200} className="field" placeholder="Polypropylene mesh 15 × 10 cm" /></div>
               <div><label className="label" htmlFor={`im-${op.id}`}>Maker</label><input id={`im-${op.id}`} name="manufacturer" required minLength={2} maxLength={120} className="field" /></div>
               <div><label className="label" htmlFor={`il-${op.id}`}>Lot or batch number</label><input id={`il-${op.id}`} name="lot" required maxLength={80} className="field" /></div>
               <div><label className="label" htmlFor={`is-${op.id}`}>Serial number (if it has one)</label><input id={`is-${op.id}`} name="serial" maxLength={80} className="field" /></div>
               <div><label className="label" htmlFor={`ie-${op.id}`}>Expiry date (if printed)</label><input id={`ie-${op.id}`} name="expiresOn" type="date" className="field" /></div>
+              <div><label className="label" htmlFor={`ig-${op.id}`}>Device identifier (the 14 digits after (01), if the label has them)</label><input id={`ig-${op.id}`} name="deviceId" inputMode="numeric" pattern="\d{14}" maxLength={80} className="field" /></div>
               <div><label className="label" htmlFor={`ip-${op.id}`}>Where it was placed</label><input id={`ip-${op.id}`} name="site" maxLength={120} className="field" /></div>
             </div>
-            <p className="hint">Copy these from the sticker on the pack. A recall is traced by the maker, the lot and the serial number.</p>
+            <p className="hint">Scan the pack into the barcode box, or copy these from its sticker. Enter does not save here: press Record implant. A recall is traced by the maker, the lot and the serial number; the barcode does not say what the implant is or who made it.</p>
           </ActionForm>
         </details>
       )}
