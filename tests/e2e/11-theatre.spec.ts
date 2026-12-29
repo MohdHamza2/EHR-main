@@ -276,3 +276,74 @@ test("an operation called off after the anaesthetic keeps its anaesthetic record
   await doctor.screenshot({ path: "test-results/evidence/operation-sheet-called-off.png", fullPage: true });
   await doctor.context().close();
 });
+
+// Version 1.23: the patient's implant card, printed by the clinic and opened by the patient on the portal.
+test("an implant goes on a card the clinic prints and the patient opens on the portal", async ({ browser }) => {
+  const doctor = await as(browser, "doctor");
+  await doctor.goto("/theatre");
+  const previous = new URL((await doctor.getByRole("link", { name: "← Previous" }).getAttribute("href"))!, "http://x").searchParams.get("day")!;
+  const today = new Date(new Date(`${previous}T00:00:00Z`).getTime() + 86_400_000).toISOString().slice(0, 10);
+  await openChart(doctor, "Verma", "care");
+  const ops = doctor.getByRole("region", { name: "Operations" });
+  await expect(ops.getByRole("link", { name: "Print the implant card" }), "no implant yet: no card").toHaveCount(0);
+  await ops.getByLabel("Operation", { exact: true }).fill("Fixation of a fractured ankle");
+  await ops.getByLabel("Side").selectOption("LEFT");
+  await ops.getByLabel("Anaesthesia").selectOption("LOCAL");
+  await ops.getByLabel("Planned start").fill(`${today}T16:00`);
+  await ops.getByLabel("Minutes").fill("30");
+  await ops.getByRole("button", { name: "Book operation" }).click();
+  await done(doctor, /Operation booked/);
+  await doctor.context().close();
+
+  const nurse = await as(browser, "nurse");
+  await nurse.goto("/theatre");
+  const row = nurse.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Fixation of a fractured ankle" });
+  await row.getByRole("checkbox").check();
+  await row.getByRole("button", { name: "Record sign in" }).click();
+  await expect(row).toContainText("in theatre");
+  await row.getByRole("checkbox").check();
+  await row.getByRole("button", { name: "Record time out" }).click();
+  const implants = row.getByRole("group", { name: "Implants, Asha Verma" });
+  await implants.getByText("Record an implant of Asha Verma").click();
+  await implants.getByLabel("What it is").fill("Titanium plate, 6 holes");
+  await implants.getByLabel("Maker").fill("Plateco");
+  await implants.getByLabel("Lot or batch number").fill("LOT-5521");
+  await implants.getByLabel("Where it was placed").fill("Left ankle");
+  await implants.getByRole("button", { name: "Record implant" }).click();
+  await expect(implants).toContainText("lot LOT-5521");
+  await row.getByRole("checkbox").check();
+  await row.getByRole("button", { name: "Record sign out" }).click();
+  await expect(row).toContainText("done");
+
+  // the clinic's card, from the chart
+  await openChart(nurse, "Verma", "care");
+  await nurse.getByRole("link", { name: "Print the implant card" }).click();
+  const card = nurse.getByRole("article", { name: "Implant card" });
+  for (const text of ["Asha Verma", "Titanium plate, 6 holes", "Plateco", "LOT-5521", "Left ankle", "Fixation of a fractured ankle, left", "Dr. Meera Rao"]) await expect(card).toContainText(text);
+  await nurse.screenshot({ path: "test-results/evidence/implant-card.png", fullPage: true });
+  expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
+  await nurse.context().close();
+
+  // the patient's own, on the portal
+  const asha = await as(browser, "asha");
+  await asha.goto("/portal");
+  const mine = asha.getByRole("region", { name: "My implants" });
+  await expect(mine).toContainText("Titanium plate, 6 holes (Left ankle) · placed on");
+  await asha.screenshot({ path: "test-results/evidence/portal-implants.png", fullPage: true });
+  await mine.getByRole("link", { name: "Open my implant card" }).click();
+  const own = asha.getByRole("article", { name: "Implant card" });
+  for (const text of ["Asha Verma", "LOT-5521", "Not recorded", "It does not say whether a scan"]) await expect(own).toContainText(text);
+  await asha.screenshot({ path: "test-results/evidence/portal-implant-card.png", fullPage: true });
+  expect(await quality(asha)).toEqual({ serious: [], overflow: 0 });
+  await asha.goto("/portal/access"); // that the clinic printed it is in her own trail
+  await expect(asha.getByText("Opened your implant card to print").first()).toBeVisible();
+  await asha.context().close();
+
+  // a patient with no implant is told so, and has no section for it
+  const other = await as(browser, "farhan");
+  await other.goto("/portal/implants");
+  await expect(other.getByText("No implant is recorded for you at this clinic.")).toBeVisible();
+  await other.goto("/portal");
+  await expect(other.getByRole("region", { name: "My implants" })).toHaveCount(0);
+  await other.context().close();
+});
