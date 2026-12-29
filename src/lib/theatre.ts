@@ -71,19 +71,24 @@ export const canCount = (op: { status: string }) => op.status === "IN_THEATRE";
 export const canImplant = (op: { timeOutAt: Date | null }) => !!op.timeOutAt;
 
 /**
- * Where the counts of an operation stand. Struck-out counts are left out.
- * NONE: nothing counted, so counts do not apply. OPEN: counting has begun and no closing count follows the last thing added.
+ * Where the counts of an operation stand. Struck-out counts are left out of the sums.
+ * NONE: nothing counted, so counts do not apply. OPEN: counting has begun and a closing count is still owed.
  * AGREES / DIFFERS: the latest closing count against the first count plus everything added.
+ * A closing count stands only if it was taken after everything it is compared with was settled: after the first count, after
+ * the last thing added, and after the last strike-out. So a count that does not agree cannot be made to agree, or to vanish,
+ * by striking rows out: the team counts again.
  */
 export function countState(rows: CountRow[]) {
   const live = rows.filter((r) => !r.voidedAt).sort((a, b) => a.at.getTime() - b.at.getTime());
   const first = live.find((r) => r.kind === "FIRST");
-  if (!live.length) return { state: "NONE" as const, expected: null, differences: [] };
+  // every row struck out: counts do not apply, unless a closing count was ever taken
+  if (!live.length) return { state: rows.some((r) => r.kind === "CLOSING") ? ("OPEN" as const) : ("NONE" as const), expected: null, differences: [] };
   if (!first) return { state: "OPEN" as const, expected: null, differences: [] }; // the first count was struck out: it is entered again
   const added = live.filter((r) => r.kind === "ADDED");
   const expected = Object.fromEntries(ITEMS.map((k) => [k, first[k] + added.reduce((n, r) => n + r[k], 0)])) as Tally;
   const closing = live.filter((r) => r.kind === "CLOSING").at(-1);
-  if (!closing || added.some((r) => r.at > closing.at)) return { state: "OPEN" as const, expected, differences: [] };
+  const settled = Math.max(first.at.getTime(), ...added.map((r) => r.at.getTime()), ...rows.map((r) => r.voidedAt?.getTime() ?? 0));
+  if (!closing || closing.at.getTime() <= settled) return { state: "OPEN" as const, expected, differences: [] };
   const differences = ITEMS.filter((k) => closing[k] !== expected[k]).map((k) => ({ item: k, expected: expected[k], found: closing[k] }));
   return { state: differences.length ? ("DIFFERS" as const) : ("AGREES" as const), expected, differences };
 }
@@ -94,6 +99,8 @@ export const countWords = (differences: { item: CountItem; expected: number; fou
 /** What the person signing out says about the counts when the closing count does not agree. */
 export const SIGN_OUT_DIFFERS = "The closing count does not agree. The surgeon has been told, and what was done is written with the count. Any specimen is labelled";
 
+/** A day kept as a date (read back as midnight UTC), as a moment that is that same day on any clock. For showing it. */
+export const dateOnly = (d: Date) => new Date(`${d.toISOString().slice(0, 10)}T12:00:00`);
 /** An implant past its expiry date on the day it went in. It is still recorded, and shown as such. */
 export const implantExpired = (expiresOn: Date | null, placed: Date) => !!expiresOn && expiresOn.toISOString().slice(0, 10) < dayOf(placed);
 

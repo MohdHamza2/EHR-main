@@ -93,6 +93,14 @@ describe("the counts and implants of an operation", () => {
     expect(countState([row("CLOSING", 12, 15, 5, 20), ...rows]).state).toBe("AGREES");
     expect(countState([row("FIRST", 9, 99, 4, 20, true), row("FIRST", 9, 10, 4, 20), row("CLOSING", 11, 10, 4, 20)]).state).toBe("AGREES");
     expect(countState([row("FIRST", 9, 10, 4, 20), row("CLOSING", 11, 10, 4, 20, true)]).state).toBe("OPEN");
+    // striking a row out after the closing count does not change the verdict: the team counts again
+    const struck = (r: ReturnType<typeof row>, h: number) => ({ ...r, voidedAt: at(h) });
+    expect(countState([row("FIRST", 9, 10, 0, 0), struck(row("ADDED", 10, 1, 0, 0), 12), row("CLOSING", 11, 10, 0, 0)]).state, "an addition struck out to make it agree").toBe("OPEN");
+    expect(countState([struck(row("FIRST", 9, 10, 0, 0), 12), row("FIRST", 13, 9, 0, 0), row("CLOSING", 11, 9, 0, 0)]).state, "the first count entered again to match").toBe("OPEN");
+    expect(countState([struck(row("FIRST", 9, 10, 0, 0), 12), struck(row("CLOSING", 11, 9, 0, 0), 12)]).state, "everything struck out after a closing count").toBe("OPEN");
+    expect(countState([struck(row("FIRST", 9, 10, 0, 0), 12), struck(row("ADDED", 10, 1, 0, 0), 12)]).state, "struck out before any closing count: counts do not apply").toBe("NONE");
+    expect(countState([row("FIRST", 9, 10, 0, 0), struck(row("CLOSING", 11, 9, 0, 0), 12), row("CLOSING", 13, 10, 0, 0)]).state).toBe("AGREES");
+    expect(countState([row("FIRST", 9, 10, 0, 0), row("CLOSING", 11, 9, 0, 0), struck(row("CLOSING", 12, 10, 0, 0), 13)]).state, "the earlier closing count does not come back").toBe("OPEN");
     expect(countWords([{ item: "sharps", expected: 5, found: 3 }, { item: "sharps", expected: 5, found: 4 }])).toBe("2 needles and blades missing, 1 needle or blade missing");
   });
 

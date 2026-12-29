@@ -92,7 +92,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                       {o.closed ? (o.next && <p className="text-sm"><Link href={`/patients/${o.patient.id}`} className={link}>Open chart, with a reason</Link></p>) : manage && (
                         <div className="no-print space-y-2">
                           {o.next === "SIGN_IN" && list.day.future && <p className="hint">The sign in is recorded on the day of the operation.</p>}
-                          {o.next === "SIGN_OUT" && o.count.state === "OPEN" && <p className="hint">Write down the closing count before the sign out. If the counts were started by mistake, strike them out.</p>}
+                          {o.next === "SIGN_OUT" && o.count.state === "OPEN" && <p className="hint">Write down the closing count before the sign out. A count struck out or added to after the closing count means counting again.</p>}
                           {o.next && !(o.next === "SIGN_IN" && list.day.future) && !(o.next === "SIGN_OUT" && o.count.state === "OPEN") && (
                             // keyed by the pause: the "Recorded." of one pause must not stay on screen under the next
                             <ActionForm key={`${o.next}-${o.count.state}`} action={operationStepAction.bind(null, o.id, o.next)} submit={`Record ${STEPS[o.next].label.toLowerCase()}`} variant="outline" className="space-y-2 rounded-md border p-3">

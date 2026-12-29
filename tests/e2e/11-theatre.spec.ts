@@ -82,7 +82,7 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   };
   await tally(10, 4, 20);
   await expect(counts).toContainText("First count, before the first cut: 10 swabs, 4 needles and blades, 20 instruments");
-  await expect(counts).toContainText("closing count not written down");
+  await expect(counts).toContainText("closing count owed");
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record time out" }).click();
   await expect(row.getByText("Cancel the operation of Sunita Sharma"), "after the first cut it is finished, not cancelled").toHaveCount(0);
@@ -120,6 +120,7 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(nurse.getByRole("region", { name: "Operations" }).getByRole("listitem").first()).toContainText("done");
   await expect(nurse.getByRole("group", { name: /Count sheet/ })).toContainText("counts agree");
   await expect(nurse.getByRole("group", { name: /Implants/ })).toContainText("lot LOT-7781");
+  await expect(nurse.getByRole("group", { name: /Operation note/ })).toContainText("No operation note yet");
   // the register: who received this lot
   await nurse.goto("/theatre/implants");
   await nurse.getByLabel("Lot, serial number, maker or kind of implant").fill("lot-7781");
@@ -129,7 +130,6 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(found).toContainText("Polypropylene mesh 15 x 10 cm (Right groin) · Meshco · lot LOT-7781");
   await nurse.screenshot({ path: "test-results/evidence/implant-register.png", fullPage: true });
   expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
-  await expect(nurse.getByRole("group", { name: /Operation note/ })).toContainText("No operation note yet");
   await nurse.context().close();
 
   // the surgeon is reminded on the theatre page, writes the note on the chart, saves a draft, signs it and adds to it

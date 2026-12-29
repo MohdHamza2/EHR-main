@@ -660,6 +660,8 @@ describe("the count sheet and the implants of an operation", () => {
     await expect(theatre.recordCount(nurse(), op, count("ADDED", 5, 0, 0))).rejects.toThrow(/first count before anything else/);
     await expect(theatre.recordCount(nurse(), op, count("FIRST", 10, 4, 20, { withName: "" })), "two people count").rejects.toThrow(/who counted with you/);
     await expect(theatre.recordCount(nurse(), op, count("FIRST", -1, 4, 20))).rejects.toThrow();
+    for (const blank of ["", " ", "1e2", "ten"]) await expect(theatre.recordCount(nurse(), op, { ...count("FIRST", 10, 4, 20), swabs: blank }), "a blank box is not a zero").rejects.toThrow(/as a number/);
+    await expect(theatre.recordCount(nurse(), op, count("FIRST", 10, 4, 20, { withName: nurse().name.toUpperCase() })), "the second person is someone else").rejects.toThrow(/two people/);
     await theatre.recordCount(nurse(), op, count("FIRST", 10, 4, 20));
     await expect(theatre.recordCount(nurse(), op, count("FIRST", 10, 4, 20))).rejects.toThrow(/already written down/);
     await theatre.recordStep(nurse(), op, tick("TIME_OUT"));
@@ -688,8 +690,11 @@ describe("the count sheet and the implants of an operation", () => {
     await theatre.voidCount(nurse(), last.id, { reason: "Entered on the wrong sheet" });
     await expect(theatre.voidCount(nurse(), last.id, { reason: "Entered on the wrong sheet" })).rejects.toThrow(/already struck out/);
     const sheet = await row(p, op);
-    expect(sheet.count.state).toBe("DIFFERS");
+    expect(sheet.count.state, "the earlier closing count does not come back: the team counts again").toBe("OPEN");
     expect(sheet.counts.at(-1)).toMatchObject({ voidedByName: nurse().name, voidReason: "Entered on the wrong sheet", byName: nurse().name, withName: "Sister Mary" });
+    await expect(theatre.recordStep(nurse(), op, { ...tick("SIGN_OUT"), counts: "DIFFERS" })).rejects.toThrow(/closing count before the sign out/);
+    await theatre.recordCount(nurse(), op, count("CLOSING", 14, 5, 20, { note: "Counted again: one swab still missing; X-ray clear" }));
+    expect((await row(p, op)).count.state).toBe("DIFFERS");
 
     // signed out knowing it, and the trail says so
     await theatre.recordStep(nurse(), op, { ...tick("SIGN_OUT"), counts: "DIFFERS" });
@@ -713,10 +718,36 @@ describe("the count sheet and the implants of an operation", () => {
     expect((await row(q, other)).count.state).toBe("NONE");
   });
 
+  it("does not let a count that disagrees be made to agree, or to vanish, by striking rows out", async () => {
+    const state = async () => (await row(q, other)).count.state;
+    const strike = async (pick: (c: { kind: string; voidedAt: Date | null }) => boolean) => { for (const c of (await row(q, other)).counts.filter((c) => !c.voidedAt && pick(c))) await theatre.voidCount(nurse(), c.id, { reason: "Entered wrongly" }); };
+    await theatre.recordCount(nurse(), other, count("FIRST", 5, 2, 10));
+    await theatre.recordCount(nurse(), other, count("ADDED", 1, 0, 0));
+    await theatre.recordCount(nurse(), other, count("CLOSING", 5, 2, 10, { note: "Surgeon told; searching" }));
+    expect(await state()).toBe("DIFFERS");
+    // the addition is struck out: the sums now match, but that closing count was taken before the sheet changed
+    await strike((c) => c.kind === "ADDED");
+    expect(await state()).toBe("OPEN");
+    // the first count is struck out and entered again to match
+    await strike((c) => c.kind === "FIRST");
+    await theatre.recordCount(nurse(), other, count("FIRST", 5, 2, 10));
+    expect(await state()).toBe("OPEN");
+    await expect(theatre.recordStep(nurse(), other, tick("SIGN_OUT"))).rejects.toThrow(/closing count before the sign out/);
+    // everything is struck out: a closing count was taken, so counts no longer "do not apply"
+    await strike(() => true);
+    expect(await state()).toBe("OPEN");
+    await expect(theatre.recordStep(nurse(), other, tick("SIGN_OUT"))).rejects.toThrow(/closing count before the sign out/);
+    // counted again, properly
+    await theatre.recordCount(nurse(), other, count("FIRST", 5, 2, 10));
+    await theatre.recordCount(nurse(), other, count("CLOSING", 5, 2, 10));
+    expect(await state()).toBe("AGREES");
+  });
+
   it("records each implant from its sticker, says when one was past its date, and refuses a serial number twice", async () => {
     for (const actor of [who.frontdesk, who.admin, who.pharmacy, who["asha.verma"]]) await expect(theatre.recordImplant(actor, op, mesh)).rejects.toEqual(status(403));
     await expect(theatre.recordImplant(nurse(), op, { ...mesh, lot: "" })).rejects.toThrow(/lot or batch number/);
     await expect(theatre.recordImplant(nurse(), op, { ...mesh, expiresOn: "2027-13-45" })).rejects.toEqual(status(400));
+    await expect(theatre.recordImplant(nurse(), op, { ...mesh, expiresOn: "2027-02-31" }), "not read as 3 March").rejects.toThrow(/not a day in the calendar/);
     await expect(theatre.recordImplant(nurse(), op, { ...mesh, expiresOn: "next year" })).rejects.toThrow(/expiry date/);
     const yesterday = dayOf(at(0, -1));
     await theatre.recordImplant(nurse(), op, { ...mesh, expiresOn: yesterday }); // after the sign out: the sticker is often entered later
@@ -731,14 +762,19 @@ describe("the count sheet and the implants of an operation", () => {
     // on paper and in the patient's own copy of the record: what is in them, and by which numbers
     await theatre.saveOperationNote(cutter, op, { findings: "Indirect sac", performed: "Mesh repair" }, true);
     const paper = await theatre.operationSheet(cutter, op);
-    expect([paper.implants.length, paper.counts.length]).toEqual([3, 4]);
+    expect([paper.implants.length, paper.counts.length, paper.counts.filter((c) => c.voidedAt).length], "struck-out counts stay on paper").toEqual([3, 5, 1]);
     const [procedure] = (await fhirEverything(cutter, p, "Procedure")).entry.map((e) => e.resource as unknown as { focalDevice?: { manipulated: { display: string } }[] });
     expect(procedure.focalDevice?.map((f) => f.manipulated.display)).toEqual([`Polypropylene mesh 15 x 10 cm (Right groin); Meshco; lot LOT-7781; serial SN-001; expiry ${yesterday}`, expect.stringContaining("Titanium tack; Meshco; lot LOT-0042"), "Titanium tack; Meshco; lot LOT-0042"]);
+    // in a serial number, _ and % are only characters
+    const screw = { description: "Bone screw", manufacturer: "Screwco", lot: "S_1", serial: "A_1" };
+    await theatre.recordImplant(nurse(), op, screw);
+    await theatre.recordImplant(nurse(), op, { ...screw, lot: "S-1", serial: "A-1" });
+    await expect(theatre.recordImplant(nurse(), op, { ...screw, serial: "a_1" })).rejects.toThrow(/serial number belongs to one implant/);
   });
 
   it("is searched by lot for a recall, and a record that is closed is found by its numbers only", async () => {
     for (const actor of [who.frontdesk, who.admin, who.pharmacy, who["asha.verma"]]) await expect(theatre.implantRegister(actor, "LOT")).rejects.toEqual(status(403));
-    expect(await theatre.implantRegister(nurse(), "L")).toEqual({ q: "L", rows: [], more: false });
+    expect(await theatre.implantRegister(nurse(), "L")).toEqual({ q: "L", rows: [], more: false, archived: 0 });
     expect((await theatre.implantRegister(nurse(), undefined)).rows).toEqual([]);
     const byLot = await theatre.implantRegister(nurse(), " lot-7781 ");
     expect(byLot.rows).toEqual([expect.objectContaining({ lot: "LOT-7781", description: mesh.description, closed: false, expired: true, patientId: p, operationId: op, patient: expect.objectContaining({ firstName: "Meena" }) })]);
@@ -751,7 +787,18 @@ describe("the count sheet and the implants of an operation", () => {
     await db.patient.update({ where: { id: p }, data: { restricted: true } });
     try {
       expect((await theatre.implantRegister(cutter, "mesh")).rows, "what the implant is does not find a closed record").toEqual([]);
-      expect((await theatre.implantRegister(cutter, "7781")).rows).toEqual([expect.objectContaining({ lot: "LOT-7781", closed: true, description: NOT_SHOWN, site: null, patientId: p })]);
+      expect((await theatre.implantRegister(cutter, "7781")).rows, "nor does a part of a number: two letters would list every closed record").toEqual([]);
+      expect((await theatre.implantRegister(cutter, "meshco")).rows).toEqual([]);
+      for (const whole of ["lot-7781", "SN-001"]) expect((await theatre.implantRegister(cutter, whole)).rows, "the whole number, as a recall notice gives it").toEqual([expect.objectContaining({ lot: "LOT-7781", serial: "SN-001", closed: true, description: NOT_SHOWN, manufacturer: NOT_SHOWN, site: null, expiresOn: null, expired: false, patientId: p })]);
+      expect(await detail("theatre.implants.found", p), "and it is in the patient's own trail").toContain('by lot or serial number "lot-7781"');
+      // the list shows who and when, and nothing of the sheet; nothing is written to a record that is closed
+      const listed = (await theatre.theatreList(cutter)).theatres.flatMap((t) => t.operations).find((o) => o.id === op)!;
+      expect(listed).toMatchObject({ closed: true, procedure: NOT_SHOWN, counts: [], implants: [], count: { state: "NONE" } });
+      const sheet = await db.operation.findUniqueOrThrow({ where: { id: op }, select: { counts: { select: { id: true } }, implants: { select: { id: true } } } });
+      await expect(theatre.recordCount(cutter, op, count("CLOSING", 15, 5, 20))).rejects.toEqual(status(423));
+      await expect(theatre.voidCount(cutter, sheet.counts[0].id, { reason: "Entered wrongly" })).rejects.toEqual(status(423));
+      await expect(theatre.recordImplant(cutter, op, { ...mesh, serial: "SN-009" })).rejects.toEqual(status(423));
+      await expect(theatre.voidImplant(cutter, sheet.implants[0].id, { reason: "Entered wrongly" })).rejects.toEqual(status(423));
     } finally { await db.patient.update({ where: { id: p }, data: { restricted: false } }); }
 
     // one entered in error is withdrawn: kept on the operation, gone from the register and from the export
@@ -762,10 +809,16 @@ describe("the count sheet and the implants of an operation", () => {
     await expect(theatre.voidImplant(nurse(), first.id, { reason: "Sticker of another pack" })).rejects.toThrow(/already withdrawn/);
     expect((await row(p, op)).implants[0]).toMatchObject({ voidedByName: nurse().name, voidReason: "Sticker of another pack" });
     expect((await theatre.implantRegister(nurse(), "LOT-7781")).rows).toEqual([]);
-    expect((await fhirEverything(cutter, p, "Procedure")).entry.map((e) => (e.resource as unknown as { focalDevice: unknown[] }).focalDevice.length)).toEqual([2]);
+    expect((await fhirEverything(cutter, p, "Procedure")).entry.map((e) => (e.resource as unknown as { focalDevice: unknown[] }).focalDevice.length)).toEqual([4]);
     // and its serial number is free again for the pack it belongs to
     await theatre.recordStep(nurse(), other, tick("SIGN_OUT"));
     await theatre.recordImplant(nurse(), other, mesh);
     expect((await theatre.implantRegister(nurse(), "SN-001")).rows.map((m) => m.patientId)).toEqual([q]);
+    // a patient in an archived record is counted, not listed, and no longer blocks the serial number
+    await db.patient.update({ where: { id: q }, data: { deletedAt: new Date() } });
+    try {
+      expect(await theatre.implantRegister(nurse(), "SN-001")).toMatchObject({ rows: [], archived: 1 });
+      await theatre.recordImplant(nurse(), op, mesh);
+    } finally { await db.patient.update({ where: { id: q }, data: { deletedAt: null } }); }
   });
 });

@@ -258,7 +258,7 @@ export async function recordStep(actor: Actor, id: string, raw: unknown) {
 // ─── Counts ──────────────────────────────────────────────────────────────────
 const TALLY = { kind: true, swabs: true, sharps: true, instruments: true, at: true, voidedAt: true } as const;
 const COUNT = { id: true, ...TALLY, withName: true, note: true, byName: true, voidedByName: true, voidReason: true } as const;
-const whole = z.coerce.number({ message: "Give a number" }).int().min(0).max(999);
+const whole = z.string().trim().regex(/^\d{1,3}$/, "Give each count as a number").transform(Number); // a blank box is not a zero
 const countInput = z.object({ kind: z.enum(COUNT_KEYS), swabs: whole, sharps: whole, instruments: whole, withName: z.string().trim().min(2, "Say who counted with you").max(80), note: optional(500) });
 const why = z.object({ reason: z.string().trim().min(5, "Say why, in a few words").max(300) });
 
@@ -267,9 +267,10 @@ export async function recordCount(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
   const i = countInput.parse(raw);
   const op = await operationOf(actor, id);
-  const now = new Date();
+  if (i.withName.toLowerCase() === actor.name.trim().toLowerCase()) throw new AppError("A count is made by two people. Give the name of the person who counted with you.", 400);
   const after = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`; // with the sign out, and with another count
+    const now = new Date(); // stamped once the row is held, so counts are in the order they were written
     const cur = await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true, counts: { select: TALLY } } });
     if (!canCount(cur)) throw new AppError("Counts are written down while the patient is in theatre: after the sign in and before the sign out.", 409);
     const first = cur.counts.some((c) => c.kind === "FIRST" && !c.voidedAt);
@@ -310,7 +311,8 @@ const implantInput = z.object({
   expiresOn: z.preprocess((v) => (v === "" || v == null ? undefined : v), z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Give the expiry date as a day").optional()),
   site: optional(120),
 });
-const same = (v: string) => ({ equals: v, mode: "insensitive" as const });
+const like = (v: string) => v.replace(/[\\%_]/g, "\\$&"); // % and _ are only characters
+const same = (v: string) => ({ equals: like(v), mode: "insensitive" as const });
 
 /** Record something left in the patient on purpose, from its sticker: what, the maker, and the lot and serial numbers. */
 export async function recordImplant(actor: Actor, id: string, raw: unknown) {
@@ -319,10 +321,16 @@ export async function recordImplant(actor: Actor, id: string, raw: unknown) {
   const op = await operationOf(actor, id);
   if (!canImplant(op)) throw new AppError("An implant is recorded once the operation has begun: after the time out.", 409);
   const expiresOn = i.expiresOn ? new Date(`${i.expiresOn}T00:00:00.000Z`) : null;
-  if (expiresOn && Number.isNaN(expiresOn.getTime())) throw new AppError("Give the expiry date as a day.", 400);
-  // a serial number belongs to one implant: a second one is a sticker read twice, or put on the wrong record
-  if (i.serial && (await db.operationImplant.count({ where: { voidedAt: null, manufacturer: same(i.manufacturer), lot: same(i.lot), serial: same(i.serial) } }))) throw new AppError("An implant with this maker, lot and serial number is already recorded. A serial number belongs to one implant: check the sticker.", 409);
-  const made = await db.operationImplant.create({ data: { operationId: op.id, ...i, expiresOn, byId: actor.id, byName: actor.name }, select: { id: true } });
+  // 31 February is not read as 3 March
+  if (expiresOn && (Number.isNaN(expiresOn.getTime()) || expiresOn.toISOString().slice(0, 10) !== i.expiresOn)) throw new AppError("That expiry date is not a day in the calendar.", 400);
+  const made = await db.$transaction(async (tx) => {
+    if (i.serial) {
+      // a serial number belongs to one implant: a second one is a sticker read twice, or put on the wrong record. Two saves of the same sticker go in turn.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${[i.manufacturer, i.lot, i.serial].join("|").toLowerCase()}))`;
+      if (await tx.operationImplant.count({ where: { voidedAt: null, operation: { patient: { deletedAt: null } }, manufacturer: same(i.manufacturer), lot: same(i.lot), serial: same(i.serial) } })) throw new AppError("An implant with this maker, lot and serial number is already recorded. A serial number belongs to one implant: check the sticker.", 409);
+    }
+    return tx.operationImplant.create({ data: { operationId: op.id, ...i, expiresOn, byId: actor.id, byName: actor.name }, select: { id: true } });
+  });
   await audit(actor, { type: "create", action: "theatre.implant.record", resourceType: "OperationImplant", resourceId: made.id, patientId: op.patientId, detail: `lot ${i.lot}${implantExpired(expiresOn, op.signInAt ?? op.start) ? ", past its expiry date" : ""}` });
 }
 
@@ -339,26 +347,31 @@ export async function voidImplant(actor: Actor, implantId: string, raw: unknown)
 
 /**
  * The implant register: who received an implant of this lot, serial number, maker or kind. This is what a recall is traced by.
- * A record this person may not open is found by its lot or serial number only, and what the implant is stays hidden.
+ * A record this person may not open is found only by its whole lot or serial number, as a recall notice gives it; what the
+ * implant is and who made it stay hidden, and the finding is written in that patient's own trail.
  */
 export async function implantRegister(actor: Actor, raw: unknown) {
   authorize(actor, "theatre:read");
   const q = z.string().trim().max(80).catch("").parse(raw ?? "");
-  if (q.length < 2) return { q, rows: [], more: false };
-  const has = { contains: q.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const };
+  if (q.length < 2) return { q, rows: [], more: false, archived: 0 };
+  const has = { contains: like(q), mode: "insensitive" as const }, match = [{ lot: has }, { serial: has }, { manufacturer: has }, { description: has }];
   const found = await db.operationImplant.findMany({
-    where: { voidedAt: null, operation: { patient: { deletedAt: null } }, OR: [{ lot: has }, { serial: has }, { manufacturer: has }, { description: has }] },
-    orderBy: { operation: { start: "desc" } }, take: 101,
+    where: { voidedAt: null, operation: { patient: { deletedAt: null } }, OR: match },
+    orderBy: { operation: { start: "desc" } }, take: 501, // closed records are dropped below, so more is read than is shown
     select: { ...IMPLANT, operation: { select: { id: true, start: true, signInAt: true, patientId: true, patient: { select: { firstName: true, lastName: true, mrn: true } } } } },
   });
   const closed = await closedRecords(actor, found.map((m) => m.operation.patientId));
   const low = q.toLowerCase();
-  const rows = found.filter((m) => !closed.has(m.operation.patientId) || m.lot.toLowerCase().includes(low) || !!m.serial?.toLowerCase().includes(low)).map(({ operation: o, ...m }) => {
+  const all = found.filter((m) => !closed.has(m.operation.patientId) || m.lot.toLowerCase() === low || m.serial?.toLowerCase() === low).map(({ operation: o, ...m }) => {
     const shut = closed.has(o.patientId);
-    return { ...m, description: shut ? NOT_SHOWN : m.description, site: shut ? null : m.site, closed: shut, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start), operationId: o.id, start: o.start, patientId: o.patientId, patient: o.patient };
+    return { ...m, ...(shut ? { description: NOT_SHOWN, manufacturer: NOT_SHOWN, site: null, expiresOn: null } : {}), closed: shut, expired: !shut && implantExpired(m.expiresOn, o.signInAt ?? o.start), operationId: o.id, start: o.start, patientId: o.patientId, patient: o.patient };
   });
-  await audit(actor, { type: "read", action: "theatre.implants.search", resourceType: "OperationImplant", detail: `"${q}": ${Math.min(rows.length, 100)}${found.length > 100 ? " or more" : ""} found` });
-  return { q, rows: rows.slice(0, 100), more: found.length > 100 };
+  const rows = all.slice(0, 100), more = all.length > 100 || found.length > 500;
+  // a recall is the one search where a patient in an archived record still matters: they are counted, not listed
+  const archived = await db.operationImplant.count({ where: { voidedAt: null, operation: { patient: { deletedAt: { not: null } } }, OR: match } });
+  await audit(actor, { type: "read", action: "theatre.implants.search", resourceType: "OperationImplant", detail: `"${q}": ${rows.length}${more ? " or more" : ""} found` });
+  for (const patientId of new Set(rows.filter((m) => m.closed).map((m) => m.patientId))) await audit(actor, { type: "read", action: "theatre.implants.found", resourceType: "OperationImplant", patientId, detail: `by lot or serial number "${q}"` });
+  return { q, rows, more, archived };
 }
 
 // ─── Reading ─────────────────────────────────────────────────────────────────

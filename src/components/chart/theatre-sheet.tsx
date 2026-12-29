@@ -2,7 +2,7 @@
 import { ActionForm } from "@/components/action-form";
 import { Callout, Pill } from "@/components/tone";
 import { recordCountAction, recordImplantAction, voidCountAction, voidImplantAction } from "@/app/actions";
-import { COUNT_ITEMS, COUNT_KINDS, countWords, type CountItem, type CountKind, type countState } from "@/lib/theatre";
+import { COUNT_ITEMS, COUNT_KINDS, countWords, dateOnly, type CountItem, type CountKind, type countState } from "@/lib/theatre";
 import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 
 type Struck = { voidedAt: Date | null; voidedByName: string | null; voidReason: string | null };
@@ -18,7 +18,7 @@ const summary = "cursor-pointer text-sm font-medium text-primary";
 export function CountPill({ count }: { count: Sheet["count"] }) {
   if (count.state === "NONE") return null;
   if (count.state === "AGREES") return <Pill tone="green">counts agree</Pill>;
-  if (count.state === "OPEN") return <Pill tone="amber">closing count not written down</Pill>;
+  if (count.state === "OPEN") return <Pill tone="amber">closing count owed</Pill>;
   return <Pill tone="red">count does not agree: {countWords(count.differences)}</Pill>;
 }
 
@@ -33,13 +33,14 @@ export function CountSheet({ op, who, manage }: { op: Sheet; who: string; manage
       {op.count.state === "DIFFERS" && <Callout tone="red" title={`The closing count does not agree: ${countWords(op.count.differences)}`}>Tell the surgeon. Count again and write the new closing count down, or sign out saying what was done.</Callout>}
       {op.counts.length > 0 && (
         <ul className="space-y-1 text-sm">
+          {/* no patient name inside these items: the group is labelled with it, and the list row above is found by it */}
           {op.counts.map((c) => (
             <li key={c.id} className="break-words">
               <span className={c.voidedAt ? "text-muted-foreground line-through" : undefined}><span className="font-medium">{COUNT_KINDS[c.kind as CountKind] ?? c.kind}:</span> {tally(c)}</span>
               <span className="hint"> · {formatTime(c.at)} by {c.byName} with {c.withName}{c.note ? ` · ${c.note}` : ""}{c.voidedAt ? ` · struck out by ${c.voidedByName}: ${c.voidReason}` : ""}</span>
               {forms && !c.voidedAt && (
                 <details className="no-print">
-                  <summary className={summary}>Strike out<span className="sr-only"> the count of {formatTime(c.at)}, {who}</span></summary>
+                  <summary className={summary}>Strike out<span className="sr-only"> the count of {formatTime(c.at)}</span></summary>
                   <ActionForm action={voidCountAction.bind(null, c.id)} submit="Strike out this count" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
                     <div className="min-w-0 flex-1"><label className="label" htmlFor={`cv-${c.id}`}>Why it is wrong</label><input id={`cv-${c.id}`} name="reason" required minLength={5} maxLength={300} className="field" /></div>
                   </ActionForm>
@@ -76,12 +77,12 @@ export function ImplantList({ op, who, manage }: { op: Sheet; who: string; manag
         <ul className="space-y-1 text-sm">
           {op.implants.map((m) => (
             <li key={m.id} className="break-words">
-              <span className={m.voidedAt ? "text-muted-foreground line-through" : undefined}><span className="font-medium">{m.description}</span>{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.expiresOn ? ` · expiry ${formatDate(m.expiresOn)}` : ""}</span>
+              <span className={m.voidedAt ? "text-muted-foreground line-through" : undefined}><span className="font-medium">{m.description}</span>{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.expiresOn ? ` · expiry ${formatDate(dateOnly(m.expiresOn))}` : ""}</span>
               {m.expired && !m.voidedAt && <> <Pill tone="red">past its expiry date when placed</Pill></>}
               <span className="hint"> · recorded {formatDateTime(m.at)} by {m.byName}{m.voidedAt ? ` · withdrawn by ${m.voidedByName}: ${m.voidReason}` : ""}</span>
               {manage && !m.voidedAt && (
                 <details className="no-print">
-                  <summary className={summary}>Withdraw<span className="sr-only"> {m.description}, lot {m.lot}, {who}</span></summary>
+                  <summary className={summary}>Withdraw<span className="sr-only"> {m.description}, lot {m.lot}</span></summary>
                   <ActionForm action={voidImplantAction.bind(null, m.id)} submit="Withdraw this implant" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
                     <div className="min-w-0 flex-1"><label className="label" htmlFor={`iv-${m.id}`}>Why it was entered in error</label><input id={`iv-${m.id}`} name="reason" required minLength={5} maxLength={300} className="field" /></div>
                   </ActionForm>
