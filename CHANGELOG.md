@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.22.0 (29 December 2026): the theatre count sheet and the implant register
+
+### Added
+
+- **A count sheet for each operation.** While the patient is in theatre, two people write down the first count of swabs, needles and blades, and instruments, then anything added, then the closing count. The sheet shows what is expected at closing. This follows the WHO Guidelines for Safe Surgery 2009, Objective 7; the counting itself, and the decision about a count that does not agree, stay with the team.
+- **The sign out waits for the closing count.** Once counting has begun, the sign out is refused until a closing count is written down. An operation with no counts signs out as before.
+- **A closing count that does not agree** is saved only with what was done about it. The person signing out is then shown, and ticks, a sentence that says the count does not agree and the surgeon knows. The audit trail says so.
+- **Counts are kept as written.** One entered wrongly is struck out with a reason and stays on the sheet. After a strike-out or an addition the earlier closing count no longer stands: the team counts again. A sheet on which a closing count was ever taken cannot be emptied.
+- **Implants, from the sticker.** From the first cut on, and afterwards, a nurse or physician records each implant: what it is, the maker, the lot, the serial number, the expiry date and where it was placed. One past its expiry date on the day is still recorded and shown in red. One entered in error is withdrawn with a reason and kept.
+- **A serial number is accepted once.** The same maker, lot and serial number on a second implant is refused, on this patient or another.
+- **The implant register.** A new page, reached from the Theatre page, finds who received an implant by lot, serial number, maker or kind, for a recall or a safety notice. Matches in archived patient records are counted, not listed.
+- **Shown** on the chart, on the printed operation sheet (struck-out counts marked) and in the record export (FHIR `Procedure.focalDevice`). The patient's access history names each of these actions.
+
+### Changed
+
+- **The sign out of an operation on which counting has begun** now needs a closing count. Nothing changes for an operation with no counts.
+
+### Not in this change
+
+- **No barcode or UDI scanning:** the sticker is typed in.
+- **No product catalogue of implants** and no link to stock or to the bill.
+- **No notice to a regulator or a maker;** the register answers "who received it", nothing more.
+- **The second counter is typed as a name,** not chosen from the accounts, so the system cannot check who they are. It refuses the name of the person signed in.
+- **Counts written on the wrong patient's sheet, once a closing count is among them, are cleared only by counting again** (marked as a shortcut).
+- **A record the reader may not open** is found in the register only by its whole lot or serial number of four characters or more, and shows who and when, not what or by which maker.
+- **The patient sees implants in the downloaded copy of the record,** not on a portal page.
+- **Counts are not in the record export.** They are on the chart and the printed sheet.
+
 ## 1.21.0 (29 December 2026): the anaesthetist of an operation
 
 ### Added

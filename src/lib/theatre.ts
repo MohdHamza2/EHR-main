@@ -51,6 +51,65 @@ export const canNameAnaesthetist = (op: { status: string }) => op.status === "BO
 /** How long an operation left open (signed in, never signed out) keeps the nurses on the patient's care team. */
 export const OPEN_DAYS = 2;
 
+// ─── Counts and implants ─────────────────────────────────────────────────────
+// Swabs, sharps and instruments are counted by two people at the start and before the wound is closed, the tally is written
+// down, and a count that does not agree is told to the surgeon and acted on: WHO Guidelines for Safe Surgery 2009, Objective 7
+// ("The team will prevent inadvertent retention of instruments or sponges in surgical wounds"). This system keeps the tally
+// and compares it. The counting is the team's, and so is the decision about a count that does not agree.
+export const COUNT_KINDS = { FIRST: "First count, before the first cut", ADDED: "Added during the operation", CLOSING: "Closing count, before the wound is closed" } as const;
+export type CountKind = keyof typeof COUNT_KINDS;
+export const COUNT_KEYS = Object.keys(COUNT_KINDS) as [CountKind, ...CountKind[]];
+export const COUNT_ITEMS = { swabs: ["swab", "swabs"], sharps: ["needle or blade", "needles and blades"], instruments: ["instrument", "instruments"] } as const;
+export type CountItem = keyof typeof COUNT_ITEMS;
+const ITEMS = Object.keys(COUNT_ITEMS) as CountItem[];
+export type Tally = Record<CountItem, number>;
+type CountRow = Tally & { kind: string; at: Date; voidedAt: Date | null };
+
+/** Counts are taken while the patient is in theatre: from the sign in to the sign out. */
+export const canCount = (op: { status: string }) => op.status === "IN_THEATRE";
+/** An implant is recorded once the operation has begun, and can still be added after it: the sticker is often entered later. */
+export const canImplant = (op: { timeOutAt: Date | null }) => !!op.timeOutAt;
+
+/**
+ * Where the counts of an operation stand. Struck-out counts are left out of the sums.
+ * NONE: nothing counted, so counts do not apply. OPEN: counting has begun and a closing count is still owed.
+ * AGREES / DIFFERS: the latest closing count against the first count plus everything added.
+ * A closing count stands only if it was taken after everything it is compared with was settled: after the first count, after
+ * the last thing added, and after the last strike-out. So a count that does not agree cannot be made to agree, or to vanish,
+ * by striking rows out: the team counts again.
+ */
+export function countState(rows: CountRow[]) {
+  const live = rows.filter((r) => !r.voidedAt).sort((a, b) => a.at.getTime() - b.at.getTime());
+  const first = live.find((r) => r.kind === "FIRST");
+  // every row struck out: counts do not apply, unless a closing count was ever taken
+  // shortcut: counts with a closing count, written on the wrong patient's sheet, are cleared only by counting again (0 and 0 if nothing is counted); upgrade when a second person can confirm that a sheet is void
+  if (!live.length) return { state: rows.some((r) => r.kind === "CLOSING") ? ("OPEN" as const) : ("NONE" as const), expected: null, differences: [] };
+  if (!first) return { state: "OPEN" as const, expected: null, differences: [] }; // the first count was struck out: it is entered again
+  const added = live.filter((r) => r.kind === "ADDED");
+  const expected = Object.fromEntries(ITEMS.map((k) => [k, first[k] + added.reduce((n, r) => n + r[k], 0)])) as Tally;
+  const closing = live.filter((r) => r.kind === "CLOSING").at(-1);
+  if (!closing) return { state: "OPEN" as const, expected, differences: [] };
+  // a closing count struck out that this one had already replaced changes nothing this one is compared with
+  const strikes = rows.filter((r) => r.voidedAt && (r.kind !== "CLOSING" || r.at > closing.at)).map((r) => r.voidedAt!.getTime());
+  const settled = Math.max(first.at.getTime(), ...added.map((r) => r.at.getTime()), ...strikes);
+  if (closing.at.getTime() <= settled) return { state: "OPEN" as const, expected, differences: [] };
+  const differences = ITEMS.filter((k) => closing[k] !== expected[k]).map((k) => ({ item: k, expected: expected[k], found: closing[k] }));
+  return { state: differences.length ? ("DIFFERS" as const) : ("AGREES" as const), expected, differences };
+}
+export type CountState = ReturnType<typeof countState>["state"];
+/** "1 swab missing, 2 instruments more than expected" */
+export const countWords = (differences: { item: CountItem; expected: number; found: number }[]) =>
+  differences.map((d) => { const n = Math.abs(d.expected - d.found); return `${n} ${COUNT_ITEMS[d.item][n === 1 ? 0 : 1]} ${d.found < d.expected ? "missing" : "more than expected"}`; }).join(", ");
+/** What the person signing out says about the counts when the closing count does not agree. */
+export const SIGN_OUT_DIFFERS = "The closing count does not agree. The surgeon has been told, and what was done is written with the count. Any specimen is labelled";
+
+/** A day kept as a date (read back as midnight UTC), as a moment that is that same day on any clock. For showing it. */
+export const dateOnly = (d: Date) => new Date(`${d.toISOString().slice(0, 10)}T12:00:00`);
+/** The moment to stamp a new entry on a count sheet: now, and always after everything already on it, whatever the clock did. */
+export const stampAfter = (rows: { at: Date; voidedAt: Date | null }[], now = new Date()) => new Date(Math.max(now.getTime(), ...rows.map((r) => Math.max(r.at.getTime(), r.voidedAt?.getTime() ?? 0) + 1)));
+/** An implant past its expiry date on the day it went in. It is still recorded, and shown as such. */
+export const implantExpired = (expiresOn: Date | null, placed: Date) => !!expiresOn && expiresOn.toISOString().slice(0, 10) < dayOf(placed);
+
 /** Why an operation was called off when its patient's death was confirmed. If the death is taken back, these are the ones to book again. */
 export const DEATH_CANCEL = "The patient's death was confirmed";
 export const OP_STATUS: Record<string, string> = { BOOKED: "booked", IN_THEATRE: "in theatre", DONE: "done", CANCELLED: "cancelled" };

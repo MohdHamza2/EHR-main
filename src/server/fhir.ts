@@ -21,7 +21,7 @@ async function everything(patientId: string): Promise<Resource[]> {
   const p = await db.patient.findFirst({
     where: { id: patientId, deletedAt: null },
     include: { telecoms: true, addresses: true, deathRecords: { where: { outcome: "CONFIRMED", diedAt: { not: null } }, orderBy: { decidedAt: "desc" }, take: 1, select: { timeKnown: true } }, observations: { where: { status: "FINAL" } }, conditions: true, allergies: true, medications: true, labResults: true, immunizations: true,
-      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true, operations: { where: { signInAt: { not: null }, OR: [{ status: { in: ["IN_THEATRE", "DONE"] } }, { status: "CANCELLED", anaesthetic: { signedAt: { not: null } } }] }, include: { theatre: { select: { name: true } }, opNote: { include: { addenda: { orderBy: { at: "asc" } } } }, anaesthetic: { include: { addenda: { orderBy: { at: "asc" } } } } } }, carePlan: { include: { reviews: { orderBy: { at: "desc" }, take: 1, select: { progress: true } } } },
+      encounters: true, admissions: { include: { bed: { include: { ward: { select: { name: true } } } } } }, labOrders: true, operations: { where: { signInAt: { not: null }, OR: [{ status: { in: ["IN_THEATRE", "DONE"] } }, { status: "CANCELLED", anaesthetic: { signedAt: { not: null } } }] }, include: { theatre: { select: { name: true } }, implants: { where: { voidedAt: null }, orderBy: { at: "asc" } }, opNote: { include: { addenda: { orderBy: { at: "asc" } } } }, anaesthetic: { include: { addenda: { orderBy: { at: "asc" } } } } } }, carePlan: { include: { reviews: { orderBy: { at: "desc" }, take: 1, select: { progress: true } } } },
       imagingStudies: { include: { images: { select: { id: true, sopInstanceUid: true, instanceNumber: true } } } } },
   });
   if (!p) throw notFound("Patient not found.");
@@ -87,6 +87,8 @@ async function everything(patientId: string): Promise<Resource[]> {
       bodySite: o.side === "NONE" ? undefined : [{ text: SIDES[o.side as Side] ?? o.side }],
       performedPeriod: { start: (o.timeOutAt ?? o.signInAt)!.toISOString(), end: (o.signOutAt ?? o.cancelledAt)?.toISOString() },
       performer: [{ actor: { display: o.surgeonName } }, ...(o.anaesthetistName ? [{ function: { text: "Anaesthetist" }, actor: { display: o.anaesthetistName } }] : [])], location: { display: o.theatre.name },
+      // what was left in the patient: the maker, lot and serial number are what a recall is traced by
+      focalDevice: o.implants.length ? o.implants.map((m) => ({ action: { text: "Implanted" }, manipulated: { display: `${m.description}${m.site ? ` (${m.site})` : ""}; ${m.manufacturer}; lot ${m.lot}${m.serial ? `; serial ${m.serial}` : ""}${m.expiresOn ? `; expiry ${m.expiresOn.toISOString().slice(0, 10)}` : ""}` } })) : undefined,
       // the operation note and the anaesthetic record, each once signed: a draft is not part of the record
       ...signedDocs(o),
     })),

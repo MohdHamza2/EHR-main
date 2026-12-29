@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canMove, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 
 const HOUR = 3_600_000;
@@ -214,7 +214,7 @@ export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
   await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId });
 }
 
-const stepInput = z.object({ step: z.enum(STEP_KEYS), confirmed: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()) });
+const stepInput = z.object({ step: z.enum(STEP_KEYS), confirmed: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()), counts: z.string().max(10).optional() });
 
 /** Record one of the three pauses as made, by the person signed in, now. In order only, and only with the box ticked. */
 export async function recordStep(actor: Actor, id: string, raw: unknown) {
@@ -226,7 +226,17 @@ export async function recordStep(actor: Actor, id: string, raw: unknown) {
   if (!due) throw new AppError("This operation is already finished or cancelled.", 409);
   if (due !== i.step) throw new AppError(`${STEPS[due].label} (${STEPS[due].when}) comes first.`, 409);
   const now = new Date(), by = actor.name;
+  let off = "";
   const count = await db.$transaction(async (tx) => {
+    if (i.step === "SIGN_OUT") {
+      // held with the counts: a count is not written under a sign out that did not see it
+      await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`;
+      const counts = countState(await tx.operationCount.findMany({ where: { operationId: op.id }, select: TALLY }));
+      if (counts.state === "OPEN") throw new AppError("Counts are being kept for this operation. Write down the closing count before the sign out.", 409);
+      // the person signing out ticks a different sentence when the count does not agree: they must have been shown it
+      if ((counts.state === "DIFFERS") !== (i.counts === "DIFFERS")) throw new AppError("The counts changed since this page was loaded. Reload, and read the sign out again.", 409);
+      if (counts.state === "DIFFERS") off = ` (closing count does not agree: ${countWords(counts.differences)})`;
+    }
     if (i.step !== "SIGN_IN") {
       // a patient who died after the sign in is not cut: the operation is cancelled. One who died on the table is still signed out.
       if (i.step === "TIME_OUT" && (await tx.patient.findUniqueOrThrow({ where: { id: op.patientId }, select: { dateOfDeath: true } })).dateOfDeath) throw new AppError("This patient is recorded as having died. Cancel the operation, or ask for a correction on the patient's record.", 409);
@@ -242,14 +252,135 @@ export async function recordStep(actor: Actor, id: string, raw: unknown) {
     return (await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED", signInAt: null, start: op.start }, data: { signInAt: now, signInByName: by, status: "IN_THEATRE" } })).count;
   });
   if (!count) throw new AppError("Someone recorded this a moment ago. Reload to see where the operation stands.", 409);
-  await audit(actor, { type: "update", action: "theatre.operation.step", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: STEPS[i.step].label });
+  await audit(actor, { type: "update", action: "theatre.operation.step", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: STEPS[i.step].label + off });
+}
+
+// ─── Counts ──────────────────────────────────────────────────────────────────
+const TALLY = { kind: true, swabs: true, sharps: true, instruments: true, at: true, voidedAt: true } as const;
+const COUNT = { id: true, ...TALLY, withName: true, note: true, byName: true, voidedByName: true, voidReason: true } as const;
+const whole = z.string().trim().regex(/^\d{1,3}$/, "Give each count as a number").transform(Number); // a blank box is not a zero
+const countInput = z.object({ kind: z.enum(COUNT_KEYS), swabs: whole, sharps: whole, instruments: whole, withName: z.string().trim().min(2, "Say who counted with you").max(80), note: optional(500) });
+const why = z.object({ reason: z.string().trim().min(5, "Say why, in a few words").max(300) });
+
+/** Write down one count, as counted by the person signed in and a second person. Counts are kept as written. */
+export async function recordCount(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "theatre:manage");
+  const i = countInput.parse(raw);
+  const op = await operationOf(actor, id);
+  if (i.withName.toLowerCase() === actor.name.trim().toLowerCase()) throw new AppError("A count is made by two people. Give the name of the person who counted with you. If your colleague has the same name, add their role.", 400);
+  const after = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`; // with the sign out, and with another count
+    const cur = await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true, counts: { select: TALLY } } });
+    const now = stampAfter(cur.counts); // stamped once the row is held, so counts are in the order they were written
+    if (!canCount(cur)) throw new AppError("Counts are written down while the patient is in theatre: after the sign in and before the sign out.", 409);
+    const first = cur.counts.some((c) => c.kind === "FIRST" && !c.voidedAt);
+    if (i.kind === "FIRST" && first) throw new AppError("The first count is already written down. If it is wrong, strike it out and enter it again.", 409);
+    if (i.kind !== "FIRST" && !first) throw new AppError("Write down the first count before anything else.", 409);
+    if (i.kind === "ADDED" && !(i.swabs + i.sharps + i.instruments)) throw new AppError("Say what was added.", 400);
+    const state = countState([...cur.counts, { ...i, at: now, voidedAt: null }]);
+    // a count that does not agree is still written down, but never without what was done about it
+    if (i.kind === "CLOSING" && state.state === "DIFFERS" && (i.note?.length ?? 0) < 5) throw new AppError(`This count does not agree: ${countWords(state.differences)}. Count again, or say what was done about it (the surgeon told, the search, an X-ray) and save.`, 409);
+    await tx.operationCount.create({ data: { operationId: op.id, ...i, byId: actor.id, byName: actor.name, at: now } });
+    return state;
+  });
+  await audit(actor, { type: "create", action: "theatre.count.record", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: COUNT_KINDS[i.kind] + (i.kind === "CLOSING" && after.state === "DIFFERS" ? `: does not agree, ${countWords(after.differences)}` : "") });
+}
+
+/** Strike out a count entered wrongly. It stays on the sheet, struck through, with who and why. */
+export async function voidCount(actor: Actor, countId: string, raw: unknown) {
+  authorize(actor, "theatre:manage");
+  const i = why.parse(raw);
+  const c = await db.operationCount.findUnique({ where: { id: z.string().parse(countId) }, select: { id: true, operationId: true, kind: true } });
+  if (!c) throw notFound("Count not found.");
+  const op = await operationOf(actor, c.operationId);
+  await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`;
+    const cur = await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true, counts: { select: TALLY } } });
+    if (!canCount(cur)) throw new AppError("The count sheet is closed with the sign out. What needs saying now goes in the operation note.", 409);
+    if (!(await tx.operationCount.updateMany({ where: { id: c.id, voidedAt: null }, data: { voidedAt: stampAfter(cur.counts), voidedByName: actor.name, voidReason: i.reason } })).count) throw new AppError("This count is already struck out.", 409);
+  });
+  await audit(actor, { type: "update", action: "theatre.count.void", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: COUNT_KINDS[c.kind as keyof typeof COUNT_KINDS] ?? c.kind });
+}
+
+// ─── Implants ────────────────────────────────────────────────────────────────
+const IMPLANT = { id: true, description: true, manufacturer: true, lot: true, serial: true, expiresOn: true, site: true, byName: true, at: true, voidedAt: true, voidedByName: true, voidReason: true } as const;
+const implantInput = z.object({
+  description: z.string().trim().min(3, "Say what the implant is").max(200),
+  manufacturer: z.string().trim().min(2, "Give the maker").max(120),
+  lot: z.string().trim().min(1, "Give the lot or batch number").max(80),
+  serial: optional(80),
+  expiresOn: z.preprocess((v) => (v === "" || v == null ? undefined : v), z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Give the expiry date as a day").optional()),
+  site: optional(120),
+});
+const like = (v: string) => v.replace(/[\\%_]/g, "\\$&"); // % and _ are only characters
+const same = (v: string) => ({ equals: like(v), mode: "insensitive" as const });
+
+/** Record something left in the patient on purpose, from its sticker: what, the maker, and the lot and serial numbers. */
+export async function recordImplant(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "theatre:manage");
+  const i = implantInput.parse(raw);
+  const op = await operationOf(actor, id);
+  if (!canImplant(op)) throw new AppError("An implant is recorded once the operation has begun: after the time out.", 409);
+  const expiresOn = i.expiresOn ? new Date(`${i.expiresOn}T00:00:00.000Z`) : null;
+  // 31 February is not read as 3 March
+  if (expiresOn && (Number.isNaN(expiresOn.getTime()) || expiresOn.toISOString().slice(0, 10) !== i.expiresOn)) throw new AppError("That expiry date is not a day in the calendar.", 400);
+  const made = await db.$transaction(async (tx) => {
+    if (i.serial) {
+      // a serial number belongs to one implant: a second one is a sticker read twice, or put on the wrong record. Two saves of the same sticker go in turn.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${[i.manufacturer, i.lot, i.serial].join("|").toLowerCase()}))`;
+      if (await tx.operationImplant.count({ where: { voidedAt: null, operation: { patient: { deletedAt: null } }, manufacturer: same(i.manufacturer), lot: same(i.lot), serial: same(i.serial) } })) throw new AppError("An implant with this maker, lot and serial number is already recorded. A serial number belongs to one implant: check the sticker.", 409);
+    }
+    return tx.operationImplant.create({ data: { operationId: op.id, ...i, expiresOn, byId: actor.id, byName: actor.name }, select: { id: true } });
+  });
+  await audit(actor, { type: "create", action: "theatre.implant.record", resourceType: "OperationImplant", resourceId: made.id, patientId: op.patientId, detail: `lot ${i.lot}${implantExpired(expiresOn, op.signInAt ?? op.start) ? ", past its expiry date" : ""}` });
+}
+
+/** Withdraw an implant entered in error. It is kept, marked as withdrawn, and leaves the register. */
+export async function voidImplant(actor: Actor, implantId: string, raw: unknown) {
+  authorize(actor, "theatre:manage");
+  const i = why.parse(raw);
+  const m = await db.operationImplant.findUnique({ where: { id: z.string().parse(implantId) }, select: { id: true, operationId: true, lot: true } });
+  if (!m) throw notFound("Implant not found.");
+  const op = await operationOf(actor, m.operationId);
+  if (!(await db.operationImplant.updateMany({ where: { id: m.id, voidedAt: null }, data: { voidedAt: new Date(), voidedByName: actor.name, voidReason: i.reason } })).count) throw new AppError("This implant is already withdrawn.", 409);
+  await audit(actor, { type: "update", action: "theatre.implant.void", resourceType: "OperationImplant", resourceId: m.id, patientId: op.patientId, detail: `lot ${m.lot}` });
+}
+
+/**
+ * The implant register: who received an implant of this lot, serial number, maker or kind. This is what a recall is traced by.
+ * A record this person may not open is found only by its whole lot or serial number, as a recall notice gives it; what the
+ * implant is and who made it stay hidden, and the finding is written in that patient's own trail.
+ */
+export async function implantRegister(actor: Actor, raw: unknown) {
+  authorize(actor, "theatre:read");
+  const q = z.string().trim().max(80).catch("").parse(raw ?? "");
+  if (q.length < 2) return { q, rows: [], more: false, archived: 0 };
+  const has = { contains: like(q), mode: "insensitive" as const }, match = [{ lot: has }, { serial: has }, { manufacturer: has }, { description: has }];
+  const found = await db.operationImplant.findMany({
+    where: { voidedAt: null, operation: { patient: { deletedAt: null } }, OR: match },
+    orderBy: { operation: { start: "desc" } }, take: 501, // closed records are dropped below, so more is read than is shown
+    select: { ...IMPLANT, operation: { select: { id: true, start: true, signInAt: true, patientId: true, patient: { select: { firstName: true, lastName: true, mrn: true } } } } },
+  });
+  const closed = await closedRecords(actor, found.map((m) => m.operation.patientId));
+  const low = q.toLowerCase();
+  const all = found.filter((m) => !closed.has(m.operation.patientId) || (low.length >= 4 && (m.lot.toLowerCase() === low || m.serial?.toLowerCase() === low))) // four characters at least: a short number is too easy to guess
+    .map(({ operation: o, ...m }) => {
+    const shut = closed.has(o.patientId);
+    return { ...m, ...(shut ? { description: NOT_SHOWN, manufacturer: NOT_SHOWN, site: null, expiresOn: null } : {}), closed: shut, expired: !shut && implantExpired(m.expiresOn, o.signInAt ?? o.start), operationId: o.id, start: o.start, patientId: o.patientId, patient: o.patient };
+  });
+  const rows = all.slice(0, 100), more = all.length > 100 || found.length > 500;
+  // a recall is the one search where a patient in an archived record still matters: they are counted, not listed
+  const archived = await db.operationImplant.count({ where: { voidedAt: null, operation: { patient: { deletedAt: { not: null } } }, OR: match } });
+  await audit(actor, { type: "read", action: "theatre.implants.search", resourceType: "OperationImplant", detail: `"${q}": ${rows.length}${more ? " or more" : ""} found` });
+  for (const patientId of new Set(rows.filter((m) => m.closed).map((m) => m.patientId))) await audit(actor, { type: "read", action: "theatre.implants.found", resourceType: "OperationImplant", patientId, detail: `by lot or serial number "${q}"` });
+  return { q, rows, more, archived };
 }
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
-const ROW = { id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } } } as const;
+const ROW = { id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } }, counts: { orderBy: { at: "asc" }, select: COUNT }, implants: { orderBy: { at: "asc" }, select: IMPLANT } } as const;
 type Row = Prisma.OperationGetPayload<{ select: typeof ROW }>;
-const shown = ({ opNote, anaesthetic, ...o }: Row, closed: boolean) => ({
-  ...o, closed, next: nextStep(o), canCancel: canCancel(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
+const shown = ({ opNote, anaesthetic, counts, implants, ...o }: Row, closed: boolean) => ({
+  ...o, closed, canCount: canCount(o), canImplant: canImplant(o), count: countState(closed ? [] : counts), counts: closed ? [] : counts, implants: closed ? [] : implants.map((m) => ({ ...m, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start) })), next: nextStep(o), canCancel: canCancel(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
   // a record this person may not open without a reason: who is on the list and when, not what is being done
   ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null } : {}),
 });

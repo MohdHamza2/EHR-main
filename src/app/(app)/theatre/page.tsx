@@ -4,7 +4,8 @@ import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill, type Tone } from "@/components/tone";
 import { cancelOperationAction, createTheatreAction, moveOperationAction, operationStepAction, setAnaesthetistAction, setTheatreActiveAction } from "@/app/actions";
-import { ANAESTHESIA, OP_STATUS, SIDES, STEPS, type Anaesthesia, type Side, needsAnaesthetist } from "@/lib/theatre";
+import { ANAESTHESIA, OP_STATUS, SIDES, SIGN_OUT_DIFFERS, STEPS, type Anaesthesia, type Side, needsAnaesthetist } from "@/lib/theatre";
+import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
 import { surgeonChoices, theatreList, theatres } from "@/server/theatre";
 
 export const metadata = { title: "Theatre" };
@@ -25,6 +26,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
       <header>
         <h1>Theatre</h1>
         <p className="hint">{list ? "Each theatre's operations for the day, in the order they are planned. To book one, open the patient's chart and choose Stays and referrals." : "Set up the operating theatres here. The lists themselves are for the clinical team."}</p>
+        {list && <p className="no-print text-sm"><Link href="/theatre/implants" className={link}>Implant register</Link> <span className="hint">· who received an implant of a lot, for a recall</span></p>}
       </header>
 
       {list && list.awaiting.length > 0 && (
@@ -86,15 +88,18 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                       {o.note && <p className="hint whitespace-pre-wrap break-words">{o.note}</p>}
                       {o.signInAt && <p className="hint">Sign in {formatTime(o.signInAt)} by {o.signInByName}{o.timeOutAt ? ` · time out ${formatTime(o.timeOutAt)} by ${o.timeOutByName}` : ""}{o.signOutAt ? ` · sign out ${formatTime(o.signOutAt)} by ${o.signOutByName}` : ""}</p>}
                       {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}</p>}
+                      {!o.closed && <><CountSheet op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /><ImplantList op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /></>}
                       {o.closed ? (o.next && <p className="text-sm"><Link href={`/patients/${o.patient.id}`} className={link}>Open chart, with a reason</Link></p>) : manage && (
                         <div className="no-print space-y-2">
                           {o.next === "SIGN_IN" && list.day.future && <p className="hint">The sign in is recorded on the day of the operation.</p>}
-                          {o.next && !(o.next === "SIGN_IN" && list.day.future) && (
+                          {o.next === "SIGN_OUT" && o.count.state === "OPEN" && <p className="hint">Write down the closing count before the sign out. {o.counts.some((c) => c.kind === "CLOSING") ? "After a count is struck out or something is added, the team counts again." : "If the counts were started by mistake, strike them out."}</p>}
+                          {o.next && !(o.next === "SIGN_IN" && list.day.future) && !(o.next === "SIGN_OUT" && o.count.state === "OPEN") && (
                             // keyed by the pause: the "Recorded." of one pause must not stay on screen under the next
-                            <ActionForm key={o.next} action={operationStepAction.bind(null, o.id, o.next)} submit={`Record ${STEPS[o.next].label.toLowerCase()}`} variant="outline" className="space-y-2 rounded-md border p-3">
+                            <ActionForm key={`${o.next}-${o.count.state}`} action={operationStepAction.bind(null, o.id, o.next)} submit={`Record ${STEPS[o.next].label.toLowerCase()}`} variant="outline" className="space-y-2 rounded-md border p-3">
                               <p className="text-sm font-medium">{STEPS[o.next].label}, {STEPS[o.next].when}</p>
                               <p className="break-words font-semibold">{o.patient.firstName} {o.patient.lastName} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side}</p>
-                              <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="confirmed" required className="mt-1" /><span>{STEPS[o.next].confirm}<span className="sr-only"> ({o.patient.firstName} {o.patient.lastName})</span></span></label>
+                              <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="confirmed" required className="mt-1" /><span>{o.next === "SIGN_OUT" && o.count.state === "DIFFERS" ? SIGN_OUT_DIFFERS : STEPS[o.next].confirm}<span className="sr-only"> ({o.patient.firstName} {o.patient.lastName})</span></span></label>
+                              <input type="hidden" name="counts" value={o.count.state} />
                             </ActionForm>
                           )}
                           {o.canName && (
