@@ -4,9 +4,13 @@ import { ActionButton, ActionForm } from "@/components/action-form";
 import { Empty, Pill } from "@/components/tone";
 import { cancelOwnAppointmentAction, requestAppointmentAction, setOwnMessageConsentAction } from "@/app/actions";
 import { ageOn, loadOwnChart } from "@/server/chart";
+import { ownComingOperations } from "@/server/theatre";
+import { ANAESTHESIA, type Anaesthesia } from "@/lib/theatre";
 import { MESSAGE_CHANNELS, MESSAGE_NOTICE, consentState, coversRecall, mobileDigits, type MessageChannel } from "@/lib/patient-messages";
 
 export const metadata = { title: "Appointments" };
+
+const SIDE: Record<string, string> = { LEFT: ", left side", RIGHT: ", right side", BOTH: ", both sides" };
 
 function tomorrowIso() {
   const d = new Date();
@@ -15,7 +19,8 @@ function tomorrowIso() {
 }
 
 export default async function PortalAppointments() {
-  const chart = await loadOwnChart(await requireUser());
+  const actor = await requireUser();
+  const [chart, operations] = await Promise.all([loadOwnChart(actor), ownComingOperations(actor)]);
   const tomorrow = tomorrowIso();
   const mobile = mobileDigits(chart.telecoms.find((t) => t.system === "PHONE")?.value), child = ageOn(chart.dateOfBirth) < 18;
   return (
@@ -37,6 +42,25 @@ export default async function PortalAppointments() {
           </ul>
         )}
       </section>
+      {operations.length > 0 && (
+        <section className="panel space-y-2" aria-labelledby="operations">
+          <h2 id="operations">My operation</h2>
+          {operations.some((o) => o.status === "BOOKED") && <p className="text-sm">The time below is the planned start in theatre, not when to arrive. The clinic tells you when to come and how to prepare.</p>}
+          <ul className="divide-y text-sm">
+            {operations.map((o) => (
+              <li key={o.id} className="space-y-1 py-2">
+                <p className="break-words">
+                  <span className="font-medium">{o.status === "CANCELLED" ? "Was planned for" : "Planned start in theatre:"} {formatDateTime(o.start)}</span> · {o.procedure}{SIDE[o.side] ?? ""} · {o.theatre}{" "}
+                  {o.status === "CANCELLED" ? <Pill tone="amber">called off</Pill> : <Pill tone="green">booked</Pill>}
+                </p>
+                <p className="hint break-words">Surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}{o.anaesthesia === "NONE" ? "" : ` · planned anaesthesia: ${(ANAESTHESIA[o.anaesthesia as Anaesthesia] ?? o.anaesthesia).toLowerCase()}`}</p>
+                {o.status === "CANCELLED" && <p>This operation was called off{o.cancelledAt ? ` on ${formatDate(o.cancelledAt)}` : ""}. If nobody has told you why, or what happens next, send the clinic a message.</p>}
+              </li>
+            ))}
+          </ul>
+          <p className="hint">A planned start can change. An operation cannot be changed or cancelled here: send a message or call the clinic.</p>
+        </section>
+      )}
       <section className="panel space-y-2" aria-labelledby="reminders">
         <h2 id="reminders">Reminders on your phone</h2>
         <p className="text-sm">{MESSAGE_NOTICE.text}</p>

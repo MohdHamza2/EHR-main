@@ -8,6 +8,7 @@ import { dayRange } from "@/lib/theatre";
 import { breakGlass, NOT_SHOWN, onTeams, setRestricted } from "@/server/access";
 import * as deaths from "@/server/deaths";
 import { fhirEverything } from "@/server/fhir";
+import * as portal from "@/server/portal";
 import * as theatre from "@/server/theatre";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
@@ -235,6 +236,68 @@ describe("reading the list", () => {
     expect((await deaths.deathSteps(who["dr.rao"])).decided.filter((s) => s.patientId === c).map((s) => s.operations)).toEqual([2, 2]);
     expect(await db.operation.count({ where: { patientId: c, status: "BOOKED" } })).toBe(0);
     await theatre.bookOperation(who["dr.rao"], c, { ...hernia(), theatreId: two, surgeonId: second.id, start: local(at(15, 2)) });
+  });
+});
+
+describe("the patient's own coming operations", () => {
+  it("shows the patient what is booked and what was called off before theatre, and nothing the team wrote for itself", async () => {
+    const person = await db.patient.create({ data: { mrn: "SHTHEATRE31", firstName: "Lata", lastName: "Theatretest", dateOfBirth: new Date("1975-01-01"), gender: "FEMALE" } });
+    const u = await db.user.create({ data: { email: "lata.portal@test.invalid", name: "Lata Theatretest", role: "PATIENT", password: "x", patientId: person.id } });
+    const lata: Actor = { id: u.id, name: u.name, role: "PATIENT", patientId: person.id }, nurse = who["nurse.priya"];
+    const views = () => db.auditEvent.count({ where: { action: "portal.operations.view", patientId: person.id } });
+    expect(await theatre.ownComingOperations(lata), "nothing booked: nothing shown, nothing in the trail").toEqual([]);
+    expect(await views()).toBe(0);
+    for (const actor of [nurse, who["dr.rao"], who.admin, who.frontdesk]) await expect(theatre.ownComingOperations(actor), "staff have none of their own").rejects.toEqual(status(403));
+
+    const book = (days: number, more: object = {}) => theatre.bookOperation(nurse, person.id, { ...hernia(), surgeonId: fourth.id, start: local(at(9, days)), note: "Latex allergy", ...more });
+    const soon = await book(3), later = await book(10, { procedure: "Removal of a skin lesion", side: "NONE", anaesthesia: "LOCAL" });
+    const mine = await theatre.ownComingOperations(lata);
+    expect(mine.map((o) => [o.id, o.status, o.procedure, o.side, o.anaesthesia, o.surgeonName, o.theatre]), "the soonest first").toEqual([
+      [soon.id, "BOOKED", "Repair of inguinal hernia", "RIGHT", "SPINAL", fourth.name, "Theatre Test 1"],
+      [later.id, "BOOKED", "Removal of a skin lesion", "NONE", "LOCAL", fourth.name, "Theatre Test 1"],
+    ]);
+    expect(Object.keys(mine[0]).sort(), "no booking remark, no reason, nobody's name but the surgeon's and anaesthetist's").toEqual(["anaesthesia", "anaesthetistName", "cancelledAt", "id", "procedure", "side", "start", "status", "surgeonName", "theatre"]);
+    expect(await views()).toBe(1);
+    expect((await theatre.ownComingOperations(who["asha.verma"])).map((o) => o.id), "another patient sees none of them").not.toContain(soon.id);
+
+    // called off before theatre: still shown, as called off, without the reason
+    await theatre.cancelOperation(nurse, later.id, { reason: "Surgeon unwell" });
+    const after = await theatre.ownComingOperations(lata);
+    expect(after.map((o) => [o.id, o.status, !!o.cancelledAt])).toEqual([[soon.id, "BOOKED", false], [later.id, "CANCELLED", true]]);
+    expect(JSON.stringify(after)).not.toMatch(/Surgeon unwell|Latex allergy/);
+    // a booking that was itself a mistake is cancelled as such, and is not shown: it was never this patient's plan
+    const wrong = await book(12, { procedure: "Removal of a metal plate", side: "LEFT" });
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toContain(wrong.id);
+    await theatre.cancelOperation(nurse, wrong.id, { reason: "Booked on the wrong chart", inError: "on" });
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([soon.id, later.id]);
+    expect((await db.auditEvent.findMany({ where: { action: "theatre.operation.cancel", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["booked by mistake", null].sort());
+    // the patient's own access history says why a booking they never saw was cancelled; staff see the tick on the list
+    expect((await portal.accessLog(lata)).filter((e) => e.action === "theatre.operation.cancel").map((e) => e.reason).sort()).toEqual(["booked by mistake", null].sort());
+    const listed = (await theatre.theatreList(nurse, dayOf(at(9, 12)))).theatres.flatMap((t) => t.operations).find((o) => o.id === wrong.id);
+    expect(listed?.bookedInError).toBe(true);
+    // the tick means nothing once the patient has been signed in: it is not stored
+    const begun = await book(14);
+    await db.operation.update({ where: { id: begun.id }, data: { status: "IN_THEATRE", signInAt: new Date() } });
+    await theatre.cancelOperation(nurse, begun.id, { reason: "Pressure fell after induction", inError: "on" });
+    expect((await db.operation.findUniqueOrThrow({ where: { id: begun.id } })).bookedInError).toBe(false);
+    await db.operation.update({ where: { id: begun.id }, data: { start: at(9, -5) } });
+    // an archived record shows nothing
+    await db.patient.update({ where: { id: person.id }, data: { deletedAt: new Date() } });
+    try { expect(await theatre.ownComingOperations(lata)).toEqual([]); } finally { await db.patient.update({ where: { id: person.id }, data: { deletedAt: null } }); }
+
+    // one that has begun, one called off after the sign in, and one whose day has passed are no longer plans
+    const set = (id: string, data: object) => db.operation.update({ where: { id }, data });
+    await set(soon.id, { status: "IN_THEATRE", signInAt: new Date() });
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([later.id]);
+    await set(soon.id, { status: "CANCELLED", cancelledAt: new Date() }); // called off on the table: the patient was there
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([later.id]);
+    await set(soon.id, { status: "BOOKED", signInAt: null, cancelledAt: null, start: at(9, -1) }); // booked for yesterday and never begun
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([later.id]);
+    await set(soon.id, { start: at(0) }); // from midnight today it is today's
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([soon.id, later.id]);
+    await set(later.id, { start: at(9, -2) });
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id), "a called-off one is dropped once its day has passed").toEqual([soon.id]);
+    await db.operation.updateMany({ where: { id: { in: [soon.id, later.id] } }, data: { status: "CANCELLED", start: at(9, -5) } }); // out of the way of the tests below
   });
 });
 

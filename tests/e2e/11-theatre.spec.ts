@@ -302,7 +302,44 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await ops.getByLabel("Minutes").fill("30");
   await ops.getByRole("button", { name: "Book operation" }).click();
   await done(doctor, /Operation booked/);
+  // Version 1.25: two more bookings, one called off for a reason and one that was a mistake
+  for (const [procedure, time] of [["Release of a trigger finger", "18:00"], ["Removal of a wrist plate", "19:00"]]) {
+    await ops.getByLabel("Operation", { exact: true }).fill(procedure);
+    await ops.getByLabel("Side").selectOption("RIGHT");
+    await ops.getByLabel("Anaesthesia").selectOption("NONE");
+    await ops.getByLabel("Planned start").fill(`${today}T${time}`);
+    await ops.getByLabel("Minutes").fill("30");
+    await ops.getByRole("button", { name: "Book operation" }).click();
+    await expect(ops.getByText(procedure)).toBeVisible();
+  }
+  await doctor.goto("/theatre");
+  for (const [procedure, mistake] of [["Release of a trigger finger", false], ["Removal of a wrist plate", true]] as const) {
+    const booked = doctor.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: procedure });
+    await booked.getByText(/Cancel the operation of .*Verma/).click();
+    await booked.getByLabel("Why it is called off").fill(mistake ? "Booked on the wrong chart" : "Surgeon unwell");
+    if (mistake) await booked.getByLabel(/booked by mistake/).check();
+    await booked.getByRole("button", { name: "Cancel operation" }).click();
+    await expect(booked).toContainText(mistake ? "Booked on the wrong chart · booked by mistake, not shown to the patient" : "Surgeon unwell");
+  }
   await doctor.context().close();
+
+  // once booked, the patient sees the plan on the portal; one called off on the table (the test above) is not a plan, nor is a mistaken booking
+  const waiting = await as(browser, "asha");
+  await waiting.goto("/portal/appointments");
+  const planned = waiting.getByRole("region", { name: "My operation" });
+  await expect(planned).toContainText(/Was planned for .* · Release of a trigger finger, right side · Theatre 1/);
+  await expect(planned.getByText("called off", { exact: true })).toBeVisible();
+  await expect(planned).not.toContainText("Surgeon unwell");
+  await expect(planned).not.toContainText("Removal of a wrist plate");
+  await expect(planned).not.toContainText("anaesthesia: none");
+  await expect(planned).toContainText("not when to arrive");
+  await expect(planned).toContainText(/Planned start in theatre: .* · Fixation of a fractured ankle, left side · Theatre 1/);
+  await expect(planned).toContainText("Surgeon Dr. Meera Rao · planned anaesthesia: local");
+  await expect(planned.getByText("booked", { exact: true })).toBeVisible();
+  await expect(planned).not.toContainText("Excision of a lipoma");
+  await waiting.screenshot({ path: "test-results/evidence/portal-operation.png", fullPage: true });
+  expect(await quality(waiting)).toEqual({ serious: [], overflow: 0 });
+  await waiting.context().close();
 
   const nurse = await as(browser, "nurse");
   await nurse.goto("/theatre");
@@ -377,6 +414,12 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   for (const text of ["Asha Verma", "LOT-5521", "PL-0042", "09506000134352", "It does not say whether a scan", "Only implants placed and recorded at this clinic are listed"]) await expect(own).toContainText(text);
   await asha.screenshot({ path: "test-results/evidence/portal-implant-card.png", fullPage: true });
   expect(await quality(asha)).toEqual({ serious: [], overflow: 0 });
+  await asha.goto("/portal/appointments"); // the operation is done: it is no longer something to come
+  await expect(asha.getByRole("heading", { name: "Appointments", level: 1 })).toBeVisible();
+  const left = asha.getByRole("region", { name: "My operation" }); // only the one called off today is still listed
+  await expect(left).toContainText("Release of a trigger finger");
+  await expect(left).not.toContainText("Fixation of a fractured ankle");
+  await expect(left).not.toContainText("not when to arrive");
   await asha.goto("/portal/access"); // that the clinic printed it is in her own trail
   await expect(asha.getByText("Opened your implant card to print").first()).toBeVisible();
   await asha.context().close();

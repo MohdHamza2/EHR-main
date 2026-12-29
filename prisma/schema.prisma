@@ -1579,6 +1579,7 @@ model Operation {
   cancelledAt     DateTime?
   cancelledByName String?
   cancelReason    String?
+  bookedInError   Boolean   @default(false) // called off because the booking itself was a mistake (wrong patient or details): the patient is not shown it
 
   opNote OperationNote? // "note" above is the booking remark
   anaesthetic AnaestheticRecord?

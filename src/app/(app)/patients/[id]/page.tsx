@@ -590,7 +590,7 @@ async function CareTab({ chart, actor }: TabProps) {
             <ul className="divide-y text-sm">
               {operations.map((o) => (
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                  <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}</span>
+                  <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}</span>
                   <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link>{(o.noteState === "SIGNED" || o.recordState === "SIGNED") && <Link href={`/theatre/operation/${o.id}`} className="font-medium text-primary hover:underline">Print<span className="sr-only"> the signed papers of {o.procedure}</span></Link>}</span>
                   {(o.counts.length > 0 || o.implants.length > 0) && <div className="w-full space-y-2"><CountSheet op={o} who={o.procedure} manage={false} /><ImplantList op={o} who={o.procedure} manage={false} /><p className="hint">Counts and implants are entered and corrected on the theatre list of the day.</p></div>}
                   {o.noteState && (
@@ -669,7 +669,7 @@ async function CareTab({ chart, actor }: TabProps) {
           )}
           {book && (rooms.length === 0 ? <Callout tone="amber">No theatre is set up. An administrator adds theatres on the Theatre page.</Callout> : (
             <ActionForm action={act.bookOperationAction.bind(null, chart.id)} submit="Book operation">
-              <div><label className="label" htmlFor="op-procedure">Operation</label><input id="op-procedure" name="procedure" required minLength={3} maxLength={200} className="field" placeholder="Repair of inguinal hernia" /></div>
+              <div><label className="label" htmlFor="op-procedure">Operation</label><input id="op-procedure" name="procedure" required minLength={3} maxLength={200} className="field" placeholder="Repair of inguinal hernia" /><p className="hint">The patient reads these words on their portal.</p></div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div><label className="label" htmlFor="op-side">Side</label><select id="op-side" name="side" required defaultValue="" className="field"><option value="" disabled>Choose</option>{Object.entries(SIDES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
                 <div><label className="label" htmlFor="op-anaesthesia">Anaesthesia</label><select id="op-anaesthesia" name="anaesthesia" required defaultValue="" className="field"><option value="" disabled>Choose</option>{Object.entries(ANAESTHESIA).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
@@ -680,6 +680,7 @@ async function CareTab({ chart, actor }: TabProps) {
               </div>
               <div><label className="label" htmlFor="op-anaesthetist">Anaesthetist <span className="hint">(optional)</span></label><select id="op-anaesthetist" name="anaesthetistId" defaultValue="" className="field"><option value="">Not named yet</option>{surgeons.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select><p className="hint">The one named is reminded of the anaesthetic record. It can also be done from the theatre list.</p></div>
               <div><label className="label" htmlFor="op-note">Note for the theatre <span className="hint">(optional)</span></label><input id="op-note" name="note" maxLength={500} className="field" placeholder="Latex allergy; needs the image intensifier" /><p className="hint">The side and the anaesthesia are chosen each time; nothing is filled in for you.</p></div>
+              <p className="hint">Once booked, the patient sees on their portal the planned start, the operation and its side, the planned anaesthesia, the theatre and the names of the surgeon and anaesthetist, and is shown if it is called off. They do not see the note for the theatre or the reason it was called off. A booking made by mistake is cancelled on the Theatre page with the booked-by-mistake box ticked, and is then not shown.</p>
             </ActionForm>
           ))}
         </section>
