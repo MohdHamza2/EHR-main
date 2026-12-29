@@ -1,7 +1,7 @@
 // The signed papers of one operation on a sheet to print. It is written by clinicians for clinicians (a referral, the paper record),
 // so it is in English only and kept apart from the papers a patient takes home, whose every heading has a second language.
 import { formatDate } from "@/lib/utils";
-import { ANAESTHESIA, asaLabel, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, asaLabel, COUNT_KINDS, countState, countWords, implantExpired, SIDES, type Anaesthesia, type CountKind, type Side } from "@/lib/theatre";
 import type { operationSheet } from "@/server/theatre";
 import { PrintSheet, SheetSection } from "./sheet";
 
@@ -14,6 +14,7 @@ const Line = ({ label, children }: { label: string; children: React.ReactNode })
 /** What is signed about one operation: how it ran, the operation note and the anaesthetic record. Written by clinicians for clinicians, so in English only. */
 export function OperationSheet({ op }: { op: Awaited<ReturnType<typeof operationSheet>> }) {
   const n = op.opNote, r = op.anaesthetic;
+  const counts = op.counts.filter((c) => !c.voidedAt), count = countState(op.counts), implants = op.implants.filter((m) => !m.voidedAt);
   return (
     <PrintSheet title={op.status === "CANCELLED" ? "Anaesthetic record (operation called off)" : "Operation note"} patient={op.patient}
       foot={<>{n && <p>Operation note signed by {n.authorName} on {formatDate(n.signedAt, TIME)}.</p>}{r && <p>Anaesthetic record signed by {r.authorName} on {formatDate(r.signedAt, TIME)}.</p>}<p className="pt-6">Signature: ______________________</p></>}>
@@ -56,6 +57,17 @@ export function OperationSheet({ op }: { op: Awaited<ReturnType<typeof operation
           <Added items={r.addenda} />
         </SheetSection>
       ) : <p className="hint text-sm">The anaesthetic record is not signed yet and is not printed.</p>}
+      {implants.length > 0 && (
+        <SheetSection title="Implants">
+          <ul className="space-y-1">{implants.map((m) => <li key={m.id} className="break-words"><span className="font-medium">{m.description}</span>{m.site ? ` (${m.site})` : ""} · {m.manufacturer} · lot {m.lot}{m.serial ? ` · serial ${m.serial}` : ""}{m.expiresOn ? ` · expiry ${formatDate(m.expiresOn, "d MMM yyyy")}${implantExpired(m.expiresOn, op.signInAt ?? op.start) ? " (past its expiry date when placed)" : ""}` : ""}</li>)}</ul>
+        </SheetSection>
+      )}
+      {counts.length > 0 && (
+        <SheetSection title="Counts">
+          <ul className="space-y-1">{counts.map((c) => <li key={c.id} className="break-words">{COUNT_KINDS[c.kind as CountKind] ?? c.kind}: {c.swabs} swabs, {c.sharps} needles and blades, {c.instruments} instruments · {formatDate(c.at, TIME)} by {c.byName} with {c.withName}{c.note ? ` · ${c.note}` : ""}</li>)}</ul>
+          <p className="font-medium">{count.state === "AGREES" ? "The closing count agrees." : count.state === "DIFFERS" ? `The closing count does not agree: ${countWords(count.differences)}.` : "No closing count was written down."}</p>
+        </SheetSection>
+      )}
     </PrintSheet>
   );
 }

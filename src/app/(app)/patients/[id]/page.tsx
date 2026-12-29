@@ -35,6 +35,7 @@ import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
 import { operationsOf, surgeonChoices, theatres } from "@/server/theatre";
 import { AnaestheticRecordForm, OperationNoteForm } from "@/components/chart/operation-note";
+import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
 import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
@@ -591,6 +592,7 @@ async function CareTab({ chart, actor }: TabProps) {
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}</span>
                   <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link>{(o.noteState === "SIGNED" || o.recordState === "SIGNED") && <Link href={`/theatre/operation/${o.id}`} className="font-medium text-primary hover:underline">Print<span className="sr-only"> the signed papers of {o.procedure}</span></Link>}</span>
+                  {(o.counts.length > 0 || o.implants.length > 0) && <div className="w-full space-y-2"><CountSheet op={o} who={o.procedure} manage={false} /><ImplantList op={o} who={o.procedure} manage={false} /><p className="hint">Counts and implants are entered and corrected on the theatre list of the day.</p></div>}
                   {o.noteState && (
                     <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`Operation note, ${o.procedure}`}>
                       {o.opNote?.signedAt && "findings" in o.opNote ? (
