@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.20.0 (29 December 2026): the anaesthetic record, and the signed papers of an operation on one printed sheet
+
+### Added
+
+- **The anaesthetic record.** From the sign in, a physician writes on the patient's chart the assessment before the operation, the ASA physical status class, the anaesthesia given, the airway, the drugs and fluids given, any events, when the anaesthetic started and ended, and the care in recovery.
+- **A draft until the patient has left theatre.** It is saved as often as needed, any physician who may open the chart can carry it on, and a form filled from an older copy is refused. It is signed once, after the sign out, when it says which anaesthesia and which drugs were given; after that it is only added to.
+- **Kept when an operation is called off.** An operation can be called off after the sign in, when a spinal or an induction may already have been given. The record stays on the chart, can be finished and signed, is printed with why the operation was called off, and goes into the record export as an operation not done.
+- **What was given is chosen, not copied.** The form shows the anaesthesia that was booked and leaves "Anaesthesia given" to be chosen. "Emergency" needs a class. A time in the future, or more than a day before the sign in, is refused.
+- **The signed papers of an operation on one printed sheet.** A "Print" link on the chart opens the operation as it ran (operation, side, surgeon, theatre, the three pauses), the signed operation note and the signed anaesthetic record, each with what was added to it. A draft is never printed. Each opening of the sheet is audited and shows in the patient's access history.
+- **On the theatre list.** Each row says whether the anaesthetic record is signed or in draft, and a finished operation under general, spinal or regional anaesthesia or sedation says when it has none.
+- **In the record export.** A signed anaesthetic record travels with its operation (FHIR `Procedure` note), with its start and end and what was added to it. A draft is not exported.
+
+### Changed
+
+- **An operation called off after the sign in is in the record export when its anaesthetic record is signed** (status "not done", with the reason). Before, no called-off operation was exported.
+- **Care-team access (only where the clinic has turned it on).** An operation called off after the sign in now counts like one that finished: its surgeon stays on the patient's team for 30 days and the nurses for the rest of that day. One called off before the sign in still puts nobody on a team.
+
+### Not in this change
+
+- **A summary, not a minute-by-minute anaesthetic chart.** No vital signs over time, no gas or infusion rates, no connection to a monitor.
+- **The ASA class is recorded as a class only.** The Society's definitions are not reproduced in the app.
+- **No anaesthetist on the booking.** So nobody is reminded of a record still owed, and with care-team access on the anaesthetist gives a reason to open the chart.
+- **The printed sheet is in English only;** it is a paper for clinicians.
+- **No implant register or count sheet.**
+- **The patient does not see these papers on a portal page;** they are in the copy of the record they download.
+- **Free text:** no coded drugs, no checks on the doses written here, and no AI draft.
+
 ## 1.19.0 (27 December 2026): the operation note, and the theatre team on the care team
 
 ### Added
