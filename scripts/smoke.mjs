@@ -183,6 +183,8 @@ check("physician and nurse see the theatre list", (await theatreOf(doc)).include
 check("administrator sets up theatres without seeing a list", ((b) => b.includes("Theatre set-up") && !b.includes(LIST))(await theatreOf(admin)));
 check("front desk, laboratory and pharmacy have no theatre list or set-up", (await Promise.all([desk, tech, pharm].map(theatreOf))).every((b) => !b.includes(LIST) && !b.includes("Theatre set-up")));
 check("patient cannot open the theatre list", (await pt.text("/theatre")).status === 307);
+const REGISTER = "Every implant recorded at an operation", registerOf = async (who) => (await who.text("/theatre/implants?q=lot")).body;
+check("physician and nurse search the implant register, and nobody else does", (await registerOf(doc)).includes(REGISTER) && (await registerOf(nurse)).includes(REGISTER) && (await Promise.all([admin, desk, tech, pharm].map(registerOf))).every((b) => !b.includes(REGISTER)) && (await pt.text("/theatre/implants?q=lot")).status === 307);
 
 // Version 1.3: prescription sheet, the imaging interface
 const dicomweb = (await fetch(base + "/api/dicomweb/studies", { method: "POST", body: "x", headers: { authorization: "Bearer not-the-key", "content-type": "multipart/related; boundary=b" } })).status;

@@ -2,6 +2,7 @@
 // Version 1.19: the surgeon writes, signs and adds to the operation note.
 // Version 1.20: the anaesthetic record, and the signed papers of an operation on one printed sheet.
 // Version 1.21: the anaesthetist is named at the booking or from the list, and is reminded of a record still owed.
+// Version 1.22: the count sheet the sign out waits for, implants copied from the sticker, and the implant register.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { as, done, openChart } from "./helpers";
@@ -70,9 +71,46 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(row.getByText("Time out, before the first cut")).toBeVisible();
   await nurse.screenshot({ path: "test-results/evidence/theatre-list.png", fullPage: true });
   expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
+  // the count sheet: two people count before the first cut
+  const counts = row.getByRole("group", { name: "Count sheet, Sunita Sharma" });
+  const tally = async (swabs: number, sharps: number, instruments: number) => {
+    await counts.getByLabel("swabs").fill(String(swabs));
+    await counts.getByLabel("needles and blades").fill(String(sharps));
+    await counts.getByLabel("instruments").fill(String(instruments));
+    await counts.getByLabel("Counted with").fill("Sister Mary");
+    await counts.getByRole("button", { name: "Write down this count" }).click();
+  };
+  await tally(10, 4, 20);
+  await expect(counts).toContainText("First count, before the first cut: 10 swabs, 4 needles and blades, 20 instruments");
+  await expect(counts).toContainText("closing count not written down");
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record time out" }).click();
   await expect(row.getByText("Cancel the operation of Sunita Sharma"), "after the first cut it is finished, not cancelled").toHaveCount(0);
+  // counting has begun, so the sign out waits for the closing count
+  await expect(row).toContainText("Write down the closing count before the sign out");
+  await expect(row.getByRole("button", { name: "Record sign out" })).toHaveCount(0);
+  // a closing count one swab short is not saved without what was done; saved with it, the sign out says so
+  await tally(9, 4, 20);
+  await expect(counts).toContainText("This count does not agree: 1 swab missing");
+  await counts.getByLabel(/what was done about it/).fill("Surgeon told; wound and drapes searched");
+  await counts.getByRole("button", { name: "Write down this count" }).click();
+  await expect(counts.getByText("The closing count does not agree: 1 swab missing")).toBeVisible();
+  await expect(row.getByText("The closing count does not agree. The surgeon has been told")).toBeVisible();
+  // the swab is found and counted again
+  await tally(10, 4, 20);
+  await expect(counts).toContainText("counts agree");
+  await expect(row.getByText("Instrument, swab and needle counts are correct or do not apply")).toBeVisible();
+  // the implant, copied from its sticker
+  const implants = row.getByRole("group", { name: "Implants, Sunita Sharma" });
+  await implants.getByText("Record an implant of Sunita Sharma").click();
+  await implants.getByLabel("What it is").fill("Polypropylene mesh 15 x 10 cm");
+  await implants.getByLabel("Maker").fill("Meshco");
+  await implants.getByLabel("Lot or batch number").fill("LOT-7781");
+  await implants.getByLabel("Where it was placed").fill("Right groin");
+  await implants.getByRole("button", { name: "Record implant" }).click();
+  await expect(implants).toContainText("Polypropylene mesh 15 x 10 cm (Right groin) · Meshco · lot LOT-7781");
+  await nurse.screenshot({ path: "test-results/evidence/theatre-counts.png", fullPage: true });
+  expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record sign out" }).click();
   await expect(row).toContainText("done");
@@ -80,6 +118,17 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(nurse.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Sharma" })).toContainText(/sign out .* by Priya Nair/);
   await openChart(nurse, "Sharma", "care");
   await expect(nurse.getByRole("region", { name: "Operations" }).getByRole("listitem").first()).toContainText("done");
+  await expect(nurse.getByRole("group", { name: /Count sheet/ })).toContainText("counts agree");
+  await expect(nurse.getByRole("group", { name: /Implants/ })).toContainText("lot LOT-7781");
+  // the register: who received this lot
+  await nurse.goto("/theatre/implants");
+  await nurse.getByLabel("Lot, serial number, maker or kind of implant").fill("lot-7781");
+  await nurse.getByRole("button", { name: "Search" }).click();
+  const found = nurse.getByRole("region", { name: /1 found for/ });
+  await expect(found).toContainText("Sunita Sharma");
+  await expect(found).toContainText("Polypropylene mesh 15 x 10 cm (Right groin) · Meshco · lot LOT-7781");
+  await nurse.screenshot({ path: "test-results/evidence/implant-register.png", fullPage: true });
+  expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
   await expect(nurse.getByRole("group", { name: /Operation note/ })).toContainText("No operation note yet");
   await nurse.context().close();
 
@@ -153,6 +202,8 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(sheet).toContainText("Histology: benign lipoma of the cord");
   await expect(sheet).toContainText("Bupivacaine heavy 12 mg");
   await expect(sheet).toContainText(/sign in .* · time out .* · sign out/);
+  await expect(sheet).toContainText("Polypropylene mesh 15 x 10 cm (Right groin) · Meshco · lot LOT-7781");
+  await expect(sheet).toContainText("The closing count agrees.");
   await surgeon.screenshot({ path: "test-results/evidence/operation-sheet.png", fullPage: true });
   expect(await quality(surgeon)).toEqual({ serious: [], overflow: 0 });
   await surgeon.goto("/theatre");
