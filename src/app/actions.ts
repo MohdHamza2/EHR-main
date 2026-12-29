@@ -183,6 +183,10 @@ export const saveAnaestheticRecordAction = async (patientId: string, id: string,
   return attempt((a) => theatre.saveAnaestheticRecord(a, id, fields(fd), sign), { revalidate: care(patientId), message: sign ? "Anaesthetic record signed." : "Draft saved." });
 };
 export const addToAnaestheticRecordAction = async (patientId: string, id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.addToAnaestheticRecord(a, id, fields(fd)), { revalidate: care(patientId), message: "Added to the record." });
+export const recordCountAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.recordCount(a, id, fields(fd)), { revalidate: "/theatre", message: "Count written down." });
+export const voidCountAction = async (countId: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.voidCount(a, countId, fields(fd)), { revalidate: "/theatre", message: "Count struck out." });
+export const recordImplantAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.recordImplant(a, id, fields(fd)), { revalidate: "/theatre", message: "Implant recorded." });
+export const voidImplantAction = async (implantId: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.voidImplant(a, implantId, fields(fd)), { revalidate: "/theatre", message: "Implant withdrawn." });
 export const operationStepAction = async (id: string, step: string, _: S, fd: FormData): Promise<S> => attempt((a) => theatre.recordStep(a, id, { ...fields(fd), step }), { revalidate: "/theatre", message: "Recorded." });
 export const createWardAction = async (_: S, fd: FormData): Promise<S> => attempt((a) => inpatient.createWard(a, fields(fd)), { revalidate: "/wards", message: "Ward added." });
 export const addBedsAction = async (wardId: string, _: S, fd: FormData): Promise<S> => attempt((a) => inpatient.addBeds(a, wardId, fields(fd)), { revalidate: "/wards", message: "Beds added." });
