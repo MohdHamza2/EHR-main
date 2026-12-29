@@ -30,6 +30,7 @@ export function ImplantCard({ card }: { card: Awaited<ReturnType<typeof implantC
                 <div><dt className="hint">Where in the body</dt><dd className="break-words">{m.site ?? "Not recorded"}</dd></div>
                 <div><dt className="hint">Placed on</dt><dd>{formatDate(m.placedOn, DAY)}</dd></div>
                 <div><dt className="hint">Surgeon</dt><dd className="break-words">{m.surgeonName}</dd></div>
+                {m.deviceId && <div><dt className="hint">Device identifier (GTIN)</dt><dd className="break-all tabular-nums">{m.deviceId}</dd></div>}
                 <div className="col-span-2 sm:col-span-3"><dt className="hint">Operation</dt><dd className="break-words">{m.procedure}{SIDE[m.side] ?? ""}</dd></div>
               </dl>
             </li>
