@@ -1,5 +1,6 @@
 // Version 1.18: operating theatre lists. An administrator sets a theatre up, a physician books from the chart, a nurse records the three pauses.
 // Version 1.19: the surgeon writes, signs and adds to the operation note.
+// Version 1.20: the anaesthetic record, and the signed papers of an operation on one printed sheet.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { as, done, openChart } from "./helpers";
@@ -112,9 +113,37 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await expect(note).toContainText("Histology: benign lipoma of the cord");
   await surgeon.screenshot({ path: "test-results/evidence/operation-note.png", fullPage: true });
   expect(await quality(surgeon)).toEqual({ serious: [], overflow: 0 });
+  // the anaesthetic record: the list says it is missing; it is refused a signature until it says what was given, then signed
   await surgeon.goto("/theatre");
   await expect(surgeon.getByRole("region", { name: /Operation notes awaiting you/ }), "nothing is owed any more").toHaveCount(0);
   await expect(surgeon.getByRole("region", { name: "Theatre 1" })).toContainText("note signed");
+  await expect(surgeon.getByRole("region", { name: "Theatre 1" })).toContainText("no anaesthetic record yet");
+  await openChart(surgeon, "Sharma", "care");
+  const record = surgeon.getByRole("group", { name: /Anaesthetic record/ });
+  await record.getByText("Write the anaesthetic record").click();
+  await expect(record.getByLabel("Anaesthesia given"), "it starts from the anaesthesia that was booked").toHaveValue("SPINAL");
+  await record.getByLabel("ASA physical status").selectOption("2");
+  await record.getByLabel("Assessment before the operation").fill("Mallampati 2, fasted 8 hours");
+  await record.getByRole("button", { name: "Sign record" }).click();
+  await expect(record.getByRole("alert")).toContainText("drugs given");
+  await record.getByLabel("Drugs and fluids given").fill("Bupivacaine heavy 12 mg; Ringer lactate 1 litre");
+  await record.getByRole("button", { name: "Sign record" }).click();
+  await expect(record).toContainText(/Signed by Dr\. Meera Rao/);
+  await expect(record).toContainText("ASA II");
+  await surgeon.screenshot({ path: "test-results/evidence/anaesthetic-record.png", fullPage: true });
+  // both signed papers on one sheet to print
+  await surgeon.getByRole("link", { name: /^Print/ }).click();
+  const sheet = surgeon.getByRole("article");
+  await expect(sheet.getByRole("heading", { level: 1 })).toHaveText("Operation note");
+  await expect(sheet).toContainText("Sunita Sharma");
+  await expect(sheet).toContainText("Sac reduced, mesh repair, skin closed in layers");
+  await expect(sheet).toContainText("Histology: benign lipoma of the cord");
+  await expect(sheet).toContainText("Bupivacaine heavy 12 mg");
+  await expect(sheet).toContainText(/sign in .* · time out .* · sign out/);
+  await surgeon.screenshot({ path: "test-results/evidence/operation-sheet.png", fullPage: true });
+  expect(await quality(surgeon)).toEqual({ serious: [], overflow: 0 });
+  await surgeon.goto("/theatre");
+  await expect(surgeon.getByRole("region", { name: "Theatre 1" })).toContainText("anaesthetic record signed");
   await surgeon.context().close();
 
   // a nurse reads the signed note and cannot add to it
@@ -122,6 +151,8 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   await openChart(reader, "Sharma", "care");
   await expect(reader.getByRole("group", { name: /Operation note/ })).toContainText("Sac reduced, mesh repair");
   await expect(reader.getByText("Add to this note")).toHaveCount(0);
+  await expect(reader.getByRole("group", { name: /Anaesthetic record/ })).toContainText("Bupivacaine heavy 12 mg");
+  await expect(reader.getByText("Add to this record")).toHaveCount(0);
   await reader.context().close();
 
   const desk = await as(browser, "frontdesk");
