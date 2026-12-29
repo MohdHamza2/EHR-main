@@ -308,7 +308,8 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   const waiting = await as(browser, "asha");
   await waiting.goto("/portal/appointments");
   const planned = waiting.getByRole("region", { name: "My operation" });
-  await expect(planned).toContainText("Fixation of a fractured ankle, left side · Theatre 1");
+  await expect(planned).toContainText("not when to arrive");
+  await expect(planned).toContainText(/Planned start in theatre: .* · Fixation of a fractured ankle, left side · Theatre 1/);
   await expect(planned).toContainText("Surgeon Dr. Meera Rao · planned anaesthesia: local");
   await expect(planned.getByText("booked", { exact: true })).toBeVisible();
   await expect(planned).not.toContainText("Excision of a lipoma");

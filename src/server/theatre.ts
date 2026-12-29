@@ -207,12 +207,12 @@ export async function setAnaesthetist(actor: Actor, id: string, raw: unknown) {
 /** Call an operation off, with the reason. Possible until the first cut. */
 export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
-  const { reason } = z.object({ reason: z.string().trim().min(5, "Say why the operation is called off").max(300) }).parse(raw);
+  const { reason, inError } = z.object({ reason: z.string().trim().min(5, "Say why the operation is called off").max(300), inError: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()) }).parse(raw);
   const op = await operationOf(actor, id);
   if (!canCancel(op)) throw new AppError(op.status === "IN_THEATRE" ? "The operation has started, so it is finished with the sign out. Write what happened in the notes." : "This operation is already finished or cancelled.", 409);
-  const { count } = await db.operation.updateMany({ where: { id: op.id, OR: [{ status: "BOOKED" }, { status: "IN_THEATRE", timeOutAt: null }] }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledByName: actor.name, cancelReason: reason } });
+  const { count } = await db.operation.updateMany({ where: { id: op.id, OR: [{ status: "BOOKED" }, { status: "IN_THEATRE", timeOutAt: null }] }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledByName: actor.name, cancelReason: reason, bookedInError: inError } });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
-  await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId });
+  await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: inError ? "booked by mistake" : undefined });
 }
 
 const stepInput = z.object({ step: z.enum(STEP_KEYS), confirmed: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()), counts: z.string().max(10).optional() });
@@ -591,14 +591,14 @@ export async function implantCard(actor: Actor, patientId: string) {
 }
 
 /**
- * My operations still to come, from today on, and any called off before I went to theatre: when, what, where and by whom.
+ * My operations still to come, from today on, and any called off before I went to theatre (unless it was booked by mistake): when, what, where and by whom.
  * It is a plan, so it is shown to the patient it is for and is not in the record export. Nothing the team wrote for itself
  * (the booking remark, why one was called off, who booked it) is given.
  */
 export async function ownComingOperations(actor: Actor) {
   const patientId = ownPatientId(actor);
   const ops = await db.operation.findMany({
-    where: { patientId, patient: { deletedAt: null }, start: { gte: dayRange(undefined).from }, OR: [{ status: "BOOKED" }, { status: "CANCELLED", signInAt: null }] },
+    where: { patientId, patient: { deletedAt: null }, start: { gte: dayRange(undefined).from }, OR: [{ status: "BOOKED" }, { status: "CANCELLED", signInAt: null, bookedInError: false }] }, // a booking that was itself a mistake was never the patient's plan
     orderBy: { start: "asc" }, take: 20,
     select: { id: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistName: true, start: true, status: true, cancelledAt: true, theatre: { select: { name: true } } },
   });

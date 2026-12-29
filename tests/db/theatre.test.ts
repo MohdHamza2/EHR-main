@@ -264,6 +264,15 @@ describe("the patient's own coming operations", () => {
     const after = await theatre.ownComingOperations(lata);
     expect(after.map((o) => [o.id, o.status, !!o.cancelledAt])).toEqual([[soon.id, "BOOKED", false], [later.id, "CANCELLED", true]]);
     expect(JSON.stringify(after)).not.toMatch(/Surgeon unwell|Latex allergy/);
+    // a booking that was itself a mistake is cancelled as such, and is not shown: it was never this patient's plan
+    const wrong = await book(12, { procedure: "Removal of a metal plate", side: "LEFT" });
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toContain(wrong.id);
+    await theatre.cancelOperation(nurse, wrong.id, { reason: "Booked on the wrong chart", inError: "on" });
+    expect((await theatre.ownComingOperations(lata)).map((o) => o.id)).toEqual([soon.id, later.id]);
+    expect((await db.auditEvent.findMany({ where: { action: "theatre.operation.cancel", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["booked by mistake", null].sort());
+    // an archived record shows nothing
+    await db.patient.update({ where: { id: person.id }, data: { deletedAt: new Date() } });
+    try { expect(await theatre.ownComingOperations(lata)).toEqual([]); } finally { await db.patient.update({ where: { id: person.id }, data: { deletedAt: null } }); }
 
     // one that has begun, one called off after the sign in, and one whose day has passed are no longer plans
     const set = (id: string, data: object) => db.operation.update({ where: { id }, data });

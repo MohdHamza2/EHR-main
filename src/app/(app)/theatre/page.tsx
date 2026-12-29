@@ -125,6 +125,8 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                               <summary className="cursor-pointer text-sm font-medium text-primary">Cancel the operation of {o.patient.firstName} {o.patient.lastName}</summary>
                               <ActionForm action={cancelOperationAction.bind(null, o.id)} submit="Cancel operation" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
                                 <div className="min-w-0 flex-1"><label className="label" htmlFor={`cx-${o.id}`}>Why it is called off</label><input id={`cx-${o.id}`} name="reason" required minLength={5} maxLength={300} className="field" /></div>
+                                <label className="flex w-full items-start gap-2 text-sm"><input type="checkbox" name="inError" className="mt-1" /><span>It was booked by mistake (wrong patient or wrong details)</span></label>
+                                <p className="hint w-full">The patient sees on the portal that an operation was called off, without the reason. One booked by mistake is not shown to them.</p>
                               </ActionForm>
                             </details>
                           )}
