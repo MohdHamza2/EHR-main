@@ -82,13 +82,17 @@ export function countState(rows: CountRow[]) {
   const live = rows.filter((r) => !r.voidedAt).sort((a, b) => a.at.getTime() - b.at.getTime());
   const first = live.find((r) => r.kind === "FIRST");
   // every row struck out: counts do not apply, unless a closing count was ever taken
+  // shortcut: counts with a closing count, written on the wrong patient's sheet, are cleared only by counting again (0 and 0 if nothing is counted); upgrade when a second person can confirm that a sheet is void
   if (!live.length) return { state: rows.some((r) => r.kind === "CLOSING") ? ("OPEN" as const) : ("NONE" as const), expected: null, differences: [] };
   if (!first) return { state: "OPEN" as const, expected: null, differences: [] }; // the first count was struck out: it is entered again
   const added = live.filter((r) => r.kind === "ADDED");
   const expected = Object.fromEntries(ITEMS.map((k) => [k, first[k] + added.reduce((n, r) => n + r[k], 0)])) as Tally;
   const closing = live.filter((r) => r.kind === "CLOSING").at(-1);
-  const settled = Math.max(first.at.getTime(), ...added.map((r) => r.at.getTime()), ...rows.map((r) => r.voidedAt?.getTime() ?? 0));
-  if (!closing || closing.at.getTime() <= settled) return { state: "OPEN" as const, expected, differences: [] };
+  if (!closing) return { state: "OPEN" as const, expected, differences: [] };
+  // a closing count struck out that this one had already replaced changes nothing this one is compared with
+  const strikes = rows.filter((r) => r.voidedAt && (r.kind !== "CLOSING" || r.at > closing.at)).map((r) => r.voidedAt!.getTime());
+  const settled = Math.max(first.at.getTime(), ...added.map((r) => r.at.getTime()), ...strikes);
+  if (closing.at.getTime() <= settled) return { state: "OPEN" as const, expected, differences: [] };
   const differences = ITEMS.filter((k) => closing[k] !== expected[k]).map((k) => ({ item: k, expected: expected[k], found: closing[k] }));
   return { state: differences.length ? ("DIFFERS" as const) : ("AGREES" as const), expected, differences };
 }
@@ -101,6 +105,8 @@ export const SIGN_OUT_DIFFERS = "The closing count does not agree. The surgeon h
 
 /** A day kept as a date (read back as midnight UTC), as a moment that is that same day on any clock. For showing it. */
 export const dateOnly = (d: Date) => new Date(`${d.toISOString().slice(0, 10)}T12:00:00`);
+/** The moment to stamp a new entry on a count sheet: now, and always after everything already on it, whatever the clock did. */
+export const stampAfter = (rows: { at: Date; voidedAt: Date | null }[], now = new Date()) => new Date(Math.max(now.getTime(), ...rows.map((r) => Math.max(r.at.getTime(), r.voidedAt?.getTime() ?? 0) + 1)));
 /** An implant past its expiry date on the day it went in. It is still recorded, and shown as such. */
 export const implantExpired = (expiresOn: Date | null, placed: Date) => !!expiresOn && expiresOn.toISOString().slice(0, 10) < dayOf(placed);
 

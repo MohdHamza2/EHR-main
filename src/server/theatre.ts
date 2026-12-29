@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 
 const HOUR = 3_600_000;
@@ -267,11 +267,11 @@ export async function recordCount(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
   const i = countInput.parse(raw);
   const op = await operationOf(actor, id);
-  if (i.withName.toLowerCase() === actor.name.trim().toLowerCase()) throw new AppError("A count is made by two people. Give the name of the person who counted with you.", 400);
+  if (i.withName.toLowerCase() === actor.name.trim().toLowerCase()) throw new AppError("A count is made by two people. Give the name of the person who counted with you. If your colleague has the same name, add their role.", 400);
   const after = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`; // with the sign out, and with another count
-    const now = new Date(); // stamped once the row is held, so counts are in the order they were written
     const cur = await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true, counts: { select: TALLY } } });
+    const now = stampAfter(cur.counts); // stamped once the row is held, so counts are in the order they were written
     if (!canCount(cur)) throw new AppError("Counts are written down while the patient is in theatre: after the sign in and before the sign out.", 409);
     const first = cur.counts.some((c) => c.kind === "FIRST" && !c.voidedAt);
     if (i.kind === "FIRST" && first) throw new AppError("The first count is already written down. If it is wrong, strike it out and enter it again.", 409);
@@ -295,8 +295,9 @@ export async function voidCount(actor: Actor, countId: string, raw: unknown) {
   const op = await operationOf(actor, c.operationId);
   await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`;
-    if (!canCount(await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true } }))) throw new AppError("The count sheet is closed with the sign out. What needs saying now goes in the operation note.", 409);
-    if (!(await tx.operationCount.updateMany({ where: { id: c.id, voidedAt: null }, data: { voidedAt: new Date(), voidedByName: actor.name, voidReason: i.reason } })).count) throw new AppError("This count is already struck out.", 409);
+    const cur = await tx.operation.findUniqueOrThrow({ where: { id: op.id }, select: { status: true, counts: { select: TALLY } } });
+    if (!canCount(cur)) throw new AppError("The count sheet is closed with the sign out. What needs saying now goes in the operation note.", 409);
+    if (!(await tx.operationCount.updateMany({ where: { id: c.id, voidedAt: null }, data: { voidedAt: stampAfter(cur.counts), voidedByName: actor.name, voidReason: i.reason } })).count) throw new AppError("This count is already struck out.", 409);
   });
   await audit(actor, { type: "update", action: "theatre.count.void", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: COUNT_KINDS[c.kind as keyof typeof COUNT_KINDS] ?? c.kind });
 }
@@ -362,7 +363,8 @@ export async function implantRegister(actor: Actor, raw: unknown) {
   });
   const closed = await closedRecords(actor, found.map((m) => m.operation.patientId));
   const low = q.toLowerCase();
-  const all = found.filter((m) => !closed.has(m.operation.patientId) || m.lot.toLowerCase() === low || m.serial?.toLowerCase() === low).map(({ operation: o, ...m }) => {
+  const all = found.filter((m) => !closed.has(m.operation.patientId) || (low.length >= 4 && (m.lot.toLowerCase() === low || m.serial?.toLowerCase() === low))) // four characters at least: a short number is too easy to guess
+    .map(({ operation: o, ...m }) => {
     const shut = closed.has(o.patientId);
     return { ...m, ...(shut ? { description: NOT_SHOWN, manufacturer: NOT_SHOWN, site: null, expiresOn: null } : {}), closed: shut, expired: !shut && implantExpired(m.expiresOn, o.signInAt ?? o.start), operationId: o.id, start: o.start, patientId: o.patientId, patient: o.patient };
   });

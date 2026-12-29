@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canCount, canImplant, countState, countWords, implantExpired } from "./theatre";
+import { canCount, canImplant, countState, countWords, implantExpired, stampAfter } from "./theatre";
 import { asaLabel, canCancel, canMove, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
@@ -101,6 +101,14 @@ describe("the counts and implants of an operation", () => {
     expect(countState([struck(row("FIRST", 9, 10, 0, 0), 12), struck(row("ADDED", 10, 1, 0, 0), 12)]).state, "struck out before any closing count: counts do not apply").toBe("NONE");
     expect(countState([row("FIRST", 9, 10, 0, 0), struck(row("CLOSING", 11, 9, 0, 0), 12), row("CLOSING", 13, 10, 0, 0)]).state).toBe("AGREES");
     expect(countState([row("FIRST", 9, 10, 0, 0), row("CLOSING", 11, 9, 0, 0), struck(row("CLOSING", 12, 10, 0, 0), 13)]).state, "the earlier closing count does not come back").toBe("OPEN");
+    // a mistyped closing count, already replaced by one that agrees, is struck out: the one that agrees still stands
+    expect(countState([row("FIRST", 9, 10, 0, 0), struck(row("CLOSING", 11, 9, 0, 0), 13), row("CLOSING", 12, 10, 0, 0)]).state).toBe("AGREES");
+    // a closing count stamped at the very moment of a strike-out or an addition does not stand
+    expect(countState([row("FIRST", 9, 10, 0, 0), struck(row("ADDED", 10, 1, 0, 0), 11), row("CLOSING", 11, 10, 0, 0)]).state).toBe("OPEN");
+    expect(countState([row("FIRST", 9, 10, 0, 0), row("ADDED", 11, 0, 0, 0), row("CLOSING", 11, 10, 0, 0)]).state).toBe("OPEN");
+    // an entry is stamped after everything on the sheet, even if the clock stepped back
+    expect(stampAfter([row("FIRST", 9, 1, 1, 1), struck(row("CLOSING", 10, 1, 1, 1), 12)], at(8)).getTime()).toBe(at(12).getTime() + 1);
+    expect(stampAfter([row("FIRST", 9, 1, 1, 1)], at(10))).toEqual(at(10));
     expect(countWords([{ item: "sharps", expected: 5, found: 3 }, { item: "sharps", expected: 5, found: 4 }])).toBe("2 needles and blades missing, 1 needle or blade missing");
   });
 

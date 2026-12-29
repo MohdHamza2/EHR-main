@@ -767,9 +767,12 @@ describe("the count sheet and the implants of an operation", () => {
     expect(procedure.focalDevice?.map((f) => f.manipulated.display)).toEqual([`Polypropylene mesh 15 x 10 cm (Right groin); Meshco; lot LOT-7781; serial SN-001; expiry ${yesterday}`, expect.stringContaining("Titanium tack; Meshco; lot LOT-0042"), "Titanium tack; Meshco; lot LOT-0042"]);
     // in a serial number, _ and % are only characters
     const screw = { description: "Bone screw", manufacturer: "Screwco", lot: "S_1", serial: "A_1" };
-    await theatre.recordImplant(nurse(), op, screw);
     await theatre.recordImplant(nurse(), op, { ...screw, lot: "S-1", serial: "A-1" });
-    await expect(theatre.recordImplant(nurse(), op, { ...screw, serial: "a_1" })).rejects.toThrow(/serial number belongs to one implant/);
+    await theatre.recordImplant(nurse(), op, screw); // read as a wildcard, _ would match the - above and this would be refused
+    await expect(theatre.recordImplant(nurse(), op, { ...screw, serial: "a_1" }), "and an underscore still matches itself").rejects.toThrow(/serial number belongs to one implant/);
+    // the same sticker saved twice at once: one goes in
+    const twice = await Promise.allSettled([1, 2].map(() => theatre.recordImplant(nurse(), op, { ...screw, lot: "S-2", serial: "B-2" })));
+    expect(twice.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
   });
 
   it("is searched by lot for a recall, and a record that is closed is found by its numbers only", async () => {
@@ -782,13 +785,15 @@ describe("the count sheet and the implants of an operation", () => {
     expect((await theatre.implantRegister(nurse(), "meshco")).rows).toHaveLength(3);
     expect((await theatre.implantRegister(nurse(), "%%")).rows, "a wildcard is only a character").toEqual([]);
     expect((await theatre.implantRegister(nurse(), "LOT_7781")).rows).toEqual([]);
+    expect((await theatre.implantRegister(nurse(), "S_1")).rows.map((m) => m.lot), "and an underscore finds itself").toEqual(["S_1"]);
     expect((await db.auditEvent.findMany({ where: { action: "theatre.implants.search", userId: nurse().id } })).map((e) => e.outcomeDescription)).toContain('"lot-7781": 1 found');
 
     await db.patient.update({ where: { id: p }, data: { restricted: true } });
     try {
       expect((await theatre.implantRegister(cutter, "mesh")).rows, "what the implant is does not find a closed record").toEqual([]);
       expect((await theatre.implantRegister(cutter, "7781")).rows, "nor does a part of a number: two letters would list every closed record").toEqual([]);
-      expect((await theatre.implantRegister(cutter, "meshco")).rows).toEqual([]);
+      expect(await theatre.implantRegister(cutter, "meshco"), "nor is it counted").toMatchObject({ rows: [], more: false });
+      expect(await detail("theatre.implants.found", p), "a search that found nothing leaves nothing in the patient's trail").toEqual([]);
       for (const whole of ["lot-7781", "SN-001"]) expect((await theatre.implantRegister(cutter, whole)).rows, "the whole number, as a recall notice gives it").toEqual([expect.objectContaining({ lot: "LOT-7781", serial: "SN-001", closed: true, description: NOT_SHOWN, manufacturer: NOT_SHOWN, site: null, expiresOn: null, expired: false, patientId: p })]);
       expect(await detail("theatre.implants.found", p), "and it is in the patient's own trail").toContain('by lot or serial number "lot-7781"');
       // the list shows who and when, and nothing of the sheet; nothing is written to a record that is closed
@@ -809,7 +814,7 @@ describe("the count sheet and the implants of an operation", () => {
     await expect(theatre.voidImplant(nurse(), first.id, { reason: "Sticker of another pack" })).rejects.toThrow(/already withdrawn/);
     expect((await row(p, op)).implants[0]).toMatchObject({ voidedByName: nurse().name, voidReason: "Sticker of another pack" });
     expect((await theatre.implantRegister(nurse(), "LOT-7781")).rows).toEqual([]);
-    expect((await fhirEverything(cutter, p, "Procedure")).entry.map((e) => (e.resource as unknown as { focalDevice: unknown[] }).focalDevice.length)).toEqual([4]);
+    expect((await fhirEverything(cutter, p, "Procedure")).entry.map((e) => (e.resource as unknown as { focalDevice: unknown[] }).focalDevice.length)).toEqual([5]);
     // and its serial number is free again for the pack it belongs to
     await theatre.recordStep(nurse(), other, tick("SIGN_OUT"));
     await theatre.recordImplant(nurse(), other, mesh);

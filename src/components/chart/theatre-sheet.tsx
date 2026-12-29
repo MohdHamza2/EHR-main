@@ -56,11 +56,11 @@ export function CountSheet({ op, who, manage }: { op: Sheet; who: string; manage
         <ActionForm key={kinds[0]} action={recordCountAction.bind(null, op.id)} submit="Write down this count" variant="outline" className="no-print space-y-2">
           <div className="flex flex-wrap items-end gap-2">
             <div><label className="label" htmlFor={`ck-${op.id}`}>Which count</label><select id={`ck-${op.id}`} name="kind" className="field" defaultValue={kinds[0]}>{kinds.map((k) => <option key={k} value={k}>{COUNT_KINDS[k]}</option>)}</select></div>
-            {ITEMS.map((k) => <div key={k}><label className="label capitalize" htmlFor={`c-${k}-${op.id}`}>{COUNT_ITEMS[k][1]}</label><input id={`c-${k}-${op.id}`} name={k} type="number" min={0} max={999} required className="field w-24" /></div>)}
+            {ITEMS.map((k) => <div key={k}><label className="label capitalize" htmlFor={`c-${k}-${op.id}`}>{COUNT_ITEMS[k][1]}</label><input id={`c-${k}-${op.id}`} name={k} type="number" min={0} max={999} step={1} inputMode="numeric" required className="field w-24" /></div>)}
             <div className="min-w-0 flex-1"><label className="label" htmlFor={`cw-${op.id}`}>Counted with</label><input id={`cw-${op.id}`} name="withName" required minLength={2} maxLength={80} className="field" /></div>
           </div>
           {begun && <div><label className="label" htmlFor={`cn-${op.id}`}>If a closing count does not agree: what was done about it</label><input id={`cn-${op.id}`} name="note" maxLength={500} className="field" /></div>}
-          <p className="hint">{begun ? "For things added, enter only what was added. For the closing count, enter everything counted." : "Two people count aloud together. Operations that need no count are signed out without one."}</p>
+          <p className="hint">{begun ? "For things added, enter only what was added. For the closing count, enter everything counted." : op.count.state === "OPEN" ? "The first count was struck out. Enter it again as it was before the first cut, then the closing count." : "Two people count aloud together. Operations that need no count are signed out without one."}</p>
         </ActionForm>
       )}
     </div>
