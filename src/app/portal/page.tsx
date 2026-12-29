@@ -8,6 +8,7 @@ import { ActionForm } from "@/components/action-form";
 import { explainResultAction, startThreadAction } from "@/app/actions";
 import { loadOwnChart } from "@/server/chart";
 import { ownStays } from "@/server/portal";
+import { ownImplantCard } from "@/server/theatre";
 
 export const metadata = { title: "My record" };
 
@@ -16,7 +17,7 @@ const range = (low: number | null, high: number | null) =>
 
 export default async function PortalHome() {
   const actor = await requireUser();
-  const [chart, stays] = await Promise.all([loadOwnChart(actor), ownStays(actor)]);
+  const [chart, stays, { implants }] = await Promise.all([loadOwnChart(actor), ownStays(actor), ownImplantCard(actor)]);
   const latest = chart.vitals[0];
   const active = chart.conditions.filter((c) => c.clinicalStatus !== "RESOLVED" && c.clinicalStatus !== "INACTIVE");
   return (
@@ -100,6 +101,14 @@ export default async function PortalHome() {
               </li>
             ))}
           </ul>
+        </section>
+      )}
+
+      {implants.length > 0 && (
+        <section className="panel space-y-2" aria-labelledby="implants">
+          <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="implants">My implants</h2><Link href="/portal/implants" className="text-sm font-medium text-primary hover:underline">Open my implant card</Link></div>
+          <ul className="space-y-1 text-sm">{implants.map((m) => <li key={m.id} className="break-words">{m.description}{m.site ? ` (${m.site})` : ""} · placed on {formatDate(m.placedOn)}</li>)}</ul>
+          <p className="hint">The card lists the maker, lot and serial number of each one. Print it or keep it on your phone, and show it before a scan or an operation. Only implants placed and recorded at this clinic are listed.</p>
         </section>
       )}
 

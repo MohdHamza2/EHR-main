@@ -9,7 +9,7 @@ import { PrintButton } from "@/components/rate-ai";
 import type { prescriptionData } from "@/server/clinical";
 import type { billSheet, dischargeSheet, visitSheet } from "@/server/documents";
 
-const DAY = "dd MMM yyyy";
+export const DAY = "dd MMM yyyy";
 export interface SheetPatient { firstName: string; lastName: string; mrn: string; dateOfBirth: Date; gender: string }
 type Medicines = Awaited<ReturnType<typeof prescriptionData>>;
 

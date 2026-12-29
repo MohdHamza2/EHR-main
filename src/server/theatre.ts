@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { authorize, can, type Actor } from "@/lib/auth/session";
+import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
 import { ANAESTHESIA, canCancel, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
@@ -553,4 +553,39 @@ export async function operationSheet(actor: Actor, id: string) {
   if (!note && !record) throw notFound("Nothing about this operation is signed yet.");
   await audit(actor, { type: "read", action: "theatre.note.print", resourceType: "Operation", resourceId: op.id, patientId: op.patientId });
   return { ...op, opNote: note, anaesthetic: record };
+}
+
+/**
+ * A patient's implant card: every implant recorded as placed in them and not withdrawn, the latest operation first.
+ * What a card carries follows Regulation (EU) 2017/745, Article 18(1)(a): the device, its lot and serial number and its maker; plus where and when it went in.
+ */
+async function implantsOf(patientId: string, finished = false) {
+  const patient = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true } });
+  if (!patient) throw notFound("Patient not found.");
+  const rows = await db.operationImplant.findMany({
+    where: { voidedAt: null, operation: { patientId, ...(finished && { status: "DONE" }) } },
+    orderBy: [{ operation: { timeOutAt: "desc" } }, { at: "asc" }],
+    select: { id: true, description: true, manufacturer: true, lot: true, serial: true, site: true, at: true, operation: { select: { procedure: true, side: true, surgeonName: true, timeOutAt: true } } },
+  });
+  // an implant is recorded only from the first cut on, so the time out is the day it went in
+  return { patientId, patient, implants: rows.map(({ operation: o, at, ...m }) => ({ ...m, placedOn: o.timeOutAt ?? at, procedure: o.procedure, side: o.side, surgeonName: o.surgeonName })) };
+}
+
+/** The implant card of a patient, for the clinic to print and hand over. */
+export async function implantCard(actor: Actor, patientId: string) {
+  authorize(actor, "theatre:read");
+  const id = z.string().parse(patientId);
+  await assertChartAccess(actor, id);
+  const card = await implantsOf(id);
+  if (!card.implants.length) throw notFound("No implant is recorded for this patient.");
+  await audit(actor, { type: "read", action: "theatre.implants.card", resourceType: "Patient", resourceId: id, patientId: id });
+  return card;
+}
+
+/** My own implant card. An empty one is not an error: most people have no implant. Like the rest of the portal it shows what is finished: an implant appears once its operation is signed out. */
+export async function ownImplantCard(actor: Actor) {
+  const patientId = ownPatientId(actor);
+  const card = await implantsOf(patientId, true);
+  if (card.implants.length) await audit(actor, { type: "read", action: "portal.implants.view", resourceType: "Patient", resourceId: patientId, patientId });
+  return card;
 }

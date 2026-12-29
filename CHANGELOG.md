@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.23.0 (29 December 2026): the patient's implant card
+
+### Added
+
+- **An implant card for each patient.** Every implant recorded as placed in a patient, and not withdrawn, goes on one card: what it is, the maker, the lot, the serial number, where in the body and on which day it was placed, the operation and the surgeon, with the patient's name, record number and date of birth. What it carries follows the items an implant card gives under Regulation (EU) 2017/745, Article 18(1)(a); no conformity with that regulation is claimed.
+- **The clinic prints it.** A nurse or physician opens "Print the implant card" in the Operations block of the chart, for the patient to take home. A record closed to the reader stays closed, and answers the same whether or not it holds an implant.
+- **The patient opens their own.** The portal home page shows "My implants" with a link to the same card, to print or to keep on a phone. It shows an implant once its operation is signed out, like the rest of the portal. A patient with no implant is told so.
+- **What the card does not say is written on it.** It lists only implants placed and recorded at this clinic, and it does not say whether a scan such as MRI is safe with an implant.
+- **Audited.** The clinic's printing is written to the audit trail and named in the patient's own access history; the patient's own reading is audited too.
+
+### Not in this change
+
+- **No barcode or UDI on the card:** the sticker is still typed in, so the card has no device identifier to scan.
+- **English only.** The card is not offered with Hindi or Telugu headings.
+- **Implants placed elsewhere, or before the clinic used this system,** cannot be added to the card.
+- **No maker's information** (model, material, MRI conditions, expected lifetime): the clinic records only what is on the sticker.
+- **The expiry date is not on the card.** It is on the chart, the printed operation sheet and the downloaded record.
+- **An operation never signed out** keeps its implant off the patient's portal card (the clinic's own card lists it); the theatre list reminds staff of operations left open.
+
 ## 1.22.0 (29 December 2026): the theatre count sheet and the implant register
 
 ### Added

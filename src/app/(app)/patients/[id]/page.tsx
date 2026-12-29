@@ -585,7 +585,7 @@ async function CareTab({ chart, actor }: TabProps) {
 
       {theatre && (
         <section className="panel space-y-3" aria-labelledby="ops">
-          <h2 id="ops">Operations</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="ops">Operations</h2>{operations.some((o) => o.implants.some((m) => !m.voidedAt)) && <Link href={`/patients/${chart.id}/implant-card`} className="text-sm font-medium text-primary hover:underline">Print the implant card</Link>}</div>
           {operations.length === 0 ? <Empty>No operations on record.</Empty> : (
             <ul className="divide-y text-sm">
               {operations.map((o) => (

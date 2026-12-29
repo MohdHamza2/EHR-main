@@ -826,4 +826,57 @@ describe("the count sheet and the implants of an operation", () => {
       await theatre.recordImplant(nurse(), op, mesh);
     } finally { await db.patient.update({ where: { id: q }, data: { deletedAt: null } }); }
   });
+
+  it("goes on a card for the patient: the clinic prints it, the patient opens their own, and one withdrawn is not on it", async () => {
+    for (const actor of [who.frontdesk, who.admin, who.pharmacy, who["asha.verma"]]) await expect(theatre.implantCard(actor, p)).rejects.toEqual(status(403));
+    const live = await db.operationImplant.findMany({ where: { operationId: op, voidedAt: null }, select: { id: true } });
+    const { timeOutAt } = await db.operation.findUniqueOrThrow({ where: { id: op } });
+    const card = await theatre.implantCard(nurse(), p);
+    expect(card).toMatchObject({ patientId: p, patient: { firstName: "Meena", mrn: "SHTHEATRE21" } });
+    expect(card.implants.map((m) => m.id).sort(), "every implant in the patient, and none that was withdrawn").toEqual(live.map((m) => m.id).sort());
+    expect(card.implants.filter((m) => m.serial === "SN-001"), "the withdrawn mesh is not on it, the one recorded after it is").toEqual([expect.objectContaining({ description: mesh.description, manufacturer: "Meshco", lot: "LOT-7781", site: "Right groin", placedOn: timeOutAt, procedure: hernia().procedure, surgeonName: cutter.name })]);
+    expect(await db.auditEvent.count({ where: { action: "theatre.implants.card", patientId: p, userId: nurse().id } })).toBe(1);
+    expect((await theatre.implantCard(cutter, q)).implants.map((m) => m.serial), "another patient's card holds only theirs").toEqual(["SN-001"]);
+
+    // nobody without an implant has a card, and a closed record is not opened by printing one
+    const none = await db.patient.create({ data: { mrn: "SHTHEATRE23", firstName: "Kavya", lastName: "Theatretest", dateOfBirth: new Date("1980-01-01"), gender: "FEMALE" } });
+    await expect(theatre.implantCard(nurse(), none.id)).rejects.toEqual(status(404));
+    expect(await db.auditEvent.count({ where: { action: "theatre.implants.card", patientId: none.id } })).toBe(0);
+    await db.patient.update({ where: { id: q }, data: { deletedAt: new Date() } });
+    try { await expect(theatre.implantCard(nurse(), q), "an archived record").rejects.toEqual(status(404)); } finally { await db.patient.update({ where: { id: q }, data: { deletedAt: null } }); }
+    await db.patient.update({ where: { id: p }, data: { restricted: true } });
+    try {
+      await expect(theatre.implantCard(cutter, p)).rejects.toEqual(status(423));
+      await db.patient.update({ where: { id: none.id }, data: { restricted: true } });
+      await expect(theatre.implantCard(cutter, none.id), "closed is closed: the answer does not say whether there is an implant").rejects.toEqual(status(423));
+
+      // the patient's own card: theirs only, also when the record is restricted, and staff have none
+      const u = await db.user.create({ data: { email: "meena.card@test.invalid", name: "Meena Theatretest", role: "PATIENT", password: "x", patientId: p } });
+      const meena: Actor = { id: u.id, name: u.name, role: "PATIENT", patientId: p };
+      const own = await theatre.ownImplantCard(meena);
+      expect(own.implants.map((m) => m.id)).toEqual(card.implants.map((m) => m.id));
+      expect(own.implants[0], "nothing of who entered it, or of its expiry").not.toHaveProperty("byName");
+      expect(await db.auditEvent.count({ where: { action: "portal.implants.view", patientId: p, userId: u.id } })).toBe(1);
+      await expect(theatre.implantCard(meena, p), "the clinic's page is not the patient's").rejects.toEqual(status(403));
+      for (const actor of [nurse(), cutter, who.admin]) await expect(theatre.ownImplantCard(actor)).rejects.toEqual(status(403));
+
+      // one withdrawn later leaves the card
+      await db.patient.update({ where: { id: p }, data: { restricted: false } });
+      // the portal shows what is finished: nothing of an operation still under way, which the clinic's own card does show
+      await db.operation.update({ where: { id: op }, data: { status: "IN_THEATRE" } });
+      try {
+        expect((await theatre.ownImplantCard(meena)).implants).toEqual([]);
+        expect((await theatre.implantCard(nurse(), p)).implants).toHaveLength(card.implants.length);
+      } finally { await db.operation.update({ where: { id: op }, data: { status: "DONE" } }); }
+
+      const mesh2 = card.implants.find((m) => m.serial === "SN-001")!.id;
+      await theatre.voidImplant(nurse(), mesh2, { reason: "Sticker of another pack" });
+      expect((await theatre.ownImplantCard(meena)).implants.map((m) => m.id), "the others stay").toEqual(card.implants.map((m) => m.id).filter((id) => id !== mesh2));
+    } finally { await db.patient.update({ where: { id: p }, data: { restricted: false } }); }
+
+    // most people have no implant: an empty card, and nothing in their trail
+    const asha = who["asha.verma"];
+    expect((await theatre.ownImplantCard(asha)).implants).toEqual([]);
+    expect(await db.auditEvent.count({ where: { action: "portal.implants.view", patientId: asha.patientId! } })).toBe(0);
+  });
 });
