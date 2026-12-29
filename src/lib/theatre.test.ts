@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canCancel, canMove, canNote, dayRange, nextStep, noteReady, noteState, overlaps } from "./theatre";
+import { asaLabel, canCancel, canMove, canNote, canRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -49,5 +49,20 @@ describe("theatre times", () => {
     expect(noteReady({ findings: "Indirect sac", performed: "Mesh repair" })).toBe(true);
     expect(noteReady({ findings: "  ", performed: "Mesh repair" })).toBe(false);
     expect(noteReady({ findings: "Indirect sac", performed: "ok" })).toBe(false);
+  });
+
+  it("opens the anaesthetic record at the sign in, not for an operation called off, and lets it be signed once it says what was given", () => {
+    expect(canRecord({ signInAt: null, status: "BOOKED" })).toBe(false);
+    expect(canRecord({ signInAt: at(8), status: "IN_THEATRE" })).toBe(true);
+    expect(canRecord({ signInAt: at(8), status: "CANCELLED" })).toBe(false);
+    expect(recordState({ signInAt: null, status: "BOOKED" }, null)).toBeNull();
+    expect(recordState({ signInAt: at(8), status: "DONE" }, null)).toBe("NONE");
+    expect(recordState({ signInAt: at(8), status: "DONE" }, { signedAt: null })).toBe("DRAFT");
+    expect(recordState({ signInAt: at(8), status: "DONE" }, { signedAt: at(11) })).toBe("SIGNED");
+    expect(recordReady({ technique: "SPINAL", drugs: "Bupivacaine 12 mg" })).toBe(true);
+    expect(recordReady({ technique: "", drugs: "Bupivacaine 12 mg" })).toBe(false);
+    expect(recordReady({ technique: "SPINAL", drugs: " " })).toBe(false);
+    expect([asaLabel({ asaClass: 2, asaEmergency: false }), asaLabel({ asaClass: 3, asaEmergency: true }), asaLabel({ asaClass: null, asaEmergency: true })]).toEqual(["ASA II", "ASA IIIE", null]);
+    expect(["GENERAL", "SPINAL", "REGIONAL", "SEDATION", "LOCAL", "NONE", null].map(needsAnaesthetist)).toEqual([true, true, true, true, false, false, false]);
   });
 });

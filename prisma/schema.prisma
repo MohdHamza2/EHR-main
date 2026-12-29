@@ -257,6 +257,7 @@ model Patient {
   carePlan       CarePlanItem[]
   operations     Operation[]
   operationNotes OperationNote[]
+  anaestheticRecords AnaestheticRecord[]
   invoices       Invoice[]
   referrals      Referral[]
 
@@ -1577,6 +1578,7 @@ model Operation {
   cancelReason    String?
 
   opNote OperationNote? // "note" above is the booking remark
+  anaesthetic AnaestheticRecord?
 
   @@index([theatreId, start])
   @@index([patientId, start])
@@ -1622,6 +1624,50 @@ model OperationNoteAddendum {
   at     DateTime      @default(now())
 
   @@index([noteId])
+}
+
+/// The anaesthetist's record of one operation. Written from the sign in on; a draft until signed after the sign out, then permanent.
+model AnaestheticRecord {
+  id String @id @default(cuid())
+
+  operationId String    @unique
+  operation   Operation @relation(fields: [operationId], references: [id])
+  patientId   String
+  patient     Patient   @relation(fields: [patientId], references: [id])
+
+  asaClass     Int? // 1 to 6: the ASA physical status as the anaesthetist judged it
+  asaEmergency Boolean   @default(false)
+  assessment   String    @default("") @db.Text // before the operation: airway, fasting, what matters in the history
+  technique    String    @default("") // what was given: GENERAL | SPINAL | REGIONAL | LOCAL | SEDATION | NONE
+  airway       String    @default("")
+  drugs        String    @default("") @db.Text // drugs and fluids given
+  events       String    @default("") @db.Text // events and complications
+  startedAt    DateTime?
+  endedAt      DateTime?
+  recovery     String    @default("") @db.Text // care in recovery
+
+  authorId   String // the last person to save the draft; at signing, the signer
+  authorName String
+  signedAt   DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  addenda AnaestheticAddendum[]
+
+  @@index([patientId])
+}
+
+/// Something added to a signed anaesthetic record. The record itself is never changed.
+model AnaestheticAddendum {
+  id       String            @id @default(cuid())
+  recordId String
+  record   AnaestheticRecord @relation(fields: [recordId], references: [id])
+  text     String            @db.Text
+  byId     String
+  byName   String
+  at       DateTime          @default(now())
+
+  @@index([recordId])
 }
 
 /// One nursing need of a patient in hospital: what it is, what the aim is, what is to be done, and how often it is looked at again.
