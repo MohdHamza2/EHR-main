@@ -113,7 +113,7 @@ test("a theatre is set up, an operation is booked from the chart, and the team r
   expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record sign out" }).click();
-  await expect(row).toContainText("done");
+  await expect(row).toContainText(/sign out .* by Priya Nair/); // the server has answered: the word "done" alone is also in the count sheet's own wording, so it did not wait
   await nurse.reload(); // in the database, not only on the screen
   await expect(nurse.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Sharma" })).toContainText(/sign out .* by Priya Nair/);
   await openChart(nurse, "Sharma", "care");

@@ -3,7 +3,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
-import { breakGlass, RESTRICTED, setRestricted } from "@/server/access";
+import { breakGlass, RESTRICTED, setOwnPhysician, setRestricted } from "@/server/access";
 import * as billing from "@/server/billing";
 import { loadChart } from "@/server/chart";
 import { addLabResult, checkMedication, prescribe, unacknowledgedResults } from "@/server/clinical";
@@ -14,6 +14,7 @@ import * as referrals from "@/server/referrals";
 import { orderLabs } from "@/server/lab";
 import { saveNote } from "@/server/notes";
 import { saveImagingReport } from "@/server/imaging";
+import { sendPurchaseOrder } from "@/server/purchasing";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
@@ -587,6 +588,25 @@ describe("pharmacy stock", () => {
       await db.labOrder.deleteMany({ where: { id: { in: [order.id, theirs.id] } } });
       await db.imagingStudy.delete({ where: { id: scan.id } });
     }
+  });
+});
+
+describe("a made-up id", () => {
+  it("is refused by the functions in which it would have meant every record", async () => {
+    const tally = async () => [await db.bed.count({ where: { status: "AVAILABLE" } }), await db.patient.count({ where: { restricted: true } }), await db.patient.count({ where: { primaryPhysicianId: null } }), await db.admission.groupBy({ by: ["status"], _count: true, orderBy: { status: "asc" } }), await db.purchaseOrder.count({ where: { status: "DRAFT" } }), await db.imagingStudy.count({ where: { status: "AWAITING_REPORT" } })];
+    const before = await tally(), odd = { name: "ZodError" }, nurse = who["nurse.priya"], doctor = who["dr.rao"];
+    // every record, this one by another route, and none named at all (which the database would also read as every record)
+    for (const id of [{ not: "" }, { equals: pt.arjun }, undefined] as never[]) {
+      await expect(ward.setBedStatus(nurse, id, "OUT_OF_SERVICE")).rejects.toMatchObject(odd);
+      await expect(ward.withdrawStay(nurse, id, { reason: "Entered for the wrong patient" })).rejects.toMatchObject(odd);
+      await expect(setRestricted(doctor, id, true)).rejects.toMatchObject(odd);
+      await expect(setOwnPhysician(who.frontdesk, id, { practitionerId: "" })).rejects.toMatchObject(odd);
+      await expect(sendPurchaseOrder(who.pharmacy, id)).rejects.toMatchObject(odd);
+      await expect(saveImagingReport(doctor, id, { findings: "Normal study.", impression: "Normal." }, true)).rejects.toMatchObject(odd);
+    }
+    await expect(setRestricted(doctor, pt.arjun, { set: true } as never), "a switch is true or false").rejects.toMatchObject(odd);
+    await expect(saveImagingReport(doctor, "nothing", { findings: "Normal study.", impression: "Normal." }, "yes" as never)).rejects.toMatchObject(odd);
+    expect(await tally(), "nothing changed").toEqual(before);
   });
 });
 

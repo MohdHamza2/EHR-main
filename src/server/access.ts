@@ -6,6 +6,7 @@
 // the patient's care team; anyone else states a reason in the same way. The team is worked out from the record, so
 // nobody keeps a list for it to work: see onTeams. A name can also be added by hand.
 import { z } from "zod";
+import { textId } from "@/lib/bound";
 import { ANAESTHETIST_AHEAD_DAYS, ANAESTHETIST_DAYS, OPEN_DAYS, SURGEON_DAYS } from "@/lib/theatre";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -132,6 +133,8 @@ export async function breakGlass(actor: Actor, patientId: string, raw: unknown) 
  */
 export async function setOwnPhysician(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "patients:write");
+  // checked here too, not only in the action: in this function an object in the id's place would mean every record
+  patientId = textId.parse(patientId);
   const { practitionerId } = z.object({ practitionerId: z.string().max(40).default("") }).parse(raw);
   // the desk reads no chart and cannot give a reason; on a restricted record it still keeps this registration detail, which opens nothing there by itself
   if (can(actor, "clinical:read")) await assertChartAccess(actor, patientId);
@@ -193,6 +196,8 @@ export async function removeFromCareTeam(actor: Actor, patientId: string, member
 
 export async function setRestricted(actor: Actor, patientId: string, restricted: boolean) {
   authorize(actor, "patients:restrict");
+  // checked here too, not only in the action: in this function an object in the id's place would mean every record
+  [patientId, restricted] = [textId.parse(patientId), z.boolean().parse(restricted)];
   if (!restricted) await assertChartAccess(actor, patientId); // lifting it needs a stated reason too, or lifting would be the way round it
   const { count } = await db.patient.updateMany({ where: { id: patientId, deletedAt: null }, data: { restricted } });
   if (!count) throw notFound("Patient not found.");

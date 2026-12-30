@@ -2,6 +2,7 @@
 // the patient, viewed by clinicians and reported by a physician. An AI draft is optional, off unless an image model is
 // configured, and never becomes a report without a physician editing and signing it.
 import { z } from "zod";
+import { textId } from "@/lib/bound";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { audit } from "@/lib/audit";
@@ -203,6 +204,8 @@ const reportInput = z.object({ findings: z.string().trim().max(6000), impression
 
 export async function saveImagingReport(actor: Actor, id: string, raw: unknown, sign: boolean) {
   authorize(actor, "imaging:report");
+  // checked here too, not only in the action: in this function an object in the id's place would mean every record
+  [id, sign] = [textId.parse(id), z.boolean().parse(sign)];
   const i = reportInput.parse(raw);
   if (sign && (i.findings.length < 10 || i.impression.length < 3)) throw new AppError("A signed report needs findings and an impression.", 400);
   const study = await db.imagingStudy.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true } });
