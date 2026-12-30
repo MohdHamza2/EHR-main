@@ -68,11 +68,11 @@ export async function createInvoice(actor: Actor, patientId: string) {
   return inv;
 }
 
-type Unbilled = { sourceRef: string; description: string; quantity: number; charge?: { code: string; pricePaise: number }; as?: string; wanted?: string; hold?: string };
+type Unbilled = { sourceRef: string; handle?: string; description: string; quantity: number; charge?: { code: string; pricePaise: number }; as?: string; wanted?: string; hold?: string };
 
 /**
  * Services this patient has had that are on no invoice yet. Each carries a reference so it can only ever be billed once.
- * Of a restricted record the desk is told that there was an operation, not which: clinicians outside the team are not told either.
+ * Of a restricted record the desk is told that there was a test, a scan, a stay, a medicine or an operation, not which: clinicians outside the team are not told either.
  */
 async function unbilled(patientId: string) {
   const since = new Date(Date.now() - 180 * 86_400_000);
@@ -82,7 +82,7 @@ async function unbilled(patientId: string) {
     db.labOrder.findMany({ where: { patientId, status: "RESULTED", orderedAt: { gte: since } }, select: { id: true, tests: true, orderedAt: true } }),
     db.imagingStudy.findMany({ where: { patientId, performedAt: { gte: since } }, select: { id: true, modality: true, bodyPart: true, performedAt: true } }),
     db.admission.findMany({ where: { patientId, status: "DISCHARGED", admittedAt: { gte: since } }, select: { id: true, admittedAt: true, dischargedAt: true, bed: { select: { ward: { select: { name: true, kind: true } } } } } }),
-    db.dispense.findMany({ where: { patientId, dispensedAt: { gte: since }, stockItemId: { not: null }, units: { not: null } }, select: { id: true, units: true, stockItemId: true, medicationRequest: { select: { medicationDisplay: true } } } }),
+    db.dispense.findMany({ where: { patientId, dispensedAt: { gte: since }, stockItemId: { not: null }, units: { not: null } }, select: { id: true, units: true, stockItemId: true, dispensedAt: true, medicationRequest: { select: { medicationDisplay: true } } } }),
     // a finished operation: signed out, so the counts are closed and its implants are on the record. One called off is not charged here.
     db.operation.findMany({ where: { patientId, status: "DONE", start: { gte: since } }, select: { id: true, procedure: true, anaesthesia: true, start: true, signOutAt: true, anaesthetic: { select: { technique: true, signedAt: true } }, implants: { select: { id: true, description: true, manufacturer: true, deviceId: true, voidedAt: true } } } }),
   ]);
@@ -95,10 +95,11 @@ async function unbilled(patientId: string) {
   const stock = await db.stockItem.findMany({ where: { id: { in: dispenses.map((d) => d.stockItemId!) } }, select: { id: true, unitPricePaise: true } });
   const items: Unbilled[] = [
     ...visits.map((v) => ({ sourceRef: `visit:${v.id}`, description: `Consultation on ${day(v.start)}`, quantity: 1, charge: price("CONSULT") })),
-    ...orders.flatMap((o) => o.tests.map((t) => ({ sourceRef: `lab:${o.id}:${slug(t)}`, description: `Laboratory: ${t} (${day(o.orderedAt)})`, quantity: 1, charge: price(`LAB-${slug(t)}`, "LAB") }))),
-    ...studies.map((s) => ({ sourceRef: `img:${s.id}`, description: `Imaging: ${s.modality} ${s.bodyPart} (${day(s.performedAt)})`, quantity: 1, charge: price(`IMG-${s.modality}`, "IMG") })),
-    ...stays.map((s) => ({ sourceRef: `bed:${s.id}`, description: `${s.bed.ward.name}: ${day(s.admittedAt)} to ${day(s.dischargedAt!)}`, quantity: stayDays(s.admittedAt, s.dischargedAt!), charge: price(`BED-${s.bed.ward.kind}`, "BED") })),
-    ...dispenses.map((d) => ({ sourceRef: `rx:${d.id}`, description: `Medicine: ${d.medicationRequest.medicationDisplay}`, quantity: d.units!, charge: { code: "PHARMACY", pricePaise: stock.find((s) => s.id === d.stockItemId)?.unitPricePaise ?? 0 } })),
+    // the stored reference of a test holds its name, so the page is handed the test's place in its order instead
+    ...orders.flatMap((o) => o.tests.map((t, n) => ({ sourceRef: `lab:${o.id}:${slug(t)}`, handle: `lab:${o.id}:${n}`, description: closed ? `Laboratory test (${day(o.orderedAt)})` : `Laboratory: ${t} (${day(o.orderedAt)})`, quantity: 1, charge: price(`LAB-${slug(t)}`, "LAB"), as: closed ? "LAB" : undefined }))),
+    ...studies.map((s) => ({ sourceRef: `img:${s.id}`, description: closed ? `Imaging (${day(s.performedAt)})` : `Imaging: ${s.modality} ${s.bodyPart} (${day(s.performedAt)})`, quantity: 1, charge: price(`IMG-${s.modality}`, "IMG"), as: closed ? "IMG" : undefined })),
+    ...stays.map((s) => ({ sourceRef: `bed:${s.id}`, description: `${closed ? "Hospital stay" : s.bed.ward.name}: ${day(s.admittedAt)} to ${day(s.dischargedAt!)}`, quantity: stayDays(s.admittedAt, s.dischargedAt!), charge: price(`BED-${s.bed.ward.kind}`, "BED"), as: closed ? "BED" : undefined })),
+    ...dispenses.map((d) => ({ sourceRef: `rx:${d.id}`, description: closed ? `Medicine (${day(d.dispensedAt)})` : `Medicine: ${d.medicationRequest.medicationDisplay}`, quantity: d.units!, charge: { code: "PHARMACY", pricePaise: stock.find((s) => s.id === d.stockItemId)?.unitPricePaise ?? 0 } })),
     ...operations.flatMap((o) => {
       const on = dayOf(o.signOutAt ?? o.start), named = slug(o.procedure);
       const signed = o.anaesthetic?.signedAt ? o.anaesthetic.technique : null;
@@ -119,9 +120,12 @@ async function unbilled(patientId: string) {
   ];
   const billed = new Set((await db.invoiceLine.findMany({ where: { sourceRef: { in: items.map((i) => i.sourceRef) } }, select: { sourceRef: true } })).map((l) => l.sourceRef));
   const open = items.filter((i) => !billed.has(i.sourceRef)), free = open.filter((i) => !i.hold), priced = (i: Unbilled) => !!i.charge && i.charge.pricePaise > 0;
+  const ref = (i: Unbilled) => i.handle ?? i.sourceRef; // what the page hands back to add the line
   return {
-    ready: free.filter(priced).map((i) => ({ sourceRef: i.sourceRef, description: i.description, quantity: i.quantity, unitPaise: i.charge!.pricePaise, chargeCode: i.as ?? i.charge!.code })),
-    unpriced: free.filter((i) => !priced(i)).map((i) => ({ sourceRef: i.sourceRef, description: i.description, quantity: i.quantity, wanted: i.wanted })), // no price on the list: the desk types one, and it is still billed once
+    general: closed,
+    stored: new Map(free.map((i) => [ref(i), i.sourceRef])), // the reference kept on the line: it is what stops a second bill
+    ready: free.filter(priced).map((i) => ({ sourceRef: ref(i), description: i.description, quantity: i.quantity, unitPaise: i.charge!.pricePaise, chargeCode: i.as ?? i.charge!.code })),
+    unpriced: free.filter((i) => !priced(i)).map((i) => ({ sourceRef: ref(i), description: i.description, quantity: i.quantity, wanted: i.wanted })), // no price on the list: the desk types one, and it is still billed once
     held: open.filter((i) => i.hold).map((i) => `${i.description}: ${i.hold}`),
   };
 }
@@ -139,7 +143,10 @@ export async function getInvoice(actor: Actor, id: string) {
   const inv = await db.invoice.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { ...patientCard.select, dateOfBirth: true } }, lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } }, adjustments: { orderBy: { seq: "asc" } } } });
   if (!inv) throw notFound("Invoice not found.");
   await audit(actor, { type: "read", action: "billing.invoice.view", resourceType: "Invoice", resourceId: id, patientId: inv.patientId });
-  return { ...inv, withdrawn: inv.status === "VOID" ? [] : await withdrawnLines(inv.lines), suggestions: inv.status === "DRAFT" ? await unbilled(inv.patientId) : { ready: [], unpriced: [], held: [] } };
+  const offer = inv.status === "DRAFT" ? await unbilled(inv.patientId) : undefined;
+  // a test's stored reference holds its name: the desk gets the order only, so a line worded generally stays general
+  const lines = inv.lines.map((l) => (l.sourceRef?.startsWith("lab:") ? { ...l, sourceRef: l.sourceRef.split(":", 2).join(":") } : l));
+  return { ...inv, lines, withdrawn: inv.status === "VOID" ? [] : await withdrawnLines(inv.lines), suggestions: { general: !!offer?.general, ready: offer?.ready ?? [], unpriced: offer?.unpriced ?? [], held: offer?.held ?? [] } };
 }
 
 const lineInput = z.object({ chargeCode: optional(80), description: optional(160), price: z.preprocess((v) => (v === "" || v == null ? undefined : toPaise(v)), z.number({ error: "Enter an amount such as 250 or 250.50" }).int().positive("The price must be more than zero").optional()), quantity: z.coerce.number().int().min(1, "Quantity must be at least 1").max(999).default(1) });
@@ -153,8 +160,8 @@ export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?
   let line: { description: string; unitPaise: number; chargeCode?: string; quantity: number; sourceRef?: string };
   if (sourceRef) {
     const offered = await unbilled(inv.patientId), s = offered.ready.find((x) => x.sourceRef === sourceRef), open = offered.unpriced.find((x) => x.sourceRef === sourceRef);
-    if (s) line = s; // the amount comes from the record of what was done, never from the request
-    else if (open && i.price) line = { sourceRef: open.sourceRef, description: open.description, quantity: open.quantity, unitPaise: i.price }; // no price on the list: what and how many come from the record, the price from the desk
+    if (s) line = { ...s, sourceRef: offered.stored.get(s.sourceRef)! }; // the amount comes from the record of what was done, never from the request
+    else if (open && i.price) line = { sourceRef: offered.stored.get(open.sourceRef)!, description: open.description, quantity: open.quantity, unitPaise: i.price }; // no price on the list: what and how many come from the record, the price from the desk
     else throw new AppError(open ? "Type the price for this line." : "That service is already on an invoice, is held back, or has no price.", 409);
   } else if (i.chargeCode) {
     const c = await db.chargeItem.findFirst({ where: { code: i.chargeCode, isActive: true } });

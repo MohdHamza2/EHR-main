@@ -76,6 +76,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
             <section className="panel space-y-3" aria-labelledby="unbilled">
               <h2 id="unbilled">Not yet billed</h2>
               <p className="hint">Services this patient has had in the last six months that are on no invoice, including a finished operation, its anaesthesia and its implants. Each can be added once.</p>
+              {inv.suggestions.general && <p className="hint">This record is restricted, so each service is named generally here and on the bill: a test, a scan, a stay or a medicine, not which. A line you type or choose from the price list is printed as you enter it.</p>}
               <ul className="divide-y text-sm">
                 {inv.suggestions.ready.map((s) => (
                   <li key={s.sourceRef} className="flex flex-wrap items-center justify-between gap-2 py-2">
