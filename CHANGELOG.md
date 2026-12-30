@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A unit test that failed about once in 900 runs is fixed.** The test that an encrypted secret rejects tampering changed the last characters of the stored text, which now and then left the stored bytes as they were, so nothing was detected and GitHub's check on `main` failed after the 1.26.1 merge. It now flips one bit of the stored bytes. No application code changed.
+
 ## 1.26.1 (30 December 2026): a restricted record's bill says no more than the desk may know
 
 ### Changed
