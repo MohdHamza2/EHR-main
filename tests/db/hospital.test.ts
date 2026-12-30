@@ -428,6 +428,11 @@ describe("pharmacy stock", () => {
       expect(mine.patient.id, "the longest waiting is first").toBe(pt.arjun);
       expect(mine).toMatchObject({ count: was.count + 3, paise: was.paise + 750_000 + 150_000 + 30_000, unpriced: was.unpriced, oldest: long, draft: { id: inv.id }, patient: { mrn: expect.any(String), lastName: expect.any(String) } });
       expect(all.total).toBe(before.total + ("patient" in was ? 0 : 1));
+      // the list in parts: further down it starts after the first, and past its end it is empty
+      const rest = await billing.unbilledPatients(desk, "1");
+      expect([rest.from, rest.total, rest.patients.length, rest.patients.some((r) => r.patient.id === pt.arjun)]).toEqual([1, all.total, all.total - 1, false]);
+      expect((await billing.unbilledPatients(desk, "9999")).patients).toEqual([]);
+      expect((await billing.unbilledPatients(desk, "-5")).from, "a made-up place starts at the top").toBe(0);
       expect(JSON.stringify(all), "who and how much, never what").not.toMatch(/pelvis|bone density|rare marker|cetirizine|"MR"|restricted/i);
       // a service with no price is counted apart, and adds nothing to the amount
       await billing.retirePrice(who.admin, "IMG");
@@ -441,6 +446,11 @@ describe("pharmacy stock", () => {
       await billing.addLine(desk, inv.id, {}, `img:${scan.id}`);
       expect(await row()).toMatchObject({ count: was.count + 2, paise: was.paise + 180_000 });
       expect((await row())!.oldest > long).toBe(true);
+      // the amount is the price times how many: ten tablets handed over, not one
+      const tablets = (await billing.getInvoice(desk, inv.id)).suggestions.ready.find((x) => x.sourceRef.startsWith("rx:"))!;
+      expect([tablets.quantity, tablets.unitPaise]).toEqual([10, 150]);
+      await billing.addLine(desk, inv.id, {}, tablets.sourceRef);
+      expect(await row() ?? { count: 0, paise: 0 }).toMatchObject({ count: was.count + 1, paise: was.paise + 180_000 - 1500 });
       // an archived patient is not listed
       await db.patient.update({ where: { id: pt.arjun }, data: { deletedAt: new Date() } });
       expect(await row()).toBeUndefined();

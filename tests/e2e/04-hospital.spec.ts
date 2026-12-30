@@ -43,8 +43,8 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   await desk.getByRole("link", { name: "Patients with services not yet billed" }).click();
   await expect(desk.getByRole("heading", { level: 1, name: "Not yet billed" })).toBeVisible();
   const owed = desk.getByRole("listitem").filter({ hasText: "Verma, Asha" });
-  await expect(owed).toContainText(/\d+ services? since/);
-  await expect(owed).toContainText("at list prices");
+  await expect(owed).toContainText(/\d+ services?, the oldest on/);
+  await expect(owed).toContainText("at the clinic's prices");
   await expect(desk.locator("main")).not.toContainText("Intensive Care");
   await desk.screenshot({ path: "test-results/evidence/not-yet-billed.png", fullPage: true });
   await owed.getByRole("button", { name: "Start invoice" }).click();
