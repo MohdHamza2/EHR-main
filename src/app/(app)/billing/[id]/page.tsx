@@ -76,11 +76,11 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
             <section className="panel space-y-3" aria-labelledby="unbilled">
               <h2 id="unbilled">Not yet billed</h2>
               <p className="hint">Services this patient has had in the last six months that are on no invoice, including a finished operation, its anaesthesia and its implants. Each can be added once.</p>
-              {inv.suggestions.general && <p className="hint">This record is restricted, so each service is named generally here and on the bill: a test, a scan, a stay or a medicine, not which. A line you type or choose from the price list is printed as you enter it.</p>}
+              {inv.suggestions.general && <p className="hint">This record is restricted. Services offered here, and lines added from this list, say only that there was a test, a scan, a stay, a medicine or an operation, not which, and the price shown is the one for that service. Lines already on the bill, and lines you type or choose from the price list, stay as written.</p>}
               <ul className="divide-y text-sm">
                 {inv.suggestions.ready.map((s) => (
                   <li key={s.sourceRef} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <span className="min-w-0 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span>{s.chargeCode && s.chargeCode !== "PHARMACY" && <span className="hint"> · price code {s.chargeCode}</span>}</span>
+                    <span className="min-w-0 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span>{s.chargeCode && s.chargeCode !== "PHARMACY" && !inv.suggestions.general && <span className="hint"> · price code {s.chargeCode}</span>}</span>
                     <ActionButton action={addSuggestedLineAction.bind(null, inv.id, s.sourceRef)}>Add</ActionButton>
                   </li>
                 ))}

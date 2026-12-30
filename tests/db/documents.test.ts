@@ -83,6 +83,7 @@ describe("the bill", () => {
   it("prints once issued, with what was paid; a draft is not a bill, and a cancelled one is for staff only", async () => {
     const bill = await docs.billSheet(who.frontdesk, issued);
     expect(bill).toMatchObject({ status: "ISSUED", totalPaise: 50_000, paidPaise: 20_000, lines: [{ description: "Consultation" }], payments: [{ method: "UPI", reference: "UPI123" }] });
+    expect(Object.keys(bill.lines[0]).sort(), "a line carries what is printed and no more: its stored reference can name a test").toEqual(["amountPaise", "description", "id", "quantity", "unitPaise"]);
     await expect(docs.billSheet(who.frontdesk, unissued)).rejects.toEqual(status(404));
     expect((await docs.billSheet(who.frontdesk, cancelled)).status).toBe("VOID");
     for (const a of [who["nurse.priya"], who.lab, who.pharmacy, mine]) await expect(docs.billSheet(a, issued)).rejects.toEqual(status(403));

@@ -99,7 +99,7 @@ async function unbilled(patientId: string) {
     ...orders.flatMap((o) => o.tests.map((t, n) => ({ sourceRef: `lab:${o.id}:${slug(t)}`, handle: `lab:${o.id}:${n}`, description: closed ? `Laboratory test (${day(o.orderedAt)})` : `Laboratory: ${t} (${day(o.orderedAt)})`, quantity: 1, charge: price(`LAB-${slug(t)}`, "LAB"), as: closed ? "LAB" : undefined }))),
     ...studies.map((s) => ({ sourceRef: `img:${s.id}`, description: closed ? `Imaging (${day(s.performedAt)})` : `Imaging: ${s.modality} ${s.bodyPart} (${day(s.performedAt)})`, quantity: 1, charge: price(`IMG-${s.modality}`, "IMG"), as: closed ? "IMG" : undefined })),
     ...stays.map((s) => ({ sourceRef: `bed:${s.id}`, description: `${closed ? "Hospital stay" : s.bed.ward.name}: ${day(s.admittedAt)} to ${day(s.dischargedAt!)}`, quantity: stayDays(s.admittedAt, s.dischargedAt!), charge: price(`BED-${s.bed.ward.kind}`, "BED"), as: closed ? "BED" : undefined })),
-    ...dispenses.map((d) => ({ sourceRef: `rx:${d.id}`, description: closed ? `Medicine (${day(d.dispensedAt)})` : `Medicine: ${d.medicationRequest.medicationDisplay}`, quantity: d.units!, charge: { code: "PHARMACY", pricePaise: stock.find((s) => s.id === d.stockItemId)?.unitPricePaise ?? 0 } })),
+    ...dispenses.map((d) => ({ sourceRef: `rx:${d.id}`, description: closed ? `Medicine (${dayOf(d.dispensedAt)})` : `Medicine: ${d.medicationRequest.medicationDisplay}`, quantity: d.units!, charge: { code: "PHARMACY", pricePaise: stock.find((s) => s.id === d.stockItemId)?.unitPricePaise ?? 0 } })),
     ...operations.flatMap((o) => {
       const on = dayOf(o.signOutAt ?? o.start), named = slug(o.procedure);
       const signed = o.anaesthetic?.signedAt ? o.anaesthetic.technique : null;

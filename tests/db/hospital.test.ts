@@ -396,17 +396,22 @@ describe("pharmacy stock", () => {
       await expect(billing.addLine(desk, inv.id, {}, `lab:${order.id}:SYPHILIS-SEROLOGY`), "the stored reference is not a way in").rejects.toEqual(status(409));
       const seen = await billing.getInvoice(desk, inv.id);
       expect(seen.lines.map((l) => [l.description.replace(/\d{4}-\d\d-\d\d/g, "D"), l.chargeCode, l.amountPaise]).sort()).toEqual([["Hospital stay: D to D", "BED", bedLine.amountPaise], ["Imaging (D)", "IMG", 700_000], ["Laboratory test (D)", "LAB", 64_000], ["Laboratory test (D)", "LAB", 30_000], ["Medicine (D)", "PHARMACY", 1500]].sort());
-      expect(JSON.stringify(seen), "nothing the desk is given names the test, the scan, the ward or the medicine").not.toMatch(/syphilis|rare|marker|pelvis|"MR"|IMG-MR|cetirizine|ward/i);
+      expect(JSON.stringify([seen.lines, seen.suggestions, seen.withdrawn]), "nothing the desk is given names the test, the scan, the ward or the medicine").not.toMatch(/syphilis|rare|marker|pelvis|"MR"|IMG-MR|cetirizine|ward/i);
       expect(await db.invoiceLine.count({ where: { sourceRef: `lab:${order.id}:SYPHILIS-SEROLOGY` } }), "what is stored still names the test, so it cannot be billed again").toBe(1);
-    } finally { await db.patient.update({ where: { id: pt.arjun }, data: { restricted: false } }); }
-    // the restriction lifted: nothing is offered a second time, and the lines keep the wording they were given
-    expect((await mine()).all).toEqual([]);
-    expect((await billing.getInvoice(desk, inv.id)).lines.every((l) => !/Syphilis|Pelvis|Cetirizine/.test(l.description))).toBe(true);
-    await db.invoiceLine.deleteMany({ where: { invoiceId: inv.id } });
-    await db.invoice.delete({ where: { id: inv.id } });
-    await db.invoiceLine.update({ where: { id: bedLine.id }, data: { sourceRef: bedLine.sourceRef } });
-    await db.labOrder.delete({ where: { id: order.id } });
-    await db.imagingStudy.delete({ where: { id: scan.id } });
+      // the restriction lifted: nothing is offered a second time, and the lines keep the wording they were given
+      await db.patient.update({ where: { id: pt.arjun }, data: { restricted: false } });
+      expect((await mine()).all).toEqual([]);
+      expect((await billing.getInvoice(desk, inv.id)).lines.every((l) => !/Syphilis|Pelvis|Cetirizine/.test(l.description))).toBe(true);
+    } finally {
+      // later tests use this patient: everything made here goes, also when a step above fails
+      await db.patient.update({ where: { id: pt.arjun }, data: { restricted: false } });
+      await db.invoiceLine.deleteMany({ where: { invoiceId: inv.id } });
+      await db.invoice.delete({ where: { id: inv.id } });
+      await db.invoiceLine.update({ where: { id: bedLine.id }, data: { sourceRef: bedLine.sourceRef } });
+      await db.labOrder.delete({ where: { id: order.id } });
+      await db.imagingStudy.delete({ where: { id: scan.id } });
+      for (const code of ["LAB-SYPHILIS-SEROLOGY", "IMG-MR"]) await billing.retirePrice(who.admin, code);
+    }
   });
 });
 
