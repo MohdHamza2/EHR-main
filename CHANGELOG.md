@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.26.0 (30 December 2026): an operation on the patient's bill
+
+### Added
+
+- **A finished operation is offered on the patient's draft bill,** under "Not yet billed" with the visits, tests, scans, ward days and medicines already offered there: the operation, its anaesthesia, and each implant that was not withdrawn. Each can be added once. An operation still to come, under way or called off is not offered.
+- **Prices come from the clinic's price list.** `OT` for an operation, or `OT-<THE NAME AS BOOKED>` for one operation; `ANAES` or `ANAES-<GENERAL, SPINAL, REGIONAL, LOCAL, SEDATION>` for its anaesthesia; `IMP-<the 14-digit device identifier>` for an implant product. The price code used is shown beside each suggestion.
+- **Anaesthesia is billed as given.** The signed anaesthetic record decides the kind. Until it is signed, anaesthesia an anaesthetist gives is not offered, and the bill says why; a local given by the surgeon is billed as planned.
+- **A service with no price** can be added by typing its price: what it is and how many come from the record, and it is still billed only once. This holds for every kind of service, not only implants. The audit trail says the price was typed.
+- **A corrected implant is not charged twice.** Correcting an implant means withdrawing it and recording it again. A withdrawn implant on a bill is flagged in red there, a draft cannot be issued with it, and the operation's other implants are not offered until that line is dealt with; the reason names the bill.
+- **Of a restricted record** the billing desk is told that there was an operation, anaesthesia and an implant, not which.
+
+### Changed
+
+- **A price code may be 80 characters long** (it was 30), so that an operation's name fits.
+- **The unpriced services on a draft bill** are now a list with a price box each, in place of one line of text.
+- **The demonstration data** has three more prices (operation, anaesthesia, local anaesthesia). An existing installation adds its own on the price list.
+
+### Not in this change
+
+- **No price is invented.** A clinic that sets no `OT` price sees the operation as unpriced and types it.
+- **An operation called off after the anaesthetic was given** is not offered; the desk types a line if it is due.
+- **After a credit note for a withdrawn implant** the corrected implant stays "not offered" and is typed by hand (a shortcut in `server/billing.ts`).
+- **A restricted record's laboratory tests, scans and medicines** are still named on its bill, as before. Lines added before a record was restricted keep their names.
+- **No tax lines, no insurance tariff, no package prices,** and no surgeon's or assistant's fee apart from the operation's price.
+
 ## 1.25.0 (30 December 2026): the patient sees their coming operation
 
 ### Added
