@@ -369,7 +369,6 @@ describe("pharmacy stock", () => {
   it("names a restricted record's tests, scans, stays and medicines generally, on the list and on the bill", async () => {
     const desk = who.frontdesk, at = new Date(Date.now() - 86_400_000), day = at.toISOString().slice(0, 10);
     await billing.savePrice(who.admin, { code: "LAB-SYPHILIS-SEROLOGY", name: "Syphilis serology", category: "LAB", price: "640" });
-    await billing.savePrice(who.admin, { code: "IMG-MR", name: "MRI", category: "IMAGING", price: "7000" });
     const order = await db.labOrder.create({ data: { patientId: pt.arjun, tests: ["Syphilis serology", "Rare marker"], status: "RESULTED", orderedByName: "Dr Rao", orderedAt: at } });
     const scan = await db.imagingStudy.create({ data: { patientId: pt.arjun, modality: "MR", bodyPart: "Pelvis", performedAt: at } });
     const bedLine = await db.invoiceLine.findFirstOrThrow({ where: { sourceRef: { startsWith: "bed:" }, invoice: { patientId: pt.arjun } } });
@@ -386,7 +385,7 @@ describe("pharmacy stock", () => {
       const shut = await mine();
       expect(shut.general).toBe(true);
       expect(shut.all.map((x) => x.description.replace(/\d{4}-\d\d-\d\d/g, "D")).sort()).toEqual(["Hospital stay: D to D", "Imaging (D)", "Laboratory test (D)", "Laboratory test (D)", "Medicine (D)"]);
-      expect(shut.ready.filter((x) => /^(lab|img|bed):/.test(x.sourceRef)).map((x) => [x.unitPaise, x.chargeCode]).sort(), "the price is still the named one; its code is not shown").toEqual([[180_000, "BED"], [64_000, "LAB"], [30_000, "LAB"], [700_000, "IMG"]].sort());
+      expect(shut.ready.filter((x) => /^(lab|img|bed):/.test(x.sourceRef)).map((x) => [x.unitPaise, x.chargeCode]).sort(), "the price is still the named one; its code is not shown").toEqual([[180_000, "BED"], [64_000, "LAB"], [30_000, "LAB"], [750_000, "IMG"]].sort());
       // added while restricted: the line says no more than the list did, and the same test is not billed twice
       await billing.addLine(desk, inv.id, {}, `lab:${order.id}:0`);
       await billing.addLine(desk, inv.id, {}, `lab:${order.id}:1`);
@@ -395,7 +394,7 @@ describe("pharmacy stock", () => {
       await expect(billing.addLine(desk, inv.id, {}, `lab:${order.id}:0`)).rejects.toEqual(status(409));
       await expect(billing.addLine(desk, inv.id, {}, `lab:${order.id}:SYPHILIS-SEROLOGY`), "the stored reference is not a way in").rejects.toEqual(status(409));
       const seen = await billing.getInvoice(desk, inv.id);
-      expect(seen.lines.map((l) => [l.description.replace(/\d{4}-\d\d-\d\d/g, "D"), l.chargeCode, l.amountPaise]).sort()).toEqual([["Hospital stay: D to D", "BED", bedLine.amountPaise], ["Imaging (D)", "IMG", 700_000], ["Laboratory test (D)", "LAB", 64_000], ["Laboratory test (D)", "LAB", 30_000], ["Medicine (D)", "PHARMACY", 1500]].sort());
+      expect(seen.lines.map((l) => [l.description.replace(/\d{4}-\d\d-\d\d/g, "D"), l.chargeCode, l.amountPaise]).sort()).toEqual([["Hospital stay: D to D", "BED", bedLine.amountPaise], ["Imaging (D)", "IMG", 750_000], ["Laboratory test (D)", "LAB", 64_000], ["Laboratory test (D)", "LAB", 30_000], ["Medicine (D)", "PHARMACY", 1500]].sort());
       expect(JSON.stringify([seen.lines, seen.suggestions, seen.withdrawn]), "nothing the desk is given names the test, the scan, the ward or the medicine").not.toMatch(/syphilis|rare|marker|pelvis|"MR"|IMG-MR|cetirizine|ward/i);
       expect(await db.invoiceLine.count({ where: { sourceRef: `lab:${order.id}:SYPHILIS-SEROLOGY` } }), "what is stored still names the test, so it cannot be billed again").toBe(1);
       // the restriction lifted: nothing is offered a second time, and the lines keep the wording they were given
@@ -410,7 +409,7 @@ describe("pharmacy stock", () => {
       await db.invoiceLine.update({ where: { id: bedLine.id }, data: { sourceRef: bedLine.sourceRef } });
       await db.labOrder.delete({ where: { id: order.id } });
       await db.imagingStudy.delete({ where: { id: scan.id } });
-      for (const code of ["LAB-SYPHILIS-SEROLOGY", "IMG-MR"]) await billing.retirePrice(who.admin, code);
+      await billing.retirePrice(who.admin, "LAB-SYPHILIS-SEROLOGY");
     }
   });
 });
