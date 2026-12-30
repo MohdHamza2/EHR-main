@@ -47,7 +47,10 @@ describe("sealed secrets", () => {
     expect(seal("JBSWY3DPEHPK3PXP", "totp")).not.toBe(sealed); // random nonce
     expect(open(sealed, "totp")).toBe("JBSWY3DPEHPK3PXP");
     expect(() => open(sealed, "other")).toThrow();
-    expect(() => open(sealed.slice(0, -2) + (sealed.endsWith("A") ? "B" : "A") + "A", "totp")).toThrow();
+    // one bit of the stored bytes flipped: changing the text's last characters could leave the bytes as they were, about once in a thousand runs
+    const raw = Buffer.from(sealed, "base64url");
+    raw[raw.length - 1] ^= 1;
+    expect(() => open(raw.toString("base64url"), "totp")).toThrow();
   });
 });
 
