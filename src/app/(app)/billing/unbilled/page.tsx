@@ -19,8 +19,8 @@ export default async function UnbilledPage({ searchParams }: { searchParams: Pro
       <header>
         <p className="text-sm"><Link href="/billing" className={link}>← Billing</Link></p>
         <h1>Not yet billed</h1>
-        <p className="hint">Patients who have had a visit, a test, a scan, a hospital stay, a medicine from stock or an operation in the last six months that was not added to an invoice from its record, the longest waiting first. The list says how many services and what they come to at the clinic&apos;s prices, not what they were: open the bill to see them.</p>
-        <p className="hint">A service you billed by typing a line, or by choosing one from the price list, still shows here, because the bill does not say which service that line was for. Look at the patient&apos;s invoices before charging it again. A service that is never to be billed stays on this list for six months.</p>
+        <p className="hint">Patients who have had a visit, a test, a scan, a hospital stay, a medicine from stock or an operation in the last six months that has not been added to a bill from that bill&apos;s &ldquo;Not yet billed&rdquo; list, the longest waiting first. The list says how many services and what they come to at the clinic&apos;s prices, not what they were: open the bill to see them.</p>
+        <p className="hint">A service you billed by typing a line, or by choosing one from the price list, still shows here, because the bill does not say which service that line was for. Look at the patient&apos;s invoices, linked on each row, before charging it again. A service that is never to be billed stays on this list until it is six months old.</p>
       </header>
       <section className="panel space-y-3" aria-labelledby="owed">
         <h2 id="owed">{total > patients.length && patients.length > 0 ? `Patients ${from + 1} to ${from + patients.length} of ${total}` : plural(total, "patient", "patients")}</h2>
@@ -34,7 +34,9 @@ export default async function UnbilledPage({ searchParams }: { searchParams: Pro
                   {plural(r.count, "service", "services")}, the oldest on {formatDate(r.oldest)}
                   {r.paise > 0 && <> · <span className="tabular-nums">{rupees(r.paise)}</span> at the clinic&apos;s prices</>}
                   {r.unpriced > 0 && <> · {r.unpriced} with no price set</>}
-                  {r.waiting > 0 && <> · {r.waiting} held back for now (the bill says why)</>}
+                  {r.waiting > 0 && <> · {r.waiting} not offered yet (the bill says why)</>}
+                  <br />
+                  <Link href={`/billing?patient=${r.patient.id}`} className={link}>Invoices of this patient</Link>
                 </span>
                 {r.draft
                   ? <Link href={`/billing/${r.draft.id}`} className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted">Open draft {invoiceNumber(r.draft.seq)}</Link>
@@ -45,7 +47,7 @@ export default async function UnbilledPage({ searchParams }: { searchParams: Pro
         )}
         {(from > 0 || from + patients.length < total) && (
           <nav aria-label="More of the list" className="flex gap-4 text-sm">
-            {from > 0 && <Link href={from > UNBILLED_PAGE ? `/billing/unbilled?from=${from - UNBILLED_PAGE}` : "/billing/unbilled"} className={link}>← Earlier on the list</Link>}
+            {from > 0 && <Link href={from > UNBILLED_PAGE && patients.length > 0 ? `/billing/unbilled?from=${from - UNBILLED_PAGE}` : "/billing/unbilled"} className={link}>{patients.length > 0 ? "← Earlier on the list" : "← The top of the list"}</Link>}
             {from + patients.length < total && <Link href={`/billing/unbilled?from=${from + UNBILLED_PAGE}`} className={link}>Further down the list →</Link>}
           </nav>
         )}

@@ -170,6 +170,7 @@ check("front desk has no stays or referrals", !(await desk.text(`/patients/${ash
 check("front desk runs billing", (await desk.text("/billing")).body.includes("Invoices"));
 check("administrator sees prices but no invoices", ((b) => b.includes("Price list") && !b.includes('id="inv"'))((await admin.text("/billing")).body));
 check("nurse and pharmacist cannot open billing", !(await nurse.text("/billing")).body.includes('id="inv"') && !(await pharm.text("/billing")).body.includes('id="inv"'));
+check("front desk sees one patient's invoices, and an unknown patient is not found", (await desk.text(`/billing?patient=${asha}`)).body.includes("Invoices of ") && (await desk.text("/billing?patient=none")).status === 404);
 check("front desk opens the list of patients not yet billed", (await desk.text("/billing/unbilled")).body.includes('id="owed"'));
 check("administrator, nurse, pharmacist and physician cannot open that list, nor a patient", !(await admin.text("/billing/unbilled")).body.includes('id="owed"') && !(await nurse.text("/billing/unbilled")).body.includes('id="owed"') && !(await pharm.text("/billing/unbilled")).body.includes('id="owed"') && !(await doc.text("/billing/unbilled")).body.includes('id="owed"') && (await pt.text("/billing/unbilled")).status === 307);
 check("pharmacist manages stock", (await pharm.text("/pharmacy/stock")).body.includes("PC1120"));

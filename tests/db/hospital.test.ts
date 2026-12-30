@@ -433,6 +433,20 @@ describe("pharmacy stock", () => {
       expect([rest.from, rest.total, rest.patients.length, rest.patients.some((r) => r.patient.id === pt.arjun)]).toEqual([1, all.total, all.total - 1, false]);
       expect((await billing.unbilledPatients(desk, "9999")).patients).toEqual([]);
       expect((await billing.unbilledPatients(desk, "-5")).from, "a made-up place starts at the top").toBe(0);
+      expect((await db.auditEvent.findFirstOrThrow({ where: { action: "billing.unbilled.view" }, orderBy: { seq: "desc" } })).outcomeDescription, "the audit trail says how much of the list was read, and names nobody").toMatch(/^\d+ of \d+ patients, from 1$/);
+      // one patient's invoices, to look at before a service is charged again
+      const theirs = await billing.listInvoices(desk, undefined, pt.arjun);
+      expect([theirs.of?.id, theirs.invoices.some((i) => i.id === inv.id), theirs.invoices.every((i) => i.patientId === pt.arjun)]).toEqual([pt.arjun, true, true]);
+      expect((await billing.listInvoices(desk)).of).toBeNull();
+      await expect(billing.listInvoices(desk, undefined, "nobody")).rejects.toEqual(status(404));
+      // a stay counts from the day the patient left: one that began over six months ago and ended lately is still owed
+      const bedLine = await db.invoiceLine.findFirstOrThrow({ where: { sourceRef: { startsWith: "bed:" }, invoice: { patientId: pt.arjun } } }), stayId = bedLine.sourceRef!.slice(4);
+      const stay = await db.admission.findUniqueOrThrow({ where: { id: stayId } });
+      await db.invoiceLine.update({ where: { id: bedLine.id }, data: { sourceRef: null } });
+      await db.admission.update({ where: { id: stayId }, data: { admittedAt: far } });
+      try { expect((await row())!.count, "the stay is counted").toBe(was.count + 4); }
+      finally { await db.admission.update({ where: { id: stayId }, data: { admittedAt: stay.admittedAt } }); await db.invoiceLine.update({ where: { id: bedLine.id }, data: { sourceRef: bedLine.sourceRef } }); }
+      expect((await row())!.count).toBe(was.count + 3);
       expect(JSON.stringify(all), "who and how much, never what").not.toMatch(/pelvis|bone density|rare marker|cetirizine|"MR"|restricted/i);
       // a service with no price is counted apart, and adds nothing to the amount
       await billing.retirePrice(who.admin, "IMG");

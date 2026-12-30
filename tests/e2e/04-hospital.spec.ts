@@ -47,6 +47,11 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   await expect(owed).toContainText("at the clinic's prices");
   await expect(desk.locator("main")).not.toContainText("Intensive Care");
   await desk.screenshot({ path: "test-results/evidence/not-yet-billed.png", fullPage: true });
+  // her invoices, to look at before anything is charged again: none yet
+  await owed.getByRole("link", { name: "Invoices of this patient" }).click();
+  await expect(desk.getByRole("heading", { name: /^Invoices of Verma, Asha/ })).toBeVisible();
+  await expect(desk.getByRole("region", { name: /^Invoices of Verma, Asha/ })).toContainText("No invoices here.");
+  await desk.goBack();
   await owed.getByRole("button", { name: "Start invoice" }).click();
   await desk.waitForURL(/\/billing\/c/);
   const stay = desk.getByRole("listitem").filter({ hasText: "Intensive Care:" });

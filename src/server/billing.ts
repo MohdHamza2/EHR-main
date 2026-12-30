@@ -48,16 +48,20 @@ export async function retirePrice(actor: Actor, code: string) {
 // ─── Invoices ─────────────────────────────────────────────────────────────────
 const patientCard = { select: { id: true, firstName: true, lastName: true, mrn: true } } as const;
 
-export async function listInvoices(actor: Actor, status?: string) {
+/** The newest invoices, of every patient or of one: the desk looks at one patient's bills before charging a service again. */
+export async function listInvoices(actor: Actor, status?: string, patient?: unknown) {
   authorize(actor, "billing:manage");
-  await audit(actor, { type: "read", action: "billing.list.view", resourceType: "Invoice" });
   const wanted = z.enum(["DRAFT", "ISSUED", "PAID", "VOID"]).optional().catch(undefined).parse(status);
+  const patientId = z.string().min(1).max(40).optional().catch(undefined).parse(patient);
+  const of = patientId ? await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, ...patientCard }) : null;
+  if (patientId && !of) throw notFound("Patient not found.");
+  await audit(actor, { type: "read", action: "billing.list.view", resourceType: "Invoice", patientId });
   const [invoices, owed] = await Promise.all([
-    db.invoice.findMany({ where: { status: wanted, patient: { deletedAt: null } }, orderBy: { seq: "desc" }, take: 100, include: { patient: patientCard } }),
+    db.invoice.findMany({ where: { status: wanted, patientId, patient: { deletedAt: null } }, orderBy: { seq: "desc" }, take: 100, include: { patient: patientCard } }),
     db.invoice.aggregate({ where: { status: "ISSUED" }, _sum: { totalPaise: true, paidPaise: true, creditedPaise: true, refundedPaise: true }, _count: true }),
   ]);
   // An issued invoice never holds more than is due (a credit that pays it off marks it paid), so the sums can be netted
-  return { invoices, owedPaise: (owed._sum.totalPaise ?? 0) - (owed._sum.creditedPaise ?? 0) - (owed._sum.paidPaise ?? 0) + (owed._sum.refundedPaise ?? 0), unpaid: owed._count };
+  return { of, invoices, owedPaise: (owed._sum.totalPaise ?? 0) - (owed._sum.creditedPaise ?? 0) - (owed._sum.paidPaise ?? 0) + (owed._sum.refundedPaise ?? 0), unpaid: owed._count };
 }
 
 export async function createInvoice(actor: Actor, patientId: string) {
@@ -84,7 +88,7 @@ async function services(patientId?: string) {
     db.appointment.findMany({ where: { ...who, status: "FULFILLED", start: { gte: since } }, select: { id: true, patientId: true, start: true } }),
     db.labOrder.findMany({ where: { ...who, status: "RESULTED", orderedAt: { gte: since } }, select: { id: true, patientId: true, tests: true, orderedAt: true } }),
     db.imagingStudy.findMany({ where: { ...who, performedAt: { gte: since } }, select: { id: true, patientId: true, modality: true, bodyPart: true, performedAt: true } }),
-    db.admission.findMany({ where: { ...who, status: "DISCHARGED", dischargedAt: { not: null }, admittedAt: { gte: since } }, select: { id: true, patientId: true, admittedAt: true, dischargedAt: true, bed: { select: { ward: { select: { name: true, kind: true } } } } } }),
+    db.admission.findMany({ where: { ...who, status: "DISCHARGED", dischargedAt: { gte: since } }, select: { id: true, patientId: true, admittedAt: true, dischargedAt: true, bed: { select: { ward: { select: { name: true, kind: true } } } } } }),
     db.dispense.findMany({ where: { ...(patientId ? { patientId } : { medicationRequest: { patient: { deletedAt: null } } }), dispensedAt: { gte: since }, stockItemId: { not: null }, units: { not: null } }, select: { id: true, patientId: true, units: true, stockItemId: true, dispensedAt: true, medicationRequest: { select: { medicationDisplay: true } } } }),
     // a finished operation: signed out, so the counts are closed and its implants are on the record. One called off is not charged here.
     db.operation.findMany({ where: { ...who, status: "DONE", start: { gte: since } }, select: { id: true, patientId: true, procedure: true, anaesthesia: true, start: true, signOutAt: true, anaesthetic: { select: { technique: true, signedAt: true } }, implants: { select: { id: true, description: true, manufacturer: true, deviceId: true, voidedAt: true } } } }),
@@ -147,7 +151,7 @@ async function unbilled(patientId: string) {
 export const UNBILLED_PAGE = 100;
 
 /**
- * Who has had something in the last six months that is on no invoice: the patient, how many services, and what they come to at list prices.
+ * Who has had something in the last six months that is on no invoice: the patient, how many services, and what they come to at the clinic's prices.
  * Never what the services were: this is a list across every record, restricted ones too.
  * A service is known to be billed only when its line was added from the record: one billed by a typed line, or one chosen from the price list, still counts here.
  */
