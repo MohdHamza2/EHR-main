@@ -16,6 +16,8 @@ export const METHODS = { CASH: "Cash", CARD: "Card", UPI: "UPI", INSURANCE: "Ins
 const amount = z.preprocess(toPaise, z.number({ error: "Enter an amount such as 250 or 250.50" }).int().positive("The amount must be more than zero"));
 const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
 const keys = <T extends object>(o: T) => Object.keys(o) as [keyof T & string];
+// An id the page hands back is text and nothing else. A made-up request could otherwise pass an object, which the database reads as a filter: every invoice instead of one, saved, and then no audit entry.
+const fromPage = z.string({ error: "That request was not understood." }).min(1).max(200);
 
 // ─── Price list ───────────────────────────────────────────────────────────────
 export async function priceList(actor: Actor) {
@@ -40,6 +42,7 @@ export async function savePrice(actor: Actor, raw: unknown) {
 
 export async function retirePrice(actor: Actor, code: string) {
   authorize(actor, "billing:prices");
+  code = fromPage.parse(code);
   const { count } = await db.chargeItem.updateMany({ where: { code }, data: { isActive: false } });
   if (!count) throw notFound("Price not found.");
   await audit(actor, { type: "update", action: "billing.price.retire", resourceType: "ChargeItem", resourceId: code });
@@ -66,6 +69,7 @@ export async function listInvoices(actor: Actor, status?: string, patient?: unkn
 
 export async function createInvoice(actor: Actor, patientId: string) {
   authorize(actor, "billing:manage");
+  patientId = fromPage.parse(patientId);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
   const inv = await db.invoice.create({ data: { patientId, createdById: actor.id, createdByName: actor.name } });
   await audit(actor, { type: "create", action: "billing.invoice.create", resourceType: "Invoice", resourceId: inv.id, patientId });
@@ -157,7 +161,7 @@ export const UNBILLED_PAGE = 100;
 
 /**
  * Who has had something in the last six months that is on no invoice: the patient, how many services, and what they come to at the clinic's prices.
- * Never what the services were: this is a list across every record, restricted ones too.
+ * Never what the services were: this is a list across every record, restricted ones too. The same holds for `marked`, the services of that time the desk decided not to bill.
  * A service is known to be billed only when its line was added from the record: one billed by a typed line, or one chosen from the price list, still counts here.
  */
 export async function unbilledPatients(actor: Actor, from?: unknown) {
@@ -197,6 +201,7 @@ async function withdrawnLines(lines: { description: string; sourceRef: string | 
 
 export async function getInvoice(actor: Actor, id: string) {
   authorize(actor, "billing:manage");
+  id = fromPage.parse(id);
   const inv = await db.invoice.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { ...patientCard.select, dateOfBirth: true } }, lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } }, adjustments: { orderBy: { seq: "asc" } } } });
   if (!inv) throw notFound("Invoice not found.");
   await audit(actor, { type: "read", action: "billing.invoice.view", resourceType: "Invoice", resourceId: id, patientId: inv.patientId });
@@ -211,6 +216,7 @@ const lineInput = z.object({ chargeCode: optional(80), description: optional(160
 /** Add one line to a draft, from the price list or typed. `sourceRef` (from the unbilled list) makes the same service unbillable twice. */
 export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?: string) {
   authorize(actor, "billing:manage");
+  [id, sourceRef] = [fromPage.parse(id), fromPage.optional().parse(sourceRef)];
   const i = lineInput.parse(raw);
   const inv = await db.invoice.findFirst({ where: { id, status: "DRAFT" }, select: { patientId: true } });
   if (!inv) throw new AppError("Only a draft invoice can be changed.", 409);
@@ -245,8 +251,6 @@ export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?
   });
   await audit(actor, { type: "update", action: "billing.line.add", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: `${rupees(amountPaise)}${typed ? " (price typed)" : ""}` }); // not what the line is for: administrators read these details
 }
-
-const fromPage = z.string().min(1).max(200); // an id the page hands back: text and nothing else, or a made-up request could be read as a database filter and save a mark whose audit entry then fails
 
 /**
  * Mark one service the draft bill offers as not to be billed: a free review visit, a test repeated at the clinic's cost, or one already charged by a typed line.
@@ -283,6 +287,7 @@ export async function unwaiveService(actor: Actor, waiverId: string) {
 
 export async function removeLine(actor: Actor, lineId: string) {
   authorize(actor, "billing:manage");
+  lineId = fromPage.parse(lineId);
   const line = await db.invoiceLine.findFirst({ where: { id: lineId, invoice: { status: "DRAFT" } }, include: { invoice: { select: { patientId: true } } } });
   if (!line) throw new AppError("Only a draft invoice can be changed.", 409);
   await db.$transaction([
@@ -294,6 +299,7 @@ export async function removeLine(actor: Actor, lineId: string) {
 
 export async function issueInvoice(actor: Actor, id: string) {
   authorize(actor, "billing:manage");
+  id = fromPage.parse(id);
   if ((await withdrawnLines(await db.invoiceLine.findMany({ where: { invoiceId: id, invoice: { status: "DRAFT" } }, select: { description: true, sourceRef: true } }))).length) throw new AppError("A line on this bill is for an implant that was withdrawn from the operation's record. Remove that line before issuing.", 409);
   const { count } = await db.invoice.updateMany({ where: { id, status: "DRAFT", totalPaise: { gt: 0 } }, data: { status: "ISSUED", issuedAt: new Date() } });
   if (!count) throw new AppError("Add at least one line before issuing. An issued invoice cannot be issued again.", 409);
@@ -306,6 +312,7 @@ const paymentInput = z.object({ amount, method: z.enum(keys(METHODS)), reference
 /** Take a payment against an issued invoice. Never more than is owed; the invoice is marked paid when nothing is left. */
 export async function recordPayment(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "billing:manage");
+  id = fromPage.parse(id);
   const i = paymentInput.parse(raw);
   const r = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${id} FOR UPDATE`; // two tills taking money for the same invoice take turns
@@ -324,6 +331,7 @@ export async function recordPayment(actor: Actor, id: string, raw: unknown) {
 
 export async function voidInvoice(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "billing:manage");
+  id = fromPage.parse(id);
   const { reason } = z.object({ reason: z.string().trim().min(5, "Say why the invoice is being cancelled").max(300) }).parse(raw);
   // One step: the invoice is cancelled and its services become billable again together, or neither happens
   const count = await db.$transaction(async (tx) => {
@@ -355,6 +363,7 @@ async function lockedInvoice(tx: Prisma.TransactionClient, id: string, what: str
 // shortcut: one person at the billing desk can credit and refund alone, and it is on the audit log; add a second person's approval above an amount once a clinic has more than one clerk
 export async function creditInvoice(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "billing:manage");
+  id = fromPage.parse(id);
   const i = creditInput.parse(raw);
   const r = await db.$transaction(async (tx) => {
     const inv = await lockedInvoice(tx, id, "A credit note");
@@ -374,6 +383,7 @@ export async function creditInvoice(actor: Actor, id: string, raw: unknown) {
 /** A refund: hands back money the clinic holds beyond what is due. So a credit note comes first, and no more can go back than was paid. */
 export async function refundInvoice(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "billing:manage");
+  id = fromPage.parse(id);
   const i = refundInput.parse(raw);
   const r = await db.$transaction(async (tx) => {
     const inv = await lockedInvoice(tx, id, "A refund");

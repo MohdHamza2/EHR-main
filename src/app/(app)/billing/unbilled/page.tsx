@@ -55,7 +55,7 @@ export default async function UnbilledPage({ searchParams }: { searchParams: Pro
       {marked.count > 0 && (
         <section className="panel space-y-3" aria-labelledby="marked">
           <h2 id="marked">Marked as not to be billed</h2>
-          <p className="hint">{plural(marked.count, "service", "services")} of the last six months{marked.paise > 0 && <>, <span className="tabular-nums">{rupees(marked.paise)}</span> at the clinic&apos;s prices,</>} that the desk decided not to bill, the newest first{marked.count > marked.recent.length ? ` (the newest ${marked.recent.length} are shown)` : ""}. To offer one for billing again, open a bill of that patient.</p>
+          <p className="hint">{plural(marked.count, "service", "services")} of the last six months{marked.paise > 0 && <>, <span className="tabular-nums">{rupees(marked.paise)}</span> at today&apos;s prices,</>} that the desk decided not to bill, the newest first{marked.count > marked.recent.length ? ` (the newest ${marked.recent.length} are shown)` : ""}. To offer one for billing again, open a draft bill of that patient, or start one: it is listed there.</p>
           <ul className="divide-y text-sm">
             {marked.recent.map((m) => (
               <li key={m.id} className="py-2">
