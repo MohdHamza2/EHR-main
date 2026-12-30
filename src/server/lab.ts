@@ -14,6 +14,7 @@ import { BRAND } from "@/lib/brand";
 import { buildOml, parseOru, sameUnit } from "@/lib/hl7";
 import { convertToCatalogue } from "@/lib/clinical/units";
 import { knownTest, labResultData } from "./clinical";
+import { mustBeIds } from "@/lib/bound";
 
 const orderInput = z.object({
   tests: z.array(z.string()).min(1, "Choose at least one test").max(15).transform((names, ctx) => {
@@ -27,6 +28,7 @@ const orderInput = z.object({
 
 export async function orderLabs(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "labs:order");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   const i = orderInput.parse(raw);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
@@ -38,6 +40,7 @@ export async function orderLabs(actor: Actor, patientId: string, raw: unknown) {
 
 export async function cancelLabOrder(actor: Actor, id: string) {
   authorize(actor, "labs:order");
+  mustBeIds(id);
   const mine = await db.labOrder.findUnique({ where: { id }, select: { patientId: true } });
   if (!mine) throw notFound("Order not found.");
   await assertChartAccess(actor, mine.patientId);
@@ -63,6 +66,7 @@ export async function labQueue(actor: Actor) {
 
 export async function markCollected(actor: Actor, id: string) {
   authorize(actor, "labs:process");
+  mustBeIds(id);
   const asked = await db.labOrder.findUnique({ where: { id }, select: { patientId: true } });
   if (asked) await assertNotDied(asked.patientId, "no new sample is taken"); // a sample already taken is still reported, from the same row
   const { count } = await db.labOrder.updateMany({ where: { id, status: "ORDERED" }, data: { status: "COLLECTED", collectedAt: new Date(), collectedByName: actor.name } });
@@ -96,6 +100,7 @@ const number = z.preprocess((v) => (v === "" || v === undefined || v === null ? 
 /** Enter values for some or all tests of an order. The order closes when every test has a result. */
 export async function enterResults(actor: Actor, id: string, raw: Record<string, unknown>) {
   authorize(actor, "labs:process");
+  mustBeIds(id);
   const r = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "LabOrder" WHERE id = ${id} FOR UPDATE`; // two people saving the same order take turns, so a test cannot be filed twice
     const order = await tx.labOrder.findUnique({ where: { id } });
@@ -209,6 +214,7 @@ const paging = (page: number) => ({ skip: (Math.min(Math.max(1, Math.floor(page)
  */
 export async function unfiledResults(actor: Actor, patientId?: string, page = 1) {
   authorize(actor, "clinical:read");
+  if (patientId !== undefined) mustBeIds(patientId);
   if (patientId) await assertChartAccess(actor, patientId);
   const where = { resolvedAt: null, patientId, patient: { deletedAt: null } };
   const [found, total, oldest] = await Promise.all([
@@ -240,6 +246,7 @@ const reportInput = z.object({
  */
 export async function enterReport(actor: Actor, orderId: string, raw: unknown) {
   authorize(actor, "labs:process");
+  mustBeIds(orderId);
   const i = reportInput.parse(raw);
   const parsed = parseIsolates(i.isolates);
   if ("problem" in parsed) throw new AppError(parsed.problem, 400);
@@ -282,6 +289,7 @@ export async function reportsToReview(actor: Actor, page = 1) {
 /** Every report in words on one chart, newest first, read or not. */
 export async function reportsFor(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   const rows = await db.labReport.findMany({ where: { patientId }, orderBy: { reportedAt: "desc" }, take: 50 });
   return rows.map((r) => ({ ...r, isolates: isolatesOf(r.isolates) }));
@@ -293,6 +301,7 @@ export async function reportsFor(actor: Actor, patientId: string) {
  */
 export async function acknowledgeReport(actor: Actor, id: string, raw: unknown = {}) {
   authorize(actor, "labs:acknowledge");
+  mustBeIds(id);
   const { note } = z.object({ note: z.string().trim().max(300).optional().transform((v) => v || undefined) }).parse(raw);
   const row = await db.labReport.findUnique({ where: { id }, select: { patientId: true } });
   if (!row) throw notFound("Report not found.");
@@ -305,6 +314,7 @@ export async function acknowledgeReport(actor: Actor, id: string, raw: unknown =
 /** What was done about the unfiled results on one chart, newest first, so the note a physician left stays readable. */
 export async function unfiledHistory(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   return db.unfiledResult.findMany({ where: { patientId, resolvedAt: { not: null } }, orderBy: { resolvedAt: "desc" }, take: 20, select: { id: true, testName: true, reason: true, receivedAt: true, resolvedAt: true, resolvedByName: true, resolution: true } });
 }
@@ -317,6 +327,7 @@ const resolveInput = z.object({ resolution: z.string().trim().min(5, "Say what w
  */
 export async function resolveUnfiled(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "labs:acknowledge");
+  mustBeIds(id);
   const i = resolveInput.parse(raw);
   const row = await db.unfiledResult.findUnique({ where: { id }, select: { patientId: true } });
   if (!row) throw notFound("Entry not found.");
@@ -329,6 +340,7 @@ export async function resolveUnfiled(actor: Actor, id: string, raw: unknown) {
 /** A laboratory order as an HL7 v2 OML^O21 message, for sending to an outside laboratory. Its placer number is the order id, which importHl7 matches the result on. */
 export async function orderMessage(actor: Actor, id: string) {
   authorize(actor, "labs:process");
+  mustBeIds(id);
   const o = await db.labOrder.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { mrn: true, firstName: true, lastName: true, dateOfBirth: true, gender: true } } } });
   if (!o) throw notFound("Order not found.");
   await audit(actor, { type: "export", action: "hl7.order.export", resourceType: "LabOrder", resourceId: id, patientId: o.patientId });

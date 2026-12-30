@@ -5,13 +5,14 @@ import { dateOnly } from "@/lib/theatre";
 import { Empty, Pill } from "@/components/tone";
 import { Button } from "@/components/ui/button";
 import { implantRegister } from "@/server/theatre";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Implant register" };
 const link = "font-medium text-primary hover:underline";
 
 export default async function ImplantRegisterPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
   const actor = await requireUser();
-  const { q, rows, more, archived } = await implantRegister(actor, (await searchParams).q);
+  const { q, rows, more, archived } = await implantRegister(actor, (await address(searchParams)).q);
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <header>

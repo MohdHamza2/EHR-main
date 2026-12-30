@@ -11,6 +11,7 @@ import { toPaise } from "@/lib/money";
 import { sameMedicine } from "@/lib/medicine";
 import { safetyContext } from "./clinical";
 import { assertNotDied } from "./access";
+import { mustBeIds } from "@/lib/bound";
 
 const WAITING_DAYS = 30; // an order not collected within a month drops off the counter list; it stays on the chart
 
@@ -48,6 +49,7 @@ const dispenseInput = z.object({
 
 export async function dispense(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "pharmacy:dispense");
+  mustBeIds(id);
   const i = dispenseInput.parse(raw);
   const order = await db.medicationRequest.findFirst({ where: { id, patient: { deletedAt: null } }, select: { id: true, patientId: true, medicationDisplay: true, status: true } });
   if (!order) throw notFound("Prescription not found.");
@@ -152,6 +154,7 @@ export async function supplierReturns(actor: Actor) {
 /** Correct a count after a stock-take, write off damaged or expired units, or send units back to the supplier. The shelf cannot go below zero. */
 export async function adjustStock(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "stock:manage");
+  mustBeIds(id);
   const i = adjustInput.parse(raw);
   await db.$transaction(async (tx) => {
     const { count } = await tx.stockItem.updateMany({ where: { id, quantity: { gte: -i.change } }, data: { quantity: { increment: i.change } } });

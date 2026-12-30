@@ -5,6 +5,7 @@ import { notFound } from "@/lib/errors";
 import { identityOf } from "@/lib/ai/deidentify";
 import { explainResult, plainResult } from "@/lib/ai/tasks";
 import { prescriptionData } from "./clinical";
+import { mustBeIds } from "@/lib/bound";
 
 /** Who opened my record: every staff access to this patient's data, newest first. */
 export async function accessLog(actor: Actor) {
@@ -21,6 +22,7 @@ export async function accessLog(actor: Actor) {
 
 /** Explain one of the patient's own results in their language. Always returns usable text. */
 export async function explainOwnResult(actor: Actor, labId: string) {
+  mustBeIds(labId);
   const patientId = ownPatientId(actor);
   const lab = await db.labResult.findFirst({ where: { id: labId, patientId }, include: { patient: { select: { preferredLanguage: true, firstName: true, lastName: true, mrn: true, dateOfBirth: true } } } });
   if (!lab) throw notFound("Result not found.");

@@ -4,11 +4,12 @@ import { currentUser } from "@/lib/auth/session";
 import { safeCallbackUrl } from "@/lib/auth/lockout";
 import { BRAND } from "@/lib/brand";
 import { LoginForm } from "./login-form";
+import { address } from "@/lib/bound";
 
 export const metadata: Metadata = { title: "Sign in" };
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ callbackUrl?: string; reason?: string }> }) {
-  const { callbackUrl, reason } = await searchParams;
+  const { callbackUrl, reason } = await address(searchParams);
   const next = safeCallbackUrl(callbackUrl);
   if (await currentUser()) redirect(next);
   return (

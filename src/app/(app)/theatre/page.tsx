@@ -7,6 +7,7 @@ import { cancelOperationAction, createTheatreAction, moveOperationAction, operat
 import { ANAESTHESIA, OP_STATUS, SIDES, SIGN_OUT_DIFFERS, STEPS, type Anaesthesia, type Side, needsAnaesthetist } from "@/lib/theatre";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
 import { surgeonChoices, theatreList, theatres } from "@/server/theatre";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Theatre" };
 const TONE: Record<string, Tone> = { BOOKED: "slate", IN_THEATRE: "blue", DONE: "green", CANCELLED: "amber" };
@@ -15,7 +16,7 @@ const link = "font-medium text-primary hover:underline";
 export default async function TheatrePage({ searchParams }: { searchParams: Promise<{ day?: string }> }) {
   const actor = await requireUser();
   if (!can(actor, "theatre:read") && !can(actor, "wards:manage")) authorize(actor, "theatre:read"); // neither job: refuse, not an empty page
-  const { day } = await searchParams;
+  const { day } = await address(searchParams);
   const [list, setup] = await Promise.all([can(actor, "theatre:read") ? theatreList(actor, day) : null, can(actor, "wards:manage") ? theatres(actor) : null]);
   const manage = can(actor, "theatre:manage");
   const physicians = manage && list ? await surgeonChoices(actor) : [];

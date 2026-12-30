@@ -10,6 +10,7 @@ import { dayOf } from "@/lib/death";
 import { ANAESTHESIA, canCancel, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
+import { mustBeFlags, mustBeIds } from "@/lib/bound";
 
 const HOUR = 3_600_000;
 const MAX_MINUTES = 720;
@@ -34,8 +35,7 @@ const TO_COME = { status: { in: ["BOOKED", "IN_THEATRE"] }, patient: { deletedAt
 /** Take a theatre out of use, or bring it back. One with an operation still to come is not closed: move or cancel those first. */
 export async function setTheatreActive(actor: Actor, id: string, active: boolean) {
   authorize(actor, "wards:manage");
-  z.string().parse(id);
-  z.boolean().parse(active);
+  mustBeIds(id); mustBeFlags(active);
   await db.$transaction(async (tx) => {
     const [held] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Theatre" WHERE id = ${id} FOR UPDATE`; // in turn with a booking being made in it
     if (!held) throw notFound("Theatre not found.");
@@ -130,7 +130,7 @@ export async function surgeonChoices(actor: Actor) {
 /** Put an operation on a theatre list. Booked from the patient's chart, by someone who may open it. */
 export async function bookOperation(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "theatre:manage");
-  z.string().parse(patientId);
+  mustBeIds(patientId);
   const i = bookInput.parse(raw);
   await assertChartAccess(actor, patientId);
   assertTime(i.start);
@@ -155,6 +155,7 @@ async function operationOf(actor: Actor, id: string) {
 /** Move an operation that has not started to another time or theatre. */
 export async function moveOperation(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
+  mustBeIds(id);
   const i = z.object(slot).parse(raw);
   const op = await operationOf(actor, id);
   if (!canMove(op)) throw new AppError("Only an operation that has not started can be moved.", 409);
@@ -173,6 +174,7 @@ export async function moveOperation(actor: Actor, id: string, raw: unknown) {
  */
 export async function setAnaesthetist(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
+  mustBeIds(id);
   const { anaesthetistId } = z.object({ anaesthetistId: optional(60) }).parse(raw);
   const op = await operationOf(actor, id);
   if (!canNameAnaesthetist(op)) throw new AppError("The anaesthetist is named while the operation is booked or under way.", 409);
@@ -207,6 +209,7 @@ export async function setAnaesthetist(actor: Actor, id: string, raw: unknown) {
 /** Call an operation off, with the reason. Possible until the first cut. */
 export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
+  mustBeIds(id);
   const { reason, inError } = z.object({ reason: z.string().trim().min(5, "Say why the operation is called off").max(300), inError: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()) }).parse(raw);
   const op = await operationOf(actor, id);
   const mistake = inError && !op.signInAt; // after the sign in the patient was there: the portal shows no such cancellation, so the tick means nothing
@@ -221,6 +224,7 @@ const stepInput = z.object({ step: z.enum(STEP_KEYS), confirmed: z.preprocess((v
 /** Record one of the three pauses as made, by the person signed in, now. In order only, and only with the box ticked. */
 export async function recordStep(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
+  mustBeIds(id);
   const i = stepInput.parse(raw);
   if (!i.confirmed) throw new AppError("Tick the box to say this was done. If it was not, do it before going on.", 400);
   const op = await operationOf(actor, id);
@@ -267,6 +271,7 @@ const why = z.object({ reason: z.string().trim().min(5, "Say why, in a few words
 /** Write down one count, as counted by the person signed in and a second person. Counts are kept as written. */
 export async function recordCount(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
+  mustBeIds(id);
   const i = countInput.parse(raw);
   const op = await operationOf(actor, id);
   if (i.withName.toLowerCase() === actor.name.trim().toLowerCase()) throw new AppError("A count is made by two people. Give the name of the person who counted with you. If your colleague has the same name, add their role.", 400);
@@ -291,6 +296,7 @@ export async function recordCount(actor: Actor, id: string, raw: unknown) {
 /** Strike out a count entered wrongly. It stays on the sheet, struck through, with who and why. */
 export async function voidCount(actor: Actor, countId: string, raw: unknown) {
   authorize(actor, "theatre:manage");
+  mustBeIds(countId);
   const i = why.parse(raw);
   const c = await db.operationCount.findUnique({ where: { id: z.string().parse(countId) }, select: { id: true, operationId: true, kind: true } });
   if (!c) throw notFound("Count not found.");
@@ -323,6 +329,7 @@ const same = (v: string) => ({ equals: like(v), mode: "insensitive" as const });
 /** Record something left in the patient on purpose, from its sticker: what, the maker, and the lot and serial numbers. */
 export async function recordImplant(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
+  mustBeIds(id);
   const i = implantInput.parse(raw);
   const op = await operationOf(actor, id);
   if (!canImplant(op)) throw new AppError("An implant is recorded once the operation has begun: after the time out.", 409);
@@ -347,6 +354,7 @@ export async function recordImplant(actor: Actor, id: string, raw: unknown) {
 /** Withdraw an implant entered in error. It is kept, marked as withdrawn, and leaves the register. */
 export async function voidImplant(actor: Actor, implantId: string, raw: unknown) {
   authorize(actor, "theatre:manage");
+  mustBeIds(implantId);
   const i = why.parse(raw);
   const m = await db.operationImplant.findUnique({ where: { id: z.string().parse(implantId) }, select: { id: true, operationId: true, lot: true } });
   if (!m) throw notFound("Implant not found.");
@@ -433,7 +441,7 @@ export async function theatreList(actor: Actor, day?: string) {
 /** A patient's operations, newest first, for the chart. */
 export async function operationsOf(actor: Actor, patientId: string) {
   authorize(actor, "theatre:read");
-  z.string().parse(patientId);
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   const ops = await db.operation.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { start: "desc" }, take: 50, select: { ...ROW, theatre: { select: { name: true } } } });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.operations.view", resourceType: "Operation", patientId }); // the chart's own entry covers an empty list
@@ -458,6 +466,7 @@ const noteInput = z.object({
  */
 export async function saveOperationNote(actor: Actor, id: string, raw: unknown, sign: boolean) {
   authorize(actor, "theatre:note");
+  mustBeIds(id); mustBeFlags(sign);
   const op = await operationOf(actor, id);
   if (op.status === "CANCELLED" || !canNote(op)) throw new AppError("The operation note is written once the operation has begun, after the time out.", 409);
   const { seen, ...n } = noteInput.parse(raw);
@@ -482,6 +491,7 @@ export async function saveOperationNote(actor: Actor, id: string, raw: unknown, 
 /** Add to a signed operation note: a correction, a late finding, a histology result. The note itself stays as signed. */
 export async function addToOperationNote(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:note");
+  mustBeIds(id);
   const op = await operationOf(actor, id);
   const i = z.object({ text: z.string().trim().min(5, "Write what is to be added.").max(4000) }).parse(raw);
   await db.$transaction(async (tx) => {
@@ -510,6 +520,7 @@ const recordInput = z.object({
  */
 export async function saveAnaestheticRecord(actor: Actor, id: string, raw: unknown, sign: boolean) {
   authorize(actor, "theatre:note");
+  mustBeIds(id); mustBeFlags(sign);
   const op = await operationOf(actor, id);
   if (!canRecord(op)) throw new AppError("The anaesthetic record is written from the sign in on.", 409);
   const { seen, ...r } = recordInput.parse(raw);
@@ -537,6 +548,7 @@ export async function saveAnaestheticRecord(actor: Actor, id: string, raw: unkno
 /** Add to a signed anaesthetic record. The record itself stays as signed. */
 export async function addToAnaestheticRecord(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:note");
+  mustBeIds(id);
   const op = await operationOf(actor, id);
   const i = z.object({ text: z.string().trim().min(5, "Write what is to be added.").max(4000) }).parse(raw);
   await db.$transaction(async (tx) => {
@@ -552,6 +564,7 @@ export async function addToAnaestheticRecord(actor: Actor, id: string, raw: unkn
 /** What is signed about one operation, for printing: the operation as it ran, the operation note and the anaesthetic record. Drafts are not printed. */
 export async function operationSheet(actor: Actor, id: string) {
   authorize(actor, "theatre:read");
+  mustBeIds(id);
   const addenda = { orderBy: { at: "asc" as const } };
   const op = await db.operation.findFirst({
     where: { id: z.string().parse(id), patient: { deletedAt: null } },
@@ -584,6 +597,7 @@ async function implantsOf(patientId: string, finished = false) {
 /** The implant card of a patient, for the clinic to print and hand over. */
 export async function implantCard(actor: Actor, patientId: string) {
   authorize(actor, "theatre:read");
+  mustBeIds(patientId);
   const id = z.string().parse(patientId);
   await assertChartAccess(actor, id);
   const card = await implantsOf(id);

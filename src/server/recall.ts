@@ -10,6 +10,7 @@ import { RECONTACT_DAYS, REFILL_STALE_DAYS, refillsDue, type Refill } from "@/li
 import { AGREED, PRIMARY_PHONE, REMINDED, reminderInput } from "./appointments";
 import { careGapsOf } from "./chart";
 import { closedRecords } from "./access";
+import { mustBeIds } from "@/lib/bound";
 
 const DAY = 86_400_000;
 export const RECALL_REASONS = { REFILL: "A medicine is running out", CHECK: "Care is overdue" } as const;
@@ -123,6 +124,7 @@ export async function recallList(actor: Actor, now = new Date()) {
 /** Record one call or message to a patient on the recall list. The reply carries no reason: it goes back to the browser of whoever recorded it. A patient who asked not to be rung is not rung, and a message goes only where the patient agreed to it. */
 export async function recordRecall(actor: Actor, patientId: string, raw: unknown, now = new Date()) {
   authorize(actor, "schedule:write");
+  mustBeIds(patientId);
   const i = reminderInput.parse(raw);
   const d = (await due(now, [patientId])).byPatient.get(patientId);
   const row = await db.$transaction(async (tx) => {

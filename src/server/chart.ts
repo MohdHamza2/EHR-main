@@ -8,6 +8,7 @@ import { careGaps } from "@/lib/clinical/careGaps";
 import { findLabTest } from "@/lib/clinical/catalog";
 import { sameUnit } from "@/lib/hl7";
 import { bmi, egfrCkdEpi2021, egfrTrend, fib4, kfre, news2, qsofa, type Sex, type Vitals } from "@/lib/clinical/scores";
+import { mustBeIds } from "@/lib/bound";
 
 const DAY = 24 * 3600 * 1000;
 const codeToKey = Object.fromEntries(Object.entries(VITALS).map(([k, v]) => [v.code, k])) as Record<string, VitalKey>;
@@ -177,6 +178,7 @@ export function chartFacts(chart: Chart, now = new Date()): { id: string; text: 
 /** Clinician view of a chart. */
 export async function loadChart(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   const chart = await readChart(patientId);
   await audit(actor, { type: "read", action: "chart.view", resourceType: "Patient", resourceId: patientId, patientId });

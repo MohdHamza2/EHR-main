@@ -16,6 +16,7 @@ import { newSecret, otpauthUri, verifyTotp } from "@/lib/auth/totp";
 import { countFailure } from "@/lib/auth/failures";
 import { newRecoveryCodes } from "@/lib/auth/recovery";
 import { applyAccountRequest, passwordHalf, requestExpired, REQUEST_HOURS, independentOf } from "@/lib/auth/requests";
+import { mustBeFlags, mustBeIds, wholePage } from "@/lib/bound";
 
 const ROUNDS = 12;
 const tempPassword = () => randomBytes(12).toString("base64url"); // 96 bits, shown to the admin once
@@ -109,6 +110,7 @@ export async function createUser(actor: Actor, raw: unknown): Promise<Issued> {
 
 export async function setUserActive(actor: Actor, id: string, active: boolean) {
   authorize(actor, "users:manage");
+  mustBeIds(id); mustBeFlags(active);
   if (id === actor.id) throw new AppError("You cannot deactivate your own account.", 400);
   // closing the account was part of confirming the death: one administrator must not undo what two people decided
   if (active && (await db.user.count({ where: { id, patient: { deceasedBoolean: true } } }))) throw new AppError("This account belongs to a patient recorded as having died. It reopens if that record is corrected.", 409);
@@ -140,6 +142,7 @@ async function resetByOne<T>(actor: Actor, id: string, about: "password" | "two-
 
 /** Has this account been created but not yet confirmed by a second person? Such an account cannot sign in. */
 export async function unconfirmed(userId: string, tx: Prisma.TransactionClient | typeof db = db) {
+  mustBeIds(userId);
   const latest = await tx.accountRequest.findFirst({ where: { userId, kind: "CREATE" }, orderBy: { requestedAt: "desc" }, select: { outcome: true } });
   return !!latest && latest.outcome !== "CONFIRMED";
 }
@@ -150,6 +153,7 @@ export async function unconfirmed(userId: string, tx: Prisma.TransactionClient |
  */
 export async function resetPassword(actor: Actor, id: string): Promise<Issued> {
   authorize(actor, "users:manage");
+  mustBeIds(id);
   if (id === actor.id) throw new AppError("Use Password in the menu to change your own password.", 400);
   if (await alone(actor)) {
     const password = tempPassword(), hash = await bcrypt.hash(password, ROUNDS);
@@ -171,6 +175,7 @@ export async function resetPassword(actor: Actor, id: string): Promise<Issued> {
 /** For a lost phone. With a second person it changes nothing until they confirm. Returns whether it is waiting. */
 export async function resetTwoFactor(actor: Actor, id: string): Promise<{ waiting: boolean }> {
   authorize(actor, "users:manage");
+  mustBeIds(id);
   if (id === actor.id) throw new AppError("Another administrator must reset your two-step sign-in.", 400);
   if (await alone(actor)) {
     await resetByOne(actor, id, "two-step", (tx) => tx.user.update({ where: { id }, data: { totpResetById: actor.id, totpResetAt: new Date(), totpSecret: null, totpEnabledAt: null, totpLastStep: null, recoveryCodes: null, sessionVersion: { increment: 1 } } }));
@@ -199,6 +204,7 @@ export async function accountRequests(actor: Actor) {
  */
 export async function decideAccountRequest(actor: Actor, id: string, confirm: boolean): Promise<{ email: string; kind: string; half?: string; outcome: string }> {
   authorize(actor, "users:approve");
+  mustBeIds(id); mustBeFlags(confirm);
   const out = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "AccountRequest" WHERE id = ${id} FOR UPDATE`; // two people deciding at once: one wins
     const r = await tx.accountRequest.findUnique({ where: { id } });
@@ -353,7 +359,7 @@ export async function auditLog(actor: Actor, q = "", page = 1) {
   const term = q.trim().slice(0, 80);
   const where = term ? { OR: [{ userName: { contains: term, mode: "insensitive" as const } }, { action: { contains: term, mode: "insensitive" as const } }, { resourceType: { contains: term, mode: "insensitive" as const } }] } : {};
   const [rows, total] = await Promise.all([
-    db.auditEvent.findMany({ where, orderBy: { occurredAt: "desc" }, skip: (Math.max(1, page) - 1) * AUDIT_PAGE, take: AUDIT_PAGE }),
+    db.auditEvent.findMany({ where, orderBy: { occurredAt: "desc" }, skip: (wholePage(page) - 1) * AUDIT_PAGE, take: AUDIT_PAGE }),
     db.auditEvent.count({ where }),
   ]);
   return { rows, total, pages: Math.max(1, Math.ceil(total / AUDIT_PAGE)) };

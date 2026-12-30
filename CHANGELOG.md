@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.28.2 (30 December 2026): every server function checks what it is handed
+
+### Fixed
+
+- **Each server function now checks its own ids and switches.** In 1.28.1 the check sat in the server actions, and most of the functions behind them trusted their caller. All 134 remaining functions that take an id or a true/false switch now refuse anything else, straight after their permission check. A page, a machine interface or another function that calls one is held to the same rule.
+- **A word in a switch's place counted as "yes".** A function that was handed the word "no" where true or false belongs would have signed a note or closed an account. No caller could send one after 1.28.1; the functions now refuse it themselves.
+- **An address that repeats a word opens its page.** `?q=a&q=b` reached the page as a list, and three pages answered with an error page: the patient list, billing and the medicine names. Tried against the 1.28.1 build first, all three failed. Every page now reads its address through one helper that keeps the first word.
+- **A page number that is not a whole number.** `?page=1.3` or `?page=1e30` gave an error page on the patient list, the audit log and the results list. One helper now reads the page number for the page and for the list behind it, so the screen names the page it shows.
+- **An address with text that cannot be an id** (over 200 characters, or holding a control character) answers "not found" on a page and on the image interface, as an id nobody has does. One page, an invoice, showed the error page for it since 1.28.1.
+
+### Added
+
+- **A test that reads every server function** and fails when one takes an id or a switch without checking it as a statement of its own straight after the permission check. A check in a comment, on a different value, or after another statement does not count. Every other export of a server module must be one of 15 named helpers or a plain value.
+- **A test that reads every page** and fails when one reads its address any other way than through the helper.
+- **22 lines in the access check:** twelve addresses that repeat a word, which of two words the page used, four over-long addresses, and four page numbers.
+
+### Limits
+
+- **Named ids only.** The function test asks about arguments named `id` or ending in `Id`, and true/false switches. Other text arguments (a day, a status, a price code, a billing handle) are read by each function's own rules, which the reviewers read by hand and found sound. A new one would not be caught by the test.
+- **A list stops at page 10,000.** Past that the same rows are shown again. Only the audit log could grow that long (about 500,000 entries); it is marked in the code as a shortcut and listed in the roadmap.
+- **Billing and six older functions keep their 1.28.1 check**, which answers a made-up id as a refused request. The others answer text that cannot be an id as "not found". The message a person sees is the same.
+- **Whether the weakness closed in 1.28.1 was ever used** still cannot be told from the audit trail.
+
+### Checked
+
+- Lint and types clean; 437 unit tests (9 new); 143 of 143 database tests on a fresh database (one new).
+- A fresh production build of the final code; 49 of 49 browser tests on it (none new).
+- Access check 142 of 142 across the eight roles (22 new); dependency audit 0 known vulnerabilities.
+- The two new tests were each shown to fail: with one function's check removed, hidden in a comment, placed after another statement, or with a function hidden in a wrapper; and with one page reading its address directly.
+- No database table or deployment file changed, so the upgrade test, Docker and the backup were not run again.
+- One independent security read of the whole change, then a second reader on the fixes ([docs/SECURITY.md](docs/SECURITY.md), thirty-third review). Codex was asked; its answer is recorded on the pull request.
+
 ## 1.28.1 (30 December 2026): a made-up request is refused everywhere
 
 ### Fixed
@@ -17,8 +49,8 @@
 
 ### Limits
 
-- **The other server functions still trust the id they are given.** Their only callers are pages (whose ids come from the address, as text), the machine interfaces (which read no JSON) and the checked actions. A new kind of caller would have to check too.
-- **An address that repeats a search word** (`?q=a&q=b`) shows an error page to the person who typed it. Nothing is read or changed.
+- **The other server functions still trust the id they are given** (closed in 1.28.2). Their only callers are pages (whose ids come from the address, as text), the machine interfaces (which read no JSON) and the checked actions. A new kind of caller would have to check too.
+- **An address that repeats a search word** (`?q=a&q=b`) shows an error page to the person who typed it (fixed in 1.28.2). Nothing is read or changed.
 - **Whether any of this was ever used** cannot be told from the audit trail, because the audit entry is what failed. The demo holds fictional data only.
 
 ### Checked

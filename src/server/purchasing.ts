@@ -1,7 +1,7 @@
 // Pharmacy purchasing: an order to a supplier, and deliveries received against it. Receiving puts the batch on the
 // shelf through the same code as a delivery with no order, so the shelf count and its movements stay one story.
 import { z } from "zod";
-import { textId } from "@/lib/bound";
+import { mustBeIds, textId } from "@/lib/bound";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
@@ -29,6 +29,7 @@ export async function purchaseOrders(actor: Actor) {
 
 export async function purchaseOrder(actor: Actor, id: string) {
   authorize(actor, "stock:manage");
+  mustBeIds(id);
   const order = await db.purchaseOrder.findUnique({ where: { id }, include: { lines: { orderBy: { id: "asc" } }, invoices: { orderBy: { createdAt: "asc" } } } });
   if (!order) throw notFound("Purchase order not found.");
   return order;
@@ -51,6 +52,7 @@ const lineInput = z.object({
 /** Add a line to a draft. The same medicine twice on one order is added to the line already there. */
 export async function addOrderLine(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "stock:manage");
+  mustBeIds(id);
   const i = lineInput.parse(raw);
   await db.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM "PurchaseOrder" WHERE id = ${id} FOR UPDATE`;
@@ -66,6 +68,7 @@ export async function addOrderLine(actor: Actor, id: string, raw: unknown) {
 
 export async function removeOrderLine(actor: Actor, lineId: string) {
   authorize(actor, "stock:manage");
+  mustBeIds(lineId);
   await db.$transaction(async (tx) => {
     const line = await tx.purchaseOrderLine.findUnique({ where: { id: lineId }, select: { purchaseOrderId: true } });
     // the order is locked, as it is for adding a line and for sending, so a line cannot leave an order while it is being sent
@@ -105,6 +108,7 @@ const receiveInput = z.object({
  */
 export async function receiveOrderLine(actor: Actor, lineId: string, raw: unknown) {
   authorize(actor, "stock:manage");
+  mustBeIds(lineId);
   const i = receiveInput.parse(raw);
   const r = await db.$transaction(async (tx) => {
     const line = await tx.purchaseOrderLine.findUnique({ where: { id: lineId }, select: { purchaseOrderId: true } });
@@ -127,6 +131,7 @@ export async function receiveOrderLine(actor: Actor, lineId: string, raw: unknow
 /** Close an order that will not be completed: cancelled if nothing arrived, closed short (with the reason) if some did. */
 export async function closePurchaseOrder(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "stock:manage");
+  mustBeIds(id);
   const { reason } = z.object({ reason: text(5, 300, "Say why the order is being closed") }).parse(raw);
   const status = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "PurchaseOrder" WHERE id = ${id} FOR UPDATE`;
@@ -165,6 +170,7 @@ const squash = (v: string) => v.trim().replace(/\s+/g, " ").toLowerCase();
  */
 export async function recordSupplierInvoice(actor: Actor, orderId: string, raw: unknown) {
   authorize(actor, "stock:manage");
+  mustBeIds(orderId);
   const i = z.object({ number: text(1, 60, "Enter the number printed on the supplier's invoice"), invoiceDate: day("Enter the date on the invoice"), amount: money("Enter the invoice total, such as 1250 or 1250.50"), note: optional(300) }).parse(raw);
   const inv = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "PurchaseOrder" WHERE id = ${orderId} FOR UPDATE`; // closing the order waits, and so does a second entry
@@ -186,6 +192,7 @@ export async function recordSupplierInvoice(actor: Actor, orderId: string, raw: 
 /** Take back an invoice that was entered by mistake, before it is paid. The audit log keeps its number, its amount and why it went. */
 export async function removeSupplierInvoice(actor: Actor, invoiceId: string, raw: unknown) {
   authorize(actor, "stock:manage");
+  mustBeIds(invoiceId);
   const { reason } = z.object({ reason: text(5, 200, "Say why the invoice is being removed") }).parse(raw);
   const r = await db.$transaction(async (tx) => {
     const found = await tx.supplierInvoice.findUnique({ where: { id: invoiceId }, select: { purchaseOrderId: true } });
@@ -208,6 +215,7 @@ export async function removeSupplierInvoice(actor: Actor, invoiceId: string, raw
 // shortcut: one person records the invoice and its payment, and nothing is sent to a bank; add a second approver and a payment file when the clinic pays suppliers from this screen
 export async function paySupplierInvoice(actor: Actor, invoiceId: string, raw: unknown) {
   authorize(actor, "stock:manage");
+  mustBeIds(invoiceId);
   const i = z.object({ paidOn: day("Enter the date it was paid"), reference: text(2, 80, "Enter the payment reference (cheque, UTR or receipt number)"), note: optional(300) }).parse(raw);
   const r = await db.$transaction(async (tx) => {
     const found = await tx.supplierInvoice.findUnique({ where: { id: invoiceId }, select: { purchaseOrderId: true } });
@@ -229,6 +237,7 @@ export async function paySupplierInvoice(actor: Actor, invoiceId: string, raw: u
 /** Record the supplier's credit note for one return. One credit note per return. */
 export async function recordSupplierCredit(actor: Actor, movementId: string, raw: unknown) {
   authorize(actor, "stock:manage");
+  mustBeIds(movementId);
   const i = z.object({ number: text(1, 60, "Enter the number on the supplier's credit note"), amount: money("Enter the amount credited, such as 120 or 120.50"), receivedOn: day("Enter the date on the credit note") }).parse(raw);
   const m = await db.stockMovement.findUnique({ where: { id: movementId }, select: { reason: true, credit: { select: { id: true } } } });
   if (!m || m.reason !== "RETURNED") throw notFound("That return was not found.");

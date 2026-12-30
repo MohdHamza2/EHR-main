@@ -5,13 +5,14 @@ import { ActionButton, ActionForm } from "@/components/action-form";
 import { Empty, Pill } from "@/components/tone";
 import { removeMedicineNameAction, saveMedicineNameAction } from "@/app/actions";
 import { medicineNames } from "@/server/formulary";
+import { address, wholePage } from "@/lib/bound";
 
 export const metadata = { title: "Medicine names" };
 
 export default async function MedicineNamesPage({ searchParams }: { searchParams: Promise<{ q?: string; page?: string }> }) {
   const actor = await requireUser();
-  const sp = await searchParams;
-  const q = sp.q ?? "", page = Math.max(1, Number(sp.page) || 1);
+  const sp = await address(searchParams);
+  const q = sp.q ?? "", page = wholePage(sp.page);
   const { rows, total, pages } = await medicineNames(actor, q, page);
   const link = (p: number) => `/pharmacy/medicines?${new URLSearchParams({ ...(q ? { q } : {}), page: String(p) })}`;
   return (

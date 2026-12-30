@@ -8,6 +8,7 @@ import { AppError, notFound } from "@/lib/errors";
 import { env } from "@/lib/env";
 import { overLimit } from "@/lib/limit";
 import { AbdmError, compareAbha, mockAbdm, sandboxAbdm, type AbdmClient } from "@/lib/abdm";
+import { mustBeIds } from "@/lib/bound";
 
 let sandbox: AbdmClient | undefined; // kept, so its session and key are reused
 function client(): AbdmClient {
@@ -26,6 +27,7 @@ const subject = async (id: string) => {
 
 export async function startAbhaCheck(actor: Actor, patientId: string) {
   authorize(actor, "patients:write");
+  mustBeIds(patientId);
   const c = client(), p = await subject(patientId);
   // each request may send a text message to a patient's phone
   if (overLimit(`abha:${actor.id}`, 5)) throw new AppError("Too many codes requested in a minute. Wait a moment.", 429);
@@ -38,6 +40,7 @@ const finishInput = z.object({ txnId: z.string().min(1).max(300), otp: z.string(
 
 export async function finishAbhaCheck(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "patients:write");
+  mustBeIds(patientId);
   const i = finishInput.parse(raw), c = client(), p = await subject(patientId);
   if (overLimit(`abha-code:${actor.id}`, 10)) throw new AppError("Too many codes tried in a minute. Wait a moment.", 429);
   const failed = (detail: string) => audit(actor, { type: "update", action: "abha.check_failed", resourceType: "Patient", resourceId: p.id, patientId: p.id, outcome: "failure", detail });

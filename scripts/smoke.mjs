@@ -214,6 +214,30 @@ check("an unknown operation has no printed note, and a patient cannot open that 
 check("staff are kept out of the portal's papers", (await doc.text("/portal/visit/none")).status === 307 && (await desk.text("/portal/bills/none")).status === 307);
 check("the printed prescription offers a Telugu line and says it is unreviewed", ((b) => b.includes("lang=te") && b.includes("native speaker"))((await doc.text(`/patients/${asha}/prescription?lang=te`)).body));
 
+// A page address that repeats a word (?q=a&q=b) reaches the page as a list, whatever the page expects: each page still opens, reading the first
+for (const [who, s, paths] of [
+  ["physician", doc, ["/patients?q=a&q=b&page=1&page=2", "/results?list=unfiled&list=x&page=1&page=2", "/inbox?show=closed&show=x", "/theatre?day=2026-01-01&day=x", "/theatre/implants?q=ab&q=cd", `/patients/${asha}?tab=care&tab=x`, `/patients/${asha}/prescription?lang=te&lang=hi`]],
+  ["front desk", desk, ["/schedule?day=2026-01-01&day=x", "/billing?status=DRAFT&status=PAID&q=a&q=b", "/billing/unbilled?from=0&from=5"]],
+  ["administrator", admin, ["/admin?tab=audit&tab=x&q=a&q=b&page=1&page=2"]],
+  ["pharmacist", pharm, ["/pharmacy/medicines?q=a&q=b&page=1&page=2"]],
+]) for (const p of paths) {
+  const r = await s.text(p);
+  check(`${who}: ${p.split("?")[0].replace(asha, "…")} opens when its address repeats a word`, r.status === 200, `status ${r.status}`);
+}
+// the address itself is echoed in the page's data, so look at the search box and at the list's links
+check("of a repeated word the first is the one searched for", ((b) => b.includes('name="q" value="zzqqzz"') && !b.includes(">Verma<"))((await doc.text("/patients?q=zzqqzz&q=Verma")).body));
+check("and the second is not", ((b) => b.includes('name="q" value="Verma"') && b.includes(">Verma<"))((await doc.text("/patients?q=Verma&q=zzqqzz")).body));
+const long = "x".repeat(201); // text that cannot be an id names no record: "not found", not an error page
+for (const [who, s, p] of [["physician", doc, `/patients/${long}`], ["physician", doc, `/api/imaging/${long}`], ["front desk", desk, `/billing/${long}`], ["front desk", desk, `/billing/${long}/print`]]) {
+  const r = await s.text(p);
+  check(`${who}: ${p.replace(long, "<201 characters>")} answers "not found"`, r.status === 404, `status ${r.status}`);
+}
+check("a page number that is not whole is never shown as typed", !(await doc.text("/patients?page=1.3")).body.includes("1.3<!-- --> of"));
+for (const [s, p] of [[doc, "/patients?page=1.3"], [doc, "/results?page=1e30"], [admin, "/admin?tab=audit&page=1.3"]]) {
+  const r = await s.text(p);
+  check(`${p.split("?")[0]} opens when its page number is not a whole number within reach`, r.status === 200, `status ${r.status}`);
+}
+
 // Sign-in rate limit, including with the header that used to skip the request gate
 let limited = false;
 for (let i = 0; i < 25 && !limited; i++) {

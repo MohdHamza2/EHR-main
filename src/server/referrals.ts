@@ -8,6 +8,7 @@ import { identityOf } from "@/lib/ai/deidentify";
 import { draftLetter } from "@/lib/ai/tasks";
 import { assertChartAccess, assertNotDied } from "./access";
 import { chartFacts, chartForTask } from "./chart";
+import { mustBeIds } from "@/lib/bound";
 
 const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
 const ask = z.object({ specialty: z.string().trim().min(2, "Name the specialty").max(80), reason: z.string().trim().min(10, "Say what you are asking the specialist").max(600) });
@@ -20,6 +21,7 @@ const referralInput = ask.extend({
 
 export async function createReferral(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "referrals:write");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   const i = referralInput.parse(raw);
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
@@ -32,6 +34,7 @@ export async function createReferral(actor: Actor, patientId: string, raw: unkno
 /** Record the specialist's answer, or cancel. Either closes the referral once. */
 export async function closeReferral(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "referrals:write");
+  mustBeIds(id);
   const i = z.object({ outcome: optional(2000), cancel: z.preprocess((v) => v === "true", z.boolean()) }).parse(raw);
   if (!i.cancel && !i.outcome) throw new AppError("Write what the specialist advised.", 400);
   const before = await db.referral.findUnique({ where: { id }, select: { patientId: true } });
@@ -45,12 +48,14 @@ export async function closeReferral(actor: Actor, id: string, raw: unknown) {
 
 export async function referralsOf(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   return db.referral.findMany({ where: { patientId }, orderBy: { createdAt: "desc" }, take: 30 });
 }
 
 export async function getReferral(actor: Actor, id: string) {
   authorize(actor, "clinical:read");
+  mustBeIds(id);
   const r = await db.referral.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true } } } });
   if (!r) throw notFound("Referral not found.");
   await assertChartAccess(actor, r.patientId);
@@ -66,6 +71,7 @@ export async function unansweredReferrals(actor: Actor, days = 30) {
 
 export async function draftReferralLetter(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "referrals:write");
+  mustBeIds(patientId);
   authorize(actor, "ai:use");
   const i = ask.parse(raw);
   await assertChartAccess(actor, patientId);

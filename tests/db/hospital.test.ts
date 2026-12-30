@@ -608,6 +608,34 @@ describe("a made-up id", () => {
     await expect(saveImagingReport(doctor, "nothing", { findings: "Normal study.", impression: "Normal." }, "yes" as never)).rejects.toMatchObject(odd);
     expect(await tally(), "nothing changed").toEqual(before);
   });
+
+  it("is refused by the other functions too, before any record is looked up", async () => {
+    const appts = await import("@/server/appointments"), nursing = await import("@/server/nursing"), ai = await import("@/server/ai"), admin = await import("@/server/admin");
+    const nurse = who["nurse.priya"], doctor = who["dr.rao"], patient = { ...who["asha.verma"], patientId: pt.arjun }, said = /not understood/;
+    const tally = async () => [await db.admission.groupBy({ by: ["status"], _count: true, orderBy: { status: "asc" } }), await db.appointment.groupBy({ by: ["status"], _count: true, orderBy: { status: "asc" } }), await db.user.count({ where: { isActive: true } }), await db.dispense.count(), await db.clinicalNote.count()];
+    const before = await tally();
+    for (const id of [{ not: "" }, { equals: pt.arjun }, undefined, ["a"], 7] as never[]) {
+      await expect(ward.discharge(doctor, id, {}), "discharge").rejects.toThrow(said);
+      await expect(ward.setAttending(doctor, id, {}), "attending").rejects.toThrow(said);
+      await expect(ward.getStay(nurse, id), "stay").rejects.toThrow(said);
+      await expect(ward.removeFromRoster(who.admin, id, "x"), "roster ward").rejects.toThrow(said);
+      await expect(ward.removeFromRoster(who.admin, "x", id), "roster entry").rejects.toThrow(said);
+      await expect(nursing.recordFluid(nurse, id, {}), "fluid").rejects.toThrow(said);
+      await expect(nursing.recordDose(nurse, "x", id, {}), "dose").rejects.toThrow(said);
+      await expect(appts.setAppointmentStatus(who.frontdesk, id, {}), "visit status").rejects.toThrow(said);
+      await expect(appts.cancelOwnAppointment(patient, id), "own visit").rejects.toThrow(said);
+      await expect(ai.rateDraft(doctor, id, {}), "draft").rejects.toThrow(said);
+      await expect(admin.setUserActive(who.admin, id, false), "account").rejects.toThrow(said);
+      await expect(pharmacy.dispense(who.pharmacy, id, {}), "hand-over").rejects.toThrow(said);
+      await expect(loadChart(doctor, id), "chart").rejects.toThrow(said);
+      await expect(saveNote(doctor, id, {}, false), "note").rejects.toThrow(said);
+    }
+    for (const sign of ["yes", 1, { set: true }, undefined] as never[]) {
+      await expect(saveNote(doctor, pt.arjun, {}, sign), "a word in a switch's place would have signed the note").rejects.toThrow(said);
+      await expect(admin.setUserActive(who.admin, "x", sign), "account switch").rejects.toThrow(said);
+    }
+    expect(await tally(), "nothing changed").toEqual(before);
+  });
 });
 
 describe("appointment reminders", () => {
