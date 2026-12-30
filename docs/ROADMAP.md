@@ -48,6 +48,8 @@ Search for `// shortcut:`.
 
 
 - Appointment times use the server time zone (`TZ`).
+- **Ids handed back by a page, in every server module.** Since 1.28 every billing function refuses an id that is not text, because a made-up request could pass a database filter in its place (every invoice instead of one) and fail its audit entry afterwards. The other files in `src/server/` take ids the same way and have not been read for it: check each exported function, starting with those that change many rows by id (`updateMany`, `deleteMany`, `findFirst` then a write).
+- A service is marked as not to be billed from a draft bill only, a service "not offered yet" cannot be marked, and a mark older than six months is in no list; add marking from the list of patients not yet billed, and a dated report of marks, if a clinic asks.
 - The list of patients not yet billed reads every finished service of six months on each view and works out who is owed in memory; keep a stored table of unbilled services, filled as services finish and lines are added, when a clinic has tens of thousands of services in six months (`src/server/billing.ts`).
 - A restricted record's bill line keeps the general price code (`LAB`, `IMG`, `BED`, `OT`, `ANAES`, `IMP`) beside the specific service's price, so income by price code would file it under the general code; keep the specific code where the desk cannot read it when such a report is built (`src/server/billing.ts`).
 - The check that a supplier's invoice is not entered twice reads every recorded invoice number; store a comparison key with an index when a clinic has tens of thousands (`src/server/purchasing.ts`).
