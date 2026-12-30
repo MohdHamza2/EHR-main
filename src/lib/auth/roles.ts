@@ -38,7 +38,7 @@ export type Permission =
   | "death:confirm" // a physician or a nurse: one of the two people on every step of a death record must hold this
   | "patients:restrict" // mark a record as restricted, so opening it needs a stated reason
   | "careteam:manage" // name a person on a patient's care team, or take a name off
-  | "billing:manage" // invoices and payments. No clinical data.
+  | "billing:manage" // invoices and payments: the names of the services billed, never the chart.
   | "billing:prices" // the price list
   | "stock:manage" // pharmacy shelf: receive, adjust, write off
   | "ai:monitor" // AI quality figures: counts and ratings, never the text

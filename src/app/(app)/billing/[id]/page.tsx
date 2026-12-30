@@ -7,7 +7,7 @@ import { adjustmentNumber, invoiceBalance, invoiceNumber, rupees } from "@/lib/m
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, INVOICE_LABEL as STATUS_LABEL, INVOICE_TONE as STATUS_TONE, Pill } from "@/components/tone";
-import { addLineAction, addSuggestedLineAction, creditInvoiceAction, issueInvoiceAction, recordPaymentAction, refundInvoiceAction, removeLineAction, voidInvoiceAction } from "@/app/actions";
+import { addLineAction, addPricedLineAction, addSuggestedLineAction, creditInvoiceAction, issueInvoiceAction, recordPaymentAction, refundInvoiceAction, removeLineAction, voidInvoiceAction } from "@/app/actions";
 import { getInvoice, METHODS, priceList } from "@/server/billing";
 
 export const metadata = { title: "Invoice" };
@@ -55,7 +55,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
             </table>
           </div>
         )}
-        {inv.withdrawn.length > 0 && <div className="no-print"><Callout tone="red" title="An implant on this bill was withdrawn from the operation's record">{inv.withdrawn.join("; ")}. {draft ? "Remove the line: the bill cannot be issued with it." : "It was billed before it was withdrawn: give a credit note for it."}</Callout></div>}
+        {inv.withdrawn.length > 0 && <div className="no-print"><Callout tone="red" title="An implant on this bill was withdrawn from the operation's record">{inv.withdrawn.join("; ")}. {draft ? "Remove the line: the bill cannot be issued with it." : "It was billed before it was withdrawn. If no credit note has been given for it yet, give one, or cancel the invoice if nothing has been paid and nothing else is on it."}</Callout></div>}
         {inv.payments.length > 0 && (
           <div>
             <h2 className="mb-1 text-sm">Payments</h2>
@@ -72,19 +72,34 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
 
       {draft && (
         <>
-          {(inv.suggestions.ready.length > 0 || inv.suggestions.unpriced.length > 0) && (
+          {(inv.suggestions.ready.length > 0 || inv.suggestions.unpriced.length > 0 || inv.suggestions.held.length > 0) && (
             <section className="panel space-y-3" aria-labelledby="unbilled">
               <h2 id="unbilled">Not yet billed</h2>
               <p className="hint">Services this patient has had in the last six months that are on no invoice, including a finished operation, its anaesthesia and its implants. Each can be added once.</p>
               <ul className="divide-y text-sm">
                 {inv.suggestions.ready.map((s) => (
                   <li key={s.sourceRef} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <span>{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span></span>
+                    <span className="min-w-0 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span>{s.chargeCode && <span className="hint"> · price {s.chargeCode}</span>}</span>
                     <ActionButton action={addSuggestedLineAction.bind(null, inv.id, s.sourceRef)}>Add</ActionButton>
                   </li>
                 ))}
               </ul>
-              {inv.suggestions.unpriced.length > 0 && <Callout tone="amber" title="No price is set for these, so they cannot be added automatically">{inv.suggestions.unpriced.join("; ")}. Ask an administrator to add the price, or type the line below.</Callout>}
+              {inv.suggestions.unpriced.length > 0 && (
+                <div className="space-y-1">
+                  <Callout tone="amber" title="No price is set for these">Type the price to add one now, or ask an administrator to put it on the price list. Each can be added once.</Callout>
+                  <ul className="divide-y text-sm">
+                    {inv.suggestions.unpriced.map((s) => (
+                      <li key={s.sourceRef} className="py-2">
+                        <ActionForm action={addPricedLineAction.bind(null, inv.id, s.sourceRef)} submit="Add at this price" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
+                          <span className="min-w-0 flex-1 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""}{s.wanted && <span className="hint"> · price code {s.wanted}</span>}</span>
+                          <div><label className="label" htmlFor={`p-${s.sourceRef}`}>Its price (₹)</label><input id={`p-${s.sourceRef}`} name="price" inputMode="decimal" required maxLength={12} className="field w-32" /></div>
+                        </ActionForm>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {inv.suggestions.held.length > 0 && <Callout tone="amber" title="Held back for now">{inv.suggestions.held.join("; ")}.</Callout>}
             </section>
           )}
           <section className="panel space-y-3" aria-labelledby="add">
