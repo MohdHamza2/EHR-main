@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.28.1 (30 December 2026): a made-up request is refused everywhere
+
+### Fixed
+
+- **A hand-altered request could act on every record instead of one.** A button's request carries the id of the record it is for. The server took that id as the browser sent it. A signed-in member of staff who altered the request by hand could put a database filter in the id's place, and the action then applied to every record the filter matched. The audit entry failed afterwards, so nothing was recorded and the page said "nothing was saved". 1.28.0 closed this in billing; this release closes it everywhere.
+- **Shown against the running app before the fix:** a nurse's altered "Take out of service" request took all six free beds out of service.
+- **How far it went.** A read of every server module found 21 of 105 functions outside billing affected (by reading the code; only the bed case was tried). The worst: a physician could have filed one report on every scan awaiting a report and signed them all, restricted or unrestricted every patient record, or withdrawn every stay with nothing charted; the front desk could have set or cleared every patient's own physician; a pharmacist could have sent every draft order; a patient could have cancelled all of their own visits at once. Each needed a signed-in account with that role's permission. Nobody without an account could do any of it.
+- **The fix.** Every server action now checks what it is handed besides the form, before anything else happens: an id must be text and a switch true or false. This covers all 119 actions that take either (the other 22 take only a form, whose fields were already checked). The six functions in which a made-up id meant every record also check it themselves.
+
+### Added
+
+- **A test that keeps it so.** A unit test reads the file of server actions and fails when an action takes an id or a switch without checking it first, when a second file of server actions appears, or when the check is replaced by a local stand-in.
+- **A browser test** sends the altered request for a bed and finds no bed changed.
+
+### Limits
+
+- **The other server functions still trust the id they are given.** Their only callers are pages (whose ids come from the address, as text), the machine interfaces (which read no JSON) and the checked actions. A new kind of caller would have to check too.
+- **An address that repeats a search word** (`?q=a&q=b`) shows an error page to the person who typed it. Nothing is read or changed.
+- **Whether any of this was ever used** cannot be told from the audit trail, because the audit entry is what failed. The demo holds fictional data only.
+
+### Checked
+
+- Lint and types clean; 428 unit tests (7 new); 142 of 142 database tests on a fresh database (one new).
+- A fresh production build; 49 of 49 browser tests on it (one new).
+- Access check 120 of 120 across the eight roles; dependency audit 0 known vulnerabilities.
+- No database table or deployment file changed, so the upgrade test, Docker and the backup were not run again.
+- One independent read of every server module to find what was affected, then one independent security read of the fix: no way past the check found, nothing above low ([docs/SECURITY.md](docs/SECURITY.md), thirty-second review). Codex was asked; its answer is recorded on the pull request.
+
 ## 1.28.0 (30 December 2026): not to be billed
 
 ### Added
