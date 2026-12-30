@@ -108,12 +108,12 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           {inv.suggestions.waived.length > 0 && (
             <section className="panel space-y-3" aria-labelledby="waived">
               <h2 id="waived">Marked as not to be billed</h2>
-              <p className="hint">These are on no invoice and are not offered above, nor counted on the list of patients not yet billed. The administrator can read each reason in the audit trail.</p>
+              <p className="hint">These are on no invoice and are not offered above, nor counted among the patients not yet billed; that page lists everything marked in the last six months. The administrator reads each amount and reason in the audit trail.</p>
               <ul className="divide-y text-sm">
                 {inv.suggestions.waived.map((w) => (
                   <li key={w.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                     <span className="min-w-0 break-words">{w.description}{w.quantity > 1 ? ` × ${w.quantity}` : ""} · {w.reason} <span className="hint">· {w.byName}, {formatDate(w.createdAt)}</span></span>
-                    <ActionButton action={unwaiveServiceAction.bind(null, inv.id, w.id)}>Bill it after all</ActionButton>
+                    <ActionButton action={unwaiveServiceAction.bind(null, inv.id, w.id)}>Offer it for billing again<span className="sr-only">: {w.description}</span></ActionButton>
                   </li>
                 ))}
               </ul>
@@ -194,9 +194,10 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
 function Waive({ invoiceId, s }: { invoiceId: string; s: { sourceRef: string; description: string } }) {
   return (
     <details className="basis-full">
-      <summary className="hint cursor-pointer underline">Not to be billed</summary>
+      <summary className="hint cursor-pointer underline">Not to be billed<span className="sr-only">: {s.description}</span></summary>
       <ActionForm action={waiveServiceAction.bind(null, invoiceId, s.sourceRef)} submit="Mark as not to be billed" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
         <div className="min-w-0 flex-1 basis-64"><label className="label" htmlFor={`w-${s.sourceRef}`}>Why it is not to be billed</label><input id={`w-${s.sourceRef}`} name="reason" required minLength={5} maxLength={200} className="field w-full" aria-describedby={`wd-${s.sourceRef}`} /><span id={`wd-${s.sourceRef}`} className="sr-only">{s.description}</span></div>
+        <p className="hint basis-full">Say why, not which test or treatment it was: the administrator reads this reason.</p>
       </ActionForm>
     </details>
   );

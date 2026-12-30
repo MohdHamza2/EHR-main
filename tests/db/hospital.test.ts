@@ -484,7 +484,8 @@ describe("pharmacy stock", () => {
     const scan = await db.imagingStudy.create({ data: { patientId: pt.arjun, modality: "OTHER", bodyPart: "Bone density", performedAt: new Date() } });
     const inv = await billing.createInvoice(desk, pt.arjun), paid = await billing.createInvoice(desk, pt.arjun);
     const offer = async () => (await billing.getInvoice(desk, inv.id)).suggestions, lab = `lab:${order.id}:0`, img = `img:${scan.id}`, why = "The clinic repeats this at its own cost";
-    const last = async (action: string) => db.auditEvent.findFirstOrThrow({ where: { action }, orderBy: { seq: "desc" } });
+    const last = async (action: string) => db.auditEvent.findFirstOrThrow({ where: { action }, orderBy: { seq: "desc" } }), number = `INV-${String(inv.seq).padStart(6, "0")}`;
+    const theirs = await db.labOrder.create({ data: { patientId: pt.lakshmi, tests: ["Rare marker"], status: "RESULTED", orderedByName: "Dr Rao", orderedAt: new Date() } });
     try {
       const was = (await row())!, test = (await offer()).ready.find((s) => s.sourceRef === lab)!;
       expect(test.unitPaise).toBe(30_000);
@@ -493,6 +494,15 @@ describe("pharmacy stock", () => {
       await expect(billing.waiveService(desk, inv.id, lab, { reason: " no " })).rejects.toThrow(/why it is not to be billed/);
       await expect(billing.waiveService(desk, inv.id, "lab:nothing:0", { reason: why })).rejects.toEqual(status(409));
       await expect(billing.waiveService(desk, inv.id, `lab:${order.id}:RARE-MARKER`, { reason: why }), "only the reference the page was handed").rejects.toEqual(status(409));
+      await expect(billing.waiveService(desk, inv.id, `lab:${theirs.id}:0`, { reason: why }), "another patient's test, from this patient's bill").rejects.toEqual(status(409));
+      // a made-up request whose id is not text is refused before anything is saved: it could otherwise save a mark and fail its audit entry
+      await expect(billing.waiveService(desk, { equals: inv.id } as never, lab, { reason: why })).rejects.toThrow();
+      await expect(billing.waiveService(desk, inv.id, { equals: lab } as never, { reason: why })).rejects.toThrow();
+      await expect(billing.unwaiveService(desk, { not: "" } as never)).rejects.toThrow();
+      // an archived patient's bill is not a place to mark from
+      await db.patient.update({ where: { id: pt.arjun }, data: { deletedAt: new Date() } });
+      await expect(billing.waiveService(desk, inv.id, lab, { reason: why })).rejects.toEqual(status(409));
+      await db.patient.update({ where: { id: pt.arjun }, data: { deletedAt: null } });
       expect(await db.billingWaiver.count({ where: { patientId: pt.arjun } })).toBe(0);
 
       await billing.waiveService(desk, inv.id, lab, { reason: `  ${why} ` });
@@ -503,7 +513,13 @@ describe("pharmacy stock", () => {
       expect(now.waived).toEqual([{ id: mark.id, reason: why, byName: desk.name, createdAt: mark.createdAt, description: test.description, quantity: 1 }]);
       expect(await row(), "off the list of patients not yet billed").toMatchObject({ count: was.count - 1, paise: was.paise - 30_000 });
       const ev = await last("billing.service.waive");
-      expect([ev.outcomeDescription, ev.patientId], "what it would have cost and why, not what it was").toEqual([`₹300.00 not billed: ${why}`, pt.arjun]);
+      expect([ev.outcomeDescription, ev.patientId, ev.resourceType, ev.resourceId], "the bill, what it would have cost and why, not what it was").toEqual([`${number}: ₹300.00 not billed: ${why}`, pt.arjun, "BillingWaiver", mark.id]);
+      expect(await db.auditEvent.count({ where: { action: "billing.service.waive", resourceId: mark.id } }), "one audit entry for the one mark").toBe(1);
+      // the list of everything marked: who, how much, why and who decided, never what
+      const { marked } = await billing.unbilledPatients(desk), mine = marked.recent.filter((m) => m.patient.id === pt.arjun);
+      expect(mine).toEqual([expect.objectContaining({ id: mark.id, paise: 30_000, reason: why, byName: desk.name, patient: expect.objectContaining({ mrn: expect.any(String) }) })]);
+      expect([marked.count >= 1, marked.paise >= 30_000, marked.recent[0].id]).toEqual([true, true, mark.id]);
+      expect(JSON.stringify(marked)).not.toMatch(/rare|marker|lab:|sourceRef|description/i);
       // not twice, and not onto a bill while it is marked
       await expect(billing.waiveService(desk, inv.id, lab, { reason: why })).rejects.toEqual(status(409));
       await expect(billing.addLine(desk, inv.id, {}, lab)).rejects.toEqual(status(409));
@@ -519,9 +535,10 @@ describe("pharmacy stock", () => {
       await billing.retirePrice(who.admin, "IMG");
       expect((await offer()).unpriced.some((s) => s.sourceRef === img)).toBe(true);
       await billing.waiveService(desk, inv.id, img, { reason: "Done as a favour to a colleague" });
-      expect((await last("billing.service.waive")).outcomeDescription).toBe("no price set not billed: Done as a favour to a colleague");
+      expect((await last("billing.service.waive")).outcomeDescription).toBe(`${number}: no price set not billed: Done as a favour to a colleague`);
+      expect((await billing.unbilledPatients(desk)).marked.recent[0], "one with no price adds nothing to the amount").toMatchObject({ paise: 0, reason: "Done as a favour to a colleague" });
       await billing.savePrice(who.admin, { code: "IMG", name: "Imaging study", category: "IMAGING", price: "1500" });
-      expect(await row() ?? { count: 0 }).toMatchObject({ count: was.count - 2 });
+      expect((await row())?.count ?? 0).toBe(was.count - 2);
 
       // taken back by the desk, once: it is offered again
       for (const a of [who.admin, who["dr.rao"], who["nurse.priya"], who.pharmacy]) await expect(billing.unwaiveService(a, mark.id)).rejects.toEqual(status(403));
@@ -532,7 +549,7 @@ describe("pharmacy stock", () => {
       expect([now.ready.some((s) => s.sourceRef === lab), now.waived.length]).toEqual([true, 1]);
       expect(await row()).toMatchObject({ count: was.count - 1, paise: was.paise - 150_000 });
       const back = await last("billing.service.unwaive");
-      expect([back.outcomeDescription, back.patientId]).toEqual([`to be billed after all; the reason had been: ${why}`, pt.arjun]);
+      expect([back.outcomeDescription, back.patientId, back.resourceType, back.resourceId], "the same record as the entry that marked it").toEqual([`to be billed after all; the reason had been: ${why}`, pt.arjun, "BillingWaiver", mark.id]);
 
       // on a bill, a service cannot be marked; and only a draft bill is a place to mark from
       await billing.addLine(desk, inv.id, {}, lab);
@@ -548,7 +565,7 @@ describe("pharmacy stock", () => {
       await db.billingWaiver.deleteMany({ where: { patientId: pt.arjun } });
       await db.invoiceLine.deleteMany({ where: { invoiceId: { in: [inv.id, paid.id] } } });
       await db.invoice.deleteMany({ where: { id: { in: [inv.id, paid.id] } } });
-      await db.labOrder.delete({ where: { id: order.id } });
+      await db.labOrder.deleteMany({ where: { id: { in: [order.id, theirs.id] } } });
       await db.imagingStudy.delete({ where: { id: scan.id } });
     }
   });

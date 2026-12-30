@@ -13,7 +13,7 @@ const link = "font-medium text-primary hover:underline";
 
 export default async function UnbilledPage({ searchParams }: { searchParams: Promise<{ from?: string }> }) {
   const actor = await requireUser();
-  const { total, from, patients } = await unbilledPatients(actor, (await searchParams).from);
+  const { total, from, patients, marked } = await unbilledPatients(actor, (await searchParams).from);
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <header>
@@ -52,6 +52,23 @@ export default async function UnbilledPage({ searchParams }: { searchParams: Pro
           </nav>
         )}
       </section>
+      {marked.count > 0 && (
+        <section className="panel space-y-3" aria-labelledby="marked">
+          <h2 id="marked">Marked as not to be billed</h2>
+          <p className="hint">{plural(marked.count, "service", "services")} of the last six months{marked.paise > 0 && <>, <span className="tabular-nums">{rupees(marked.paise)}</span> at the clinic&apos;s prices,</>} that the desk decided not to bill, the newest first{marked.count > marked.recent.length ? ` (the newest ${marked.recent.length} are shown)` : ""}. To offer one for billing again, open a bill of that patient.</p>
+          <ul className="divide-y text-sm">
+            {marked.recent.map((m) => (
+              <li key={m.id} className="py-2">
+                <span className="font-medium">{m.patient.lastName}, {m.patient.firstName}</span> <span className="hint">· {m.patient.mrn}</span>
+                <br />
+                <span className="tabular-nums">{m.paise > 0 ? rupees(m.paise) : "No price set"}</span> · {m.reason} <span className="hint">· {m.byName}, {formatDate(m.createdAt)}</span>
+                <br />
+                <Link href={`/billing?patient=${m.patient.id}`} className={link}>Invoices of this patient</Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
