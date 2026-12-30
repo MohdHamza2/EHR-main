@@ -241,6 +241,8 @@ export async function createInvoiceAction(patientId: string): Promise<S> {
 export const addLineAction = async (id: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.addLine(a, id, fields(fd)), { revalidate: bill(id) });
 export const addSuggestedLineAction = async (id: string, sourceRef: string): Promise<S> => attempt((a) => billing.addLine(a, id, {}, sourceRef), { revalidate: bill(id) });
 export const addPricedLineAction = async (id: string, sourceRef: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.addLine(a, id, { price: fd.get("price") }, sourceRef), { revalidate: bill(id) });
+export const waiveServiceAction = async (id: string, sourceRef: string, _: S, fd: FormData): Promise<S> => attempt((a) => billing.waiveService(a, id, sourceRef, fields(fd)), { revalidate: bill(id) });
+export const unwaiveServiceAction = async (id: string, waiverId: string): Promise<S> => attempt((a) => billing.unwaiveService(a, waiverId), { revalidate: bill(id) });
 export const removeLineAction = async (id: string, lineId: string): Promise<S> => attempt((a) => billing.removeLine(a, lineId), { revalidate: bill(id) });
 export const issueInvoiceAction = async (id: string): Promise<S> => attempt((a) => billing.issueInvoice(a, id), { revalidate: bill(id) });
 export async function recordPaymentAction(id: string, _: S, fd: FormData): Promise<S> {

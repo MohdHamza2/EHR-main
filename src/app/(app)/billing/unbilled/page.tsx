@@ -20,7 +20,7 @@ export default async function UnbilledPage({ searchParams }: { searchParams: Pro
         <p className="text-sm"><Link href="/billing" className={link}>← Billing</Link></p>
         <h1>Not yet billed</h1>
         <p className="hint">Patients who have had a visit, a test, a scan, a hospital stay, a medicine from stock or an operation in the last six months that has not been added to a bill from that bill&apos;s &ldquo;Not yet billed&rdquo; list, the longest waiting first. The list says how many services and what they come to at the clinic&apos;s prices, not what they were: open the bill to see them.</p>
-        <p className="hint">A service you billed by typing a line, or by choosing one from the price list, still shows here, because the bill does not say which service that line was for. Look at the patient&apos;s invoices, linked on each row, before charging it again. A service that is never to be billed stays on this list until it is six months old.</p>
+        <p className="hint">A service you billed by typing a line, or by choosing one from the price list, still shows here, because the bill does not say which service that line was for. Look at the patient&apos;s invoices, linked on each row, before charging it again. A service that is not to be charged, or was charged that way, can be marked &ldquo;not to be billed&rdquo; with the reason on the patient&apos;s bill; it then leaves this list.</p>
       </header>
       <section className="panel space-y-3" aria-labelledby="owed">
         <h2 id="owed">{total > patients.length && patients.length > 0 ? `Patients ${from + 1} to ${from + patients.length} of ${total}` : plural(total, "patient", "patients")}</h2>

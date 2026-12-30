@@ -7,7 +7,7 @@ import { adjustmentNumber, invoiceBalance, invoiceNumber, rupees } from "@/lib/m
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, INVOICE_LABEL as STATUS_LABEL, INVOICE_TONE as STATUS_TONE, Pill } from "@/components/tone";
-import { addLineAction, addPricedLineAction, addSuggestedLineAction, creditInvoiceAction, issueInvoiceAction, recordPaymentAction, refundInvoiceAction, removeLineAction, voidInvoiceAction } from "@/app/actions";
+import { addLineAction, addPricedLineAction, addSuggestedLineAction, creditInvoiceAction, issueInvoiceAction, recordPaymentAction, refundInvoiceAction, removeLineAction, unwaiveServiceAction, voidInvoiceAction, waiveServiceAction } from "@/app/actions";
 import { getInvoice, METHODS, priceList } from "@/server/billing";
 
 export const metadata = { title: "Invoice" };
@@ -75,13 +75,14 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           {(inv.suggestions.ready.length > 0 || inv.suggestions.unpriced.length > 0 || inv.suggestions.held.length > 0) && (
             <section className="panel space-y-3" aria-labelledby="unbilled">
               <h2 id="unbilled">Not yet billed</h2>
-              <p className="hint">Services this patient has had in the last six months that are on no invoice, including a finished operation, its anaesthesia and its implants. Each can be added once.</p>
+              <p className="hint">Services this patient has had in the last six months that are on no invoice, including a finished operation, its anaesthesia and its implants. Each can be added once. One that is not to be charged (a free review visit, or one you already billed by typing a line) can be marked &ldquo;not to be billed&rdquo; with the reason, and leaves this list.</p>
               {inv.suggestions.general && <p className="hint">This record is restricted. This list, and lines added from it, say only that there was a test, a scan, a stay, a medicine, an operation, anaesthesia or an implant, not which. The price is still the right one for what was done. Lines already on the bill, and lines you type or choose from the price list, are not changed.</p>}
               <ul className="divide-y text-sm">
                 {inv.suggestions.ready.map((s) => (
                   <li key={s.sourceRef} className="flex flex-wrap items-center justify-between gap-2 py-2">
                     <span className="min-w-0 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span>{s.chargeCode && s.chargeCode !== "PHARMACY" && !inv.suggestions.general && <span className="hint"> · price code {s.chargeCode}</span>}</span>
                     <ActionButton action={addSuggestedLineAction.bind(null, inv.id, s.sourceRef)}>Add</ActionButton>
+                    <Waive invoiceId={inv.id} s={s} />
                   </li>
                 ))}
               </ul>
@@ -95,12 +96,27 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                           <span className="min-w-0 flex-1 basis-full break-words sm:basis-0">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""}{s.wanted && <span className="hint"> · price code {s.wanted}</span>}</span>
                           <div><label className="label" htmlFor={`p-${s.sourceRef}`}>{s.quantity > 1 ? "Price for one (₹)" : "Its price (₹)"}</label><input id={`p-${s.sourceRef}`} name="price" inputMode="decimal" required maxLength={12} className="field w-32" aria-describedby={`d-${s.sourceRef}`} /><span id={`d-${s.sourceRef}`} className="sr-only">{s.description}</span></div>
                         </ActionForm>
+                        <Waive invoiceId={inv.id} s={s} />
                       </li>
                     ))}
                   </ul>
                 </div>
               )}
               {inv.suggestions.held.length > 0 && <Callout tone="amber" title="Not offered yet"><ul className="list-disc space-y-1 pl-5">{inv.suggestions.held.map((h) => <li key={h} className="break-words">{h}.</li>)}</ul></Callout>}
+            </section>
+          )}
+          {inv.suggestions.waived.length > 0 && (
+            <section className="panel space-y-3" aria-labelledby="waived">
+              <h2 id="waived">Marked as not to be billed</h2>
+              <p className="hint">These are on no invoice and are not offered above, nor counted on the list of patients not yet billed. The administrator can read each reason in the audit trail.</p>
+              <ul className="divide-y text-sm">
+                {inv.suggestions.waived.map((w) => (
+                  <li key={w.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span className="min-w-0 break-words">{w.description}{w.quantity > 1 ? ` × ${w.quantity}` : ""} · {w.reason} <span className="hint">· {w.byName}, {formatDate(w.createdAt)}</span></span>
+                    <ActionButton action={unwaiveServiceAction.bind(null, inv.id, w.id)}>Bill it after all</ActionButton>
+                  </li>
+                ))}
+              </ul>
             </section>
           )}
           <section className="panel space-y-3" aria-labelledby="add">
@@ -171,5 +187,17 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
         </details>
       )}
     </div>
+  );
+}
+
+/** Under one offered service: say why it is not to be billed. Closed until asked for, so the list stays short. */
+function Waive({ invoiceId, s }: { invoiceId: string; s: { sourceRef: string; description: string } }) {
+  return (
+    <details className="basis-full">
+      <summary className="hint cursor-pointer underline">Not to be billed</summary>
+      <ActionForm action={waiveServiceAction.bind(null, invoiceId, s.sourceRef)} submit="Mark as not to be billed" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
+        <div className="min-w-0 flex-1 basis-64"><label className="label" htmlFor={`w-${s.sourceRef}`}>Why it is not to be billed</label><input id={`w-${s.sourceRef}`} name="reason" required minLength={5} maxLength={200} className="field w-full" aria-describedby={`wd-${s.sourceRef}`} /><span id={`wd-${s.sourceRef}`} className="sr-only">{s.description}</span></div>
+      </ActionForm>
+    </details>
   );
 }

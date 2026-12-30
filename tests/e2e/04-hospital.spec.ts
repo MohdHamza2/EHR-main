@@ -45,6 +45,7 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   const owed = desk.getByRole("listitem").filter({ hasText: "Verma, Asha" });
   await expect(owed).toContainText(/\d+ services?, the oldest on/);
   await expect(owed).toContainText("at the clinic's prices");
+  const waiting = Number((await owed.textContent())!.match(/(\d+) services?,/)![1]);
   await expect(desk.locator("main")).not.toContainText("Intensive Care");
   await desk.screenshot({ path: "test-results/evidence/not-yet-billed.png", fullPage: true });
   // her invoices, to look at before anything is charged again: none yet
@@ -56,6 +57,21 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   await desk.waitForURL(/\/billing\/c/);
   const stay = desk.getByRole("listitem").filter({ hasText: "Intensive Care:" });
   await expect(stay).toContainText("₹9,000.00");
+  // Version 1.28: a service that is not to be charged is marked with the reason, leaves the list, and can be put back
+  await stay.getByText("Not to be billed", { exact: true }).click();
+  await stay.getByLabel("Why it is not to be billed").fill("The insurer is charged for this stay directly");
+  await stay.getByRole("button", { name: "Mark as not to be billed" }).click();
+  const marked = desk.getByRole("region", { name: "Marked as not to be billed" });
+  await expect(marked).toContainText("Intensive Care:");
+  await expect(marked).toContainText("The insurer is charged for this stay directly");
+  await expect(desk.getByRole("listitem").filter({ hasText: "Intensive Care:" }), "only among the marked ones").toHaveCount(1);
+  await desk.screenshot({ path: "test-results/evidence/not-to-be-billed.png", fullPage: true });
+  await desk.goto("/billing/unbilled");
+  if (waiting === 1) await expect(owed, "nothing of hers is waiting now").toHaveCount(0);
+  else await expect(owed, "one fewer is waiting").toContainText(new RegExp(`\\b${waiting - 1} services?,`));
+  await desk.goBack();
+  await marked.getByRole("button", { name: "Bill it after all" }).click();
+  await expect(marked).toHaveCount(0);
   await stay.getByRole("button", { name: "Add" }).click();
   await expect(desk.getByRole("listitem").filter({ hasText: "Intensive Care:" })).toHaveCount(0); // billable once
   await desk.getByLabel("From the price list").selectOption({ label: "Consultation · ₹500.00" });

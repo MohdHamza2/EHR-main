@@ -127,16 +127,21 @@ async function services(patientId?: string) {
       ];
     }),
   ];
-  const billed = new Set<string | null>();
-  for (let n = 0; n < items.length; n += 10_000) // in parts: a database takes only so many values in one question
-    for (const l of await db.invoiceLine.findMany({ where: { sourceRef: { in: items.slice(n, n + 10_000).map((i) => i.sourceRef) } }, select: { sourceRef: true } })) billed.add(l.sourceRef);
-  return { closed, open: items.filter((i) => !billed.has(i.sourceRef)) };
+  const billed = new Set<string | null>(), marks = new Map<string, { id: string; reason: string; byName: string; createdAt: Date }>();
+  for (let n = 0; n < items.length; n += 10_000) { // in parts: a database takes only so many values in one question
+    const refs = items.slice(n, n + 10_000).map((i) => i.sourceRef);
+    for (const l of await db.invoiceLine.findMany({ where: { sourceRef: { in: refs } }, select: { sourceRef: true } })) billed.add(l.sourceRef);
+    for (const { sourceRef, ...w } of await db.billingWaiver.findMany({ where: { sourceRef: { in: refs } }, select: { id: true, sourceRef: true, reason: true, byName: true, createdAt: true } })) marks.set(sourceRef, w);
+  }
+  // shortcut: a service added to a bill and marked "not to be billed" in the same instant ends up with both; the bill wins and the mark is not shown. Lock the patient's row in both steps if two desks ever work one patient at once
+  const left = items.filter((i) => !billed.has(i.sourceRef));
+  return { closed, open: left.filter((i) => !marks.has(i.sourceRef)), waived: left.flatMap((i) => (marks.has(i.sourceRef) ? [{ ...marks.get(i.sourceRef)!, description: i.description, quantity: i.quantity }] : [])) };
 }
 
 /** Those services as one patient's draft bill offers them. */
 async function unbilled(patientId: string) {
   if (!patientId) throw notFound("Patient not found."); // no patient named would mean every patient's services
-  const { closed, open } = await services(patientId), free = open.filter((i) => !i.hold);
+  const { closed, open, waived } = await services(patientId), free = open.filter((i) => !i.hold);
   const ref = (i: Unbilled) => i.handle ?? i.sourceRef; // what the page hands back to add the line
   // shortcut: a restricted record's line keeps the general code (LAB, IMG, BED, OT, ANAES, IMP) beside the specific service's price, so income by price code would file it under the general code; keep the specific code where the desk cannot read it if such a report is built
   return {
@@ -145,6 +150,7 @@ async function unbilled(patientId: string) {
     ready: free.filter(priced).map((i) => ({ sourceRef: ref(i), description: i.description, quantity: i.quantity, unitPaise: i.charge!.pricePaise, chargeCode: i.as ?? i.charge!.code })),
     unpriced: free.filter((i) => !priced(i)).map((i) => ({ sourceRef: ref(i), description: i.description, quantity: i.quantity, wanted: i.wanted })), // no price on the list: the desk types one, and it is still billed once
     held: open.filter((i) => i.hold).map((i) => `${i.description}: ${i.hold}`),
+    waived, // marked as not to be billed: worded as the list above words them today
   };
 }
 
@@ -193,7 +199,7 @@ export async function getInvoice(actor: Actor, id: string) {
   const offer = inv.status === "DRAFT" ? await unbilled(inv.patientId) : undefined;
   // a test's stored reference holds its name: the desk gets the order only, so a line worded generally stays general
   const lines = inv.lines.map((l) => (l.sourceRef?.startsWith("lab:") ? { ...l, sourceRef: l.sourceRef.split(":", 2).join(":") } : l));
-  return { ...inv, lines, withdrawn: inv.status === "VOID" ? [] : await withdrawnLines(inv.lines), suggestions: { general: !!offer?.general, ready: offer?.ready ?? [], unpriced: offer?.unpriced ?? [], held: offer?.held ?? [] } };
+  return { ...inv, lines, withdrawn: inv.status === "VOID" ? [] : await withdrawnLines(inv.lines), suggestions: { general: !!offer?.general, ready: offer?.ready ?? [], unpriced: offer?.unpriced ?? [], held: offer?.held ?? [], waived: offer?.waived ?? [] } };
 }
 
 const lineInput = z.object({ chargeCode: optional(80), description: optional(160), price: z.preprocess((v) => (v === "" || v == null ? undefined : toPaise(v)), z.number({ error: "Enter an amount such as 250 or 250.50" }).int().positive("The price must be more than zero").optional()), quantity: z.coerce.number().int().min(1, "Quantity must be at least 1").max(999).default(1) });
@@ -230,6 +236,32 @@ export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?
     throw e;
   });
   await audit(actor, { type: "update", action: "billing.line.add", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: `${rupees(amountPaise)}${typed ? " (price typed)" : ""}` }); // not what the line is for: administrators read these details
+}
+
+/**
+ * Mark one service the draft bill offers as not to be billed: a free review visit, a test repeated at the clinic's cost, or one already charged by a typed line.
+ * It leaves this bill's list and the list of patients not yet billed. The audit trail keeps what it would have cost, why, and who decided.
+ */
+export async function waiveService(actor: Actor, id: string, sourceRef: string, raw: unknown) {
+  authorize(actor, "billing:manage");
+  const { reason } = z.object({ reason: z.string().trim().min(5, "Say why it is not to be billed, in a few words").max(200) }).parse(raw);
+  const inv = await db.invoice.findFirst({ where: { id, status: "DRAFT" }, select: { patientId: true } });
+  if (!inv) throw new AppError("Only a draft invoice can be changed.", 409);
+  const offered = await unbilled(inv.patientId), stored = offered.stored.get(sourceRef), s = offered.ready.find((x) => x.sourceRef === sourceRef);
+  if (!stored) throw new AppError("That service is already on an invoice, is held back, or is already marked as not to be billed.", 409);
+  await db.billingWaiver.create({ data: { patientId: inv.patientId, sourceRef: stored, reason, byName: actor.name } }).catch((e) => {
+    if (e.code === "P2002") throw new AppError("That service is already marked as not to be billed.", 409);
+    throw e;
+  });
+  await audit(actor, { type: "create", action: "billing.service.waive", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: `${s ? rupees(s.unitPaise * s.quantity) : "no price set"} not billed: ${reason}` }); // the amount and the reason, not what the service was: administrators read these details
+}
+
+/** Take that mark back: the service is offered for billing again. */
+export async function unwaiveService(actor: Actor, waiverId: string) {
+  authorize(actor, "billing:manage");
+  const w = await db.billingWaiver.findUnique({ where: { id: waiverId } });
+  if (!w || !(await db.billingWaiver.deleteMany({ where: { id: waiverId } })).count) throw new AppError("That mark was already taken back.", 409);
+  await audit(actor, { type: "delete", action: "billing.service.unwaive", resourceType: "Patient", resourceId: w.patientId, patientId: w.patientId, detail: `to be billed after all; the reason had been: ${w.reason}` });
 }
 
 export async function removeLine(actor: Actor, lineId: string) {
