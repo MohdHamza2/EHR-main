@@ -4,12 +4,13 @@ import { calculateAge, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/tone";
 import { listPatients } from "@/server/patients";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Patients" };
 
 export default async function PatientsPage({ searchParams }: { searchParams: Promise<{ q?: string; page?: string }> }) {
   const actor = await requireUser();
-  const { q = "", page = "1" } = await searchParams;
+  const { q = "", page = "1" } = await address(searchParams);
   const current = Math.max(1, Number(page) || 1);
   const { patients, total, pages } = await listPatients(actor, q, current);
   const link = (p: number) => `/patients?${new URLSearchParams({ ...(q ? { q } : {}), page: String(p) })}`;

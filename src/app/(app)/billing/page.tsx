@@ -9,13 +9,14 @@ import { Empty, INVOICE_LABEL as STATUS_LABEL, INVOICE_TONE as STATUS_TONE, Pill
 import { createInvoiceAction, retirePriceAction, savePriceAction } from "@/app/actions";
 import { CATEGORIES, listInvoices, priceList } from "@/server/billing";
 import { listPatients } from "@/server/patients";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Billing" };
 const filter = (status: string, patient?: string) => { const s = new URLSearchParams({ ...(status ? { status } : {}), ...(patient ? { patient } : {}) }).toString(); return s ? `/billing?${s}` : "/billing"; };
 const FILTERS = [["", "All"], ["DRAFT", "Drafts"], ["ISSUED", "Awaiting payment"], ["PAID", "Paid"], ["VOID", "Cancelled"]] as const;
 
 export default async function BillingPage({ searchParams }: { searchParams: Promise<{ status?: string; q?: string; patient?: string }> }) {
-  const { status = "", q = "", patient } = await searchParams;
+  const { status = "", q = "", patient } = await address(searchParams);
   const actor = await requireUser();
   const desk = can(actor, "billing:manage"), pricing = can(actor, "billing:prices");
   const [list, prices, found] = await Promise.all([desk ? listInvoices(actor, status || undefined, patient).catch((e) => { if (e instanceof AppError && e.status === 404) notFound(); throw e; }) : null, priceList(actor), desk && q.trim() ? listPatients(actor, q) : null]);

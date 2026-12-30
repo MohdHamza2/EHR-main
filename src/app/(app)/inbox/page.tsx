@@ -4,12 +4,13 @@ import { formatDateTime, truncate } from "@/lib/utils";
 import { Empty, Pill, PRIORITY_TONE } from "@/components/tone";
 import { inbox } from "@/server/messages";
 import { NOT_SHOWN } from "@/server/access";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Inbox" };
 
 export default async function InboxPage({ searchParams }: { searchParams: Promise<{ show?: string }> }) {
   const actor = await requireUser();
-  const closed = (await searchParams).show === "closed";
+  const closed = (await address(searchParams)).show === "closed";
   const threads = await inbox(actor, closed ? "CLOSED" : "OPEN");
   return (
     <div className="mx-auto max-w-4xl space-y-4">

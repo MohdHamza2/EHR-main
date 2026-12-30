@@ -7,6 +7,7 @@ import { LabReportCard } from "@/components/chart/lab-report";
 import { acknowledgeLabAction, resolveUnfiledAction } from "@/app/actions";
 import { reportsToReview, unfiledResults } from "@/server/lab";
 import { unacknowledgedResults } from "@/server/clinical";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Results to review" };
 const LISTS = ["abnormal", "reports", "unfiled"] as const;
@@ -15,7 +16,7 @@ const days = (since: Date | null) => (since ? Math.floor((Date.now() - since.get
 
 export default async function ResultsPage({ searchParams }: { searchParams: Promise<{ list?: string; page?: string }> }) {
   const actor = await requireUser();
-  const sp = await searchParams;
+  const sp = await address(searchParams);
   const list: List = LISTS.includes(sp.list as List) ? (sp.list as List) : "abnormal";
   const page = Math.max(1, Number(sp.page) || 1);
   // Every list is counted on every visit, so a backlog in one is visible from the others

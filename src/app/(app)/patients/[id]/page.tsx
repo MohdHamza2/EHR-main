@@ -40,6 +40,7 @@ import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, SIDES, type Anaes
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
+import { address } from "@/lib/bound";
 
 const TABS = [["summary", "Summary"], ["vitals", "Vitals"], ["medications", "Medications"], ["results", "Results"], ["imaging", "Imaging"], ["notes", "Notes"], ["care", "Stays and referrals"], ["record", "Record"]] as const;
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
@@ -78,7 +79,7 @@ const died = (p: { deceasedBoolean: boolean; dateOfDeath: Date | null }) =>
   p.deceasedBoolean && <p className="text-sm"><Pill tone={p.dateOfDeath ? "slate" : "amber"}>{p.dateOfDeath ? `died ${formatDate(p.dateOfDeath)}` : "reported as having died, not confirmed"}</Pill> <a href="?tab=record#death-record" className="font-medium text-primary hover:underline">Death record</a></p>;
 
 export default async function ChartPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
-  const [{ id }, { tab = "summary" }] = await Promise.all([params, searchParams]);
+  const [{ id }, { tab = "summary" }] = await Promise.all([params, address(searchParams)]);
   const actor = await requireUser();
 
   const me = { id: actor.id, clinical: can(actor, "death:confirm") };

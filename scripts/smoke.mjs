@@ -214,6 +214,17 @@ check("an unknown operation has no printed note, and a patient cannot open that 
 check("staff are kept out of the portal's papers", (await doc.text("/portal/visit/none")).status === 307 && (await desk.text("/portal/bills/none")).status === 307);
 check("the printed prescription offers a Telugu line and says it is unreviewed", ((b) => b.includes("lang=te") && b.includes("native speaker"))((await doc.text(`/patients/${asha}/prescription?lang=te`)).body));
 
+// A page address that repeats a word (?q=a&q=b) reaches the page as a list, whatever the page expects: each page still opens, reading the first
+for (const [who, s, paths] of [
+  ["physician", doc, ["/patients?q=a&q=b&page=1&page=2", "/results?list=unfiled&list=x&page=1&page=2", "/inbox?show=closed&show=x", "/theatre?day=2026-01-01&day=x", "/theatre/implants?q=ab&q=cd", `/patients/${asha}?tab=care&tab=x`, `/patients/${asha}/prescription?lang=te&lang=hi`]],
+  ["front desk", desk, ["/schedule?day=2026-01-01&day=x", "/billing?status=DRAFT&status=PAID&q=a&q=b", "/billing/unbilled?from=0&from=5"]],
+  ["administrator", admin, ["/admin?tab=audit&tab=x&q=a&q=b&page=1&page=2"]],
+  ["pharmacist", pharm, ["/pharmacy/medicines?q=a&q=b&page=1&page=2"]],
+]) for (const p of paths) {
+  const r = await s.text(p);
+  check(`${who}: ${p.split("?")[0].replace(asha, "…")} opens when its address repeats a word`, r.status === 200, `status ${r.status}`);
+}
+
 // Sign-in rate limit, including with the header that used to skip the request gate
 let limited = false;
 for (let i = 0; i < 25 && !limited; i++) {

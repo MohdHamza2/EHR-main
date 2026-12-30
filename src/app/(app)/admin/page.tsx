@@ -6,6 +6,7 @@ import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill } from "@/components/tone";
 import { createUserAction, resetPasswordAction, resetTwoFactorAction, setUserActiveAction, verifyAuditAction } from "@/app/actions";
 import { auditLog, listUsers, systemHealth } from "@/server/admin";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Administration" };
 const TABS = [["users", "People and access"], ["audit", "Audit log"], ["system", "System and AI"]] as const;
@@ -13,7 +14,7 @@ const TABS = [["users", "People and access"], ["audit", "Audit log"], ["system",
 export default async function AdminPage({ searchParams }: { searchParams: Promise<{ tab?: string; q?: string; page?: string }> }) {
   const actor = await requireUser();
   authorize(actor, "users:manage");
-  const sp = await searchParams;
+  const sp = await address(searchParams);
   const tab = TABS.some(([t]) => t === sp.tab) ? sp.tab! : "users";
   return (
     <div className="mx-auto max-w-6xl space-y-4">

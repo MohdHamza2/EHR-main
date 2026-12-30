@@ -12,6 +12,7 @@ import { afterDeath } from "@/lib/death";
 import { bookAppointmentAction, confirmRequestAction, recordReminderAction, setAppointmentStatusAction } from "@/app/actions";
 import { CALL_OUTCOMES, listAppointments, listPractitioners, pendingRequests, remindersDue, REMINDED, REMINDER_OUTCOMES } from "@/server/appointments";
 import { listPatients } from "@/server/patients";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Schedule" };
 const iso = (d: Date) => d.toLocaleDateString("en-CA");
@@ -20,7 +21,7 @@ const STATUS_TONE: Record<string, Tone> = { REQUESTED: "amber", BOOKED: "slate",
 
 export default async function SchedulePage({ searchParams }: { searchParams: Promise<{ day?: string; patient?: string }> }) {
   const actor = await requireUser();
-  const sp = await searchParams;
+  const sp = await address(searchParams);
   const day = /^\d{4}-\d{2}-\d{2}$/.test(sp.day ?? "") ? sp.day! : iso(new Date());
   const write = can(actor, "schedule:write"), registrar = can(actor, "patients:write"), now = new Date(), clinic = { name: BRAND.name, phone: env().CLINIC_PHONE || undefined };
   const [appointments, requests, practitioners, due, found] = await Promise.all([

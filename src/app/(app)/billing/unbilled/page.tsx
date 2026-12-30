@@ -6,6 +6,7 @@ import { ActionButton } from "@/components/action-form";
 import { Empty } from "@/components/tone";
 import { createInvoiceAction } from "@/app/actions";
 import { UNBILLED_PAGE, unbilledPatients } from "@/server/billing";
+import { address } from "@/lib/bound";
 
 export const metadata = { title: "Not yet billed" };
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -13,7 +14,7 @@ const link = "font-medium text-primary hover:underline";
 
 export default async function UnbilledPage({ searchParams }: { searchParams: Promise<{ from?: string }> }) {
   const actor = await requireUser();
-  const { total, from, patients, marked } = await unbilledPatients(actor, (await searchParams).from);
+  const { total, from, patients, marked } = await unbilledPatients(actor, (await address(searchParams)).from);
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <header>
