@@ -224,6 +224,11 @@ for (const [who, s, paths] of [
   const r = await s.text(p);
   check(`${who}: ${p.split("?")[0].replace(asha, "…")} opens when its address repeats a word`, r.status === 200, `status ${r.status}`);
 }
+check("of a repeated word the first is the one searched for", ((b) => b.includes("zzqqzz") && !b.includes("Verma"))((await doc.text("/patients?q=zzqqzz&q=Verma")).body));
+for (const [s, p] of [[doc, "/patients?page=1.3"], [doc, "/results?page=1e30"], [admin, "/admin?tab=audit&page=1.3"]]) {
+  const r = await s.text(p);
+  check(`${p.split("?")[0]} opens when its page number is not a whole number within reach`, r.status === 200, `status ${r.status}`);
+}
 
 // Sign-in rate limit, including with the header that used to skip the request gate
 let limited = false;

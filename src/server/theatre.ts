@@ -35,9 +35,7 @@ const TO_COME = { status: { in: ["BOOKED", "IN_THEATRE"] }, patient: { deletedAt
 /** Take a theatre out of use, or bring it back. One with an operation still to come is not closed: move or cancel those first. */
 export async function setTheatreActive(actor: Actor, id: string, active: boolean) {
   authorize(actor, "wards:manage");
-  mustBeIds(id);
-  z.string().parse(id);
-  z.boolean().parse(active);
+  mustBeIds(id); mustBeFlags(active);
   await db.$transaction(async (tx) => {
     const [held] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Theatre" WHERE id = ${id} FOR UPDATE`; // in turn with a booking being made in it
     if (!held) throw notFound("Theatre not found.");
@@ -133,7 +131,6 @@ export async function surgeonChoices(actor: Actor) {
 export async function bookOperation(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "theatre:manage");
   mustBeIds(patientId);
-  z.string().parse(patientId);
   const i = bookInput.parse(raw);
   await assertChartAccess(actor, patientId);
   assertTime(i.start);
@@ -445,7 +442,6 @@ export async function theatreList(actor: Actor, day?: string) {
 export async function operationsOf(actor: Actor, patientId: string) {
   authorize(actor, "theatre:read");
   mustBeIds(patientId);
-  z.string().parse(patientId);
   await assertChartAccess(actor, patientId);
   const ops = await db.operation.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { start: "desc" }, take: 50, select: { ...ROW, theatre: { select: { name: true } } } });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.operations.view", resourceType: "Operation", patientId }); // the chart's own entry covers an empty list

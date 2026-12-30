@@ -359,7 +359,7 @@ export async function auditLog(actor: Actor, q = "", page = 1) {
   const term = q.trim().slice(0, 80);
   const where = term ? { OR: [{ userName: { contains: term, mode: "insensitive" as const } }, { action: { contains: term, mode: "insensitive" as const } }, { resourceType: { contains: term, mode: "insensitive" as const } }] } : {};
   const [rows, total] = await Promise.all([
-    db.auditEvent.findMany({ where, orderBy: { occurredAt: "desc" }, skip: (Math.max(1, page) - 1) * AUDIT_PAGE, take: AUDIT_PAGE }),
+    db.auditEvent.findMany({ where, orderBy: { occurredAt: "desc" }, skip: (Math.min(Math.max(1, Math.floor(page) || 1), 10_000) - 1) * AUDIT_PAGE, take: AUDIT_PAGE }),
     db.auditEvent.count({ where }),
   ]);
   return { rows, total, pages: Math.max(1, Math.ceil(total / AUDIT_PAGE)) };

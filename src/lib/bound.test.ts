@@ -70,7 +70,7 @@ describe("what a server function is handed", () => {
   it("lets ids and switches through and refuses the rest", () => {
     expect(() => mustBeIds("cmb1x2y3z0000abcd", "lab:cmb1:0")).not.toThrow();
     expect(() => mustBeFlags(true, false)).not.toThrow();
-    for (const odd of [{ not: "" }, { equals: "cmb1" }, ["a"], undefined, null, 7, true, "", "x".repeat(201)]) expect(() => mustBeIds("cmb1", odd), JSON.stringify(odd) ?? String(odd)).toThrow(/not understood/);
+    for (const odd of [{ not: "" }, { equals: "cmb1" }, ["a"], undefined, null, 7, true, "", "x".repeat(201), "a\u0000b"]) expect(() => mustBeIds("cmb1", odd), JSON.stringify(odd) ?? String(odd)).toThrow(/not understood/);
     for (const odd of ["yes", "true", "", 1, 0, null, undefined, {}, { set: true }]) expect(() => mustBeFlags(true, odd), JSON.stringify(odd) ?? String(odd)).toThrow(/not understood/);
   });
 
@@ -81,53 +81,80 @@ describe("what a server function is handed", () => {
 });
 
 // A server function is called by an action, a page, an interface or another function. This reads every file in src/server and
-// fails when a function takes an id or a switch without checking it before the database is touched or anything else is called.
+// fails when a function takes an id or a switch without checking it, as a statement of its own, before anything but its permission check.
 describe("every server function checks the ids and switches it is handed", () => {
   const files = readdirSync("src/server").filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
-  const fns: { at: string; params: [string, string][]; body: string }[] = [];
-  for (const f of files) {
-    const src = readFileSync(`src/server/${f}`, "utf8").replace(/\r\n/g, "\n");
+  const sources = files.map((f) => [f, readFileSync(`src/server/${f}`, "utf8").replace(/\r\n/g, "\n")] as const);
+  const fns: { at: string; name: string; params: { name: string; optional: boolean; type: string }[]; body: string; oneLine: boolean }[] = [];
+  for (const [f, src] of sources) {
     for (const m of src.matchAll(/^export async function (\w+)\(/gm)) {
       const from = m.index! + m[0].length;
       let i = from, depth = 1;
       while (depth) { depth += src[i] === "(" ? 1 : src[i] === ")" ? -1 : 0; i++; }
       let args = src.slice(from, i - 1);
-      while (/\{[^{}]*\}/.test(args)) args = args.replace(/\{[^{}]*\}/g, "X"); // the fields of an object type are not arguments
+      // what is nested inside a type or a default value holds no argument of its own
+      for (const nested of [/\{[^{}]*\}/g, /\([^()]*\)/g, /<[^<>]*>/g]) while (nested.test(args)) args = args.replace(nested, "X");
+      const params = args.split(",").map((a) => a.trim()).filter(Boolean).map((a) => {
+        const [, name, optional, type = ""] = /^(\w+)(\?)?(?:\s*:\s*([^=]+?))?(?:\s*=.*)?$/s.exec(a)!;
+        return { name, optional: !!optional || a.includes("="), type };
+      });
       const open = src.indexOf("{\n", i), close = src.indexOf("\n}\n", open);
-      fns.push({ at: `${f}: ${m[1]}`, params: [...args.matchAll(/(\w+)\??:\s*(string|boolean)\s*(?=,|$)/g)].map((p) => [p[1], p[2]]), body: src.slice(open + 2, close) });
+      const body = src.slice(open + 2, close).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, ""); // a comment is not a check
+      fns.push({ at: `${f}: ${m[1]}`, name: m[1], params, body, oneLine: !src.slice(i, open).includes("\n") });
     }
   }
-  const wanted = (params: [string, string][]) => params.filter(([name, type]) => type === "boolean" || /^(id|\w+Id)$/.test(name));
+  const isId = (name: string) => /^(id|\w+Id)$/.test(name);
+  const wanted = (fn: (typeof fns)[number]) => fn.params.filter((p) => p.type === "boolean" || (isId(p.name) && p.type === "string"));
 
   it("finds the server functions", () => {
     expect(files.length).toBeGreaterThan(25);
     expect(fns.length).toBeGreaterThan(220);
-    expect(fns.filter((fn) => wanted(fn.params).length).length).toBeGreaterThan(140);
+    expect(fns.filter((fn) => wanted(fn).length).length).toBeGreaterThan(140);
+    expect(fns.filter((fn) => !fn.oneLine).map((fn) => fn.at), "a body that opens on a later line than its signature would be read as the next function's").toEqual([]);
   });
 
-  it("checks each one before it reads, writes or calls anything", () => {
-    for (const fn of fns) {
-      const head = fn.body.slice(0, fn.body.search(/\b(db|tx)\.|await (?!authorize\()|$/)); // the permission check and the checks on what was handed in
-      for (const [name, type] of wanted(fn.params)) {
-        const checked = type === "boolean"
-          ? new RegExp(`mustBeFlags\\([^)]*\\b${name}\\b[^)]*\\)|z\\.boolean\\(\\)\\.parse\\(${name}\\)`)
-          : new RegExp(`mustBeIds\\([^)]*\\b${name}\\b[^)]*\\)|(textId|fromPage)\\.parse\\(${name}\\)`);
-        expect(head, `${fn.at} does not check ${name} before using it`).toMatch(checked);
-      }
+  it("takes an id only as text, and a switch only as true or false", () => {
+    for (const fn of fns) for (const p of fn.params) {
+      // "unknown" is what a form field is: the function's own schema reads it
+      if (isId(p.name)) expect(p.type, `${fn.at}(${p.name})`).toMatch(/^(string|unknown)$/);
+      if (/Ids$/.test(p.name)) expect(["onTeams", "closedRecords"], `${fn.at}(${p.name}): a list of ids from outside needs its own check`).toContain(fn.name);
+      if (/\bboolean\b/.test(p.type)) expect(p.type, `${fn.at}(${p.name})`).toBe("boolean");
+    }
+  });
+
+  it("checks each one before it does anything but check the permission", () => {
+    const names = "(?:\\w+, )*NAME(?:, \\w+)*"; // bare names only: not actor.id, not String(id)
+    for (const fn of fns) for (const p of wanted(fn)) {
+      const own = p.type === "boolean"
+        ? `^  (?:mustBeIds\\([\\w, ]*\\); )?mustBeFlags\\(${names}\\);|z\\.boolean\\(\\)\\.parse\\(NAME\\)`
+        : `^  ${p.optional ? "(?:if \\(NAME !== undefined\\) )?" : ""}mustBeIds\\(${names}\\);|(?:textId|fromPage)\\.parse\\(NAME\\)`;
+      const found = new RegExp(own.replace(/NAME/g, p.name), "m").exec(fn.body);
+      expect(found, `${fn.at} does not check ${p.name}`).not.toBeNull();
+      const before = fn.body.slice(0, fn.body.lastIndexOf("\n", found!.index) + 1).split("\n").filter((line) => line.trim());
+      for (const line of before) expect(line, `${fn.at} does this before it checks ${p.name}`).toMatch(/^\s*(?:(?:await )?authorize\(.*\);|.*\b(?:mustBeIds|mustBeFlags)\(.*|.*(?:textId|fromPage|z\.boolean\(\))\.parse\(.*)$/);
     }
   });
 
   it("has no other kind of exported function that takes an id from outside", () => {
-    const others = files.flatMap((f) => [...readFileSync(`src/server/${f}`, "utf8").matchAll(/^export (?:const (\w+) = async|function (\w+))\s*\(([^)]*)/gm)].filter((m) => /\b(id|\w+Id)\??: string\b/.test(m[3])).map((m) => m[1] ?? m[2]));
-    // two helpers that server functions call with an id they have already checked or read from the database, and one that only builds a row
-    expect(others.sort()).toEqual(["careGapsOf", "labResultData", "outsideTeam"]);
+    const all = sources.map(([, src]) => src).join("\n");
+    expect(all, "one way to export a function: the kind this test reads").not.toMatch(/^export (?:\{|default|\*|async function\s*\*|async function \w+<)/m);
+    const others = [...all.matchAll(/^export (?:const|function) (\w+)\s*(?:=\s*(?:async\s*)?\(|\(|=\s*[A-Za-z_]\w*;)/gm)].map((m) => m[1]);
+    // Helpers and builders that server functions call. Those that take a patient's id are handed one already checked or read from the database.
+    expect(others.sort()).toEqual(["ageOn", "capabilityStatement", "careGapsOf", "chartFacts", "chartForTask", "dayBounds", "derive", "inCatalogueUnit", "knownTest", "labResultData", "outsideTeam", "teamOnly", "toScoreInput", "toVitalSets", "visionModel"]);
   });
 });
 
 describe("every page reads its address through address()", () => {
   it("so that a repeated word cannot reach it as a list", () => {
-    const pages = (readdirSync("src/app", { recursive: true }) as string[]).filter((f) => f.endsWith(".tsx")).map((f) => [f, readFileSync(`src/app/${f}`, "utf8")] as const).filter(([, s]) => /\bsearchParams\b/i.test(s));
+    const all = (readdirSync("src", { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.ts$/.test(f)).map((f) => [f.replace(/\\/g, "/"), readFileSync(`src/${f}`, "utf8")] as const);
+    expect(all.filter(([, s]) => /useSearchParams/.test(s)).map(([f]) => f), "nothing reads the address in the browser").toEqual([]);
+    const pages = all.filter(([f, s]) => f.startsWith("app/") && f.endsWith(".tsx") && /searchParams/.test(s));
     expect(pages.length).toBeGreaterThanOrEqual(20);
-    for (const [f, s] of pages) expect(s, f).not.toMatch(/(?<!address\()\bsearchParams\b(?!\s*[:,}])|useSearchParams/);
+    for (const [f, s] of pages) {
+      // the word appears as the page's own argument (named last, typed as a promise) and inside address(), nowhere else
+      expect(s.replace(/address\(searchParams\)/g, "").replace(/searchParams \}: \{/g, "").replace(/searchParams: Promise</g, ""), f).not.toMatch(/searchParams/);
+      expect(s, f).toContain('import { address } from "@/lib/bound";');
+      expect(s, `${f}: address is the imported helper, not a local stand-in`).not.toMatch(/\baddress\s*=|function address\b/);
+    }
   });
 });

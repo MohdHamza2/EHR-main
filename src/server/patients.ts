@@ -51,7 +51,7 @@ export async function listPatients(actor: Actor, q = "", page = 1) {
     db.patient.findMany({
       where,
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
-      skip: (Math.max(1, page) - 1) * PAGE,
+      skip: (Math.min(Math.max(1, Math.floor(page) || 1), 10_000) - 1) * PAGE, // a page number comes from the address: 1.3 or 1e30 is read as a whole page within reach
       take: PAGE,
       select: { id: true, mrn: true, firstName: true, lastName: true, dateOfBirth: true, gender: true, status: true, telecoms: { where: { system: "PHONE" }, take: 1, select: { value: true } } },
     }),

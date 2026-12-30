@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ActionState } from "@/lib/action";
+import { AppError } from "@/lib/errors";
 
 /**
  * What a server action is handed besides the form is whatever the browser sent, whatever its TypeScript type says.
@@ -15,11 +16,14 @@ export const textId = z.string({ error: "That request was not understood." }).mi
  * the only one, and a page, an interface or another function that calls it is held to the same rule. A test keeps every function doing so.
  */
 export function mustBeIds(...sent: unknown[]): void {
-  for (const v of sent) textId.parse(v);
+  for (const v of sent) {
+    if (typeof v !== "string") throw new AppError("That request was not understood.", 400);
+    // text that cannot be an id names no record: a page then answers "not found", as it does for an id nobody has
+    if (!v || v.length > 200 || /[\u0000-\u001f]/.test(v)) throw new AppError("That request was not understood.", 404);
+  }
 }
-const flag = z.boolean({ error: "That request was not understood." });
 export function mustBeFlags(...sent: unknown[]): void {
-  for (const v of sent) flag.parse(v); // a word in a switch's place would count as "yes"
+  for (const v of sent) if (typeof v !== "boolean") throw new AppError("That request was not understood.", 400); // a word in a switch's place would count as "yes"
 }
 
 /** A page's address can repeat a word (`?q=a&q=b`), which then arrives as a list whatever the page's type says. Every page reads its address through here: the first one is kept. */
