@@ -573,6 +573,19 @@ One independent security read of the whole change (a restricted record's tests, 
 - Accepted and written down: lines put on a bill before the record was restricted keep their wording; a line the desk types or chooses from the price list is printed as entered; the amount can hint at the service to someone who knows the price list; the line keeps the general price code beside the specific price (a shortcut); the medicine line's local date has no test.
 - Not read by anyone independent: the changes made after the second reader.
 
+### Thirtieth review, version 1.27.0
+
+One independent security read of the whole change (a list of patients with finished services not yet billed), then a second reader on the fixes. Neither ran the tests or a browser. Nothing critical or high.
+
+- Found sound: the split of the per-patient reader changed nothing on a patient's own bill (filters, wording for a restricted record, the stored references, what is offered, priced and held back); only the billing desk holds the permission, and it is checked first; the page and its payload carry a name, a record number, counts, an amount, a date, a draft's number and the patient's id, as the Billing page already did, and nothing about what a service was; no list given to the database can pass its limit.
+- **Medium, fixed.** A line typed by hand or chosen from the price list carries no link to its service, so that service stays on the list with an amount and a "Start invoice" button, which invites charging it twice. The page now says so, and each row links to that patient's invoices.
+- **Medium, fixed and tested.** With the longest waiting first and only the first 100 shown, services that are never billed would sit on top and hide newer patients. The list is now read in parts.
+- **Medium, found by the second reader, fixed and tested.** The page told the desk to look at the patient's invoices, but no screen showed one patient's invoices. The invoice list can now be asked for one patient.
+- **Medium, found by the second reader, fixed and tested.** A stay was counted from its admission, so one that began over six months ago was never offered, on the list or the bill. It now counts from the day the patient left.
+- Low, fixed: no test proved the quantity in the amount; naming no patient could have meant every patient (unreachable, now refused); the audit entry said nothing of how much was read; a stay with no discharge time would have broken the page; each service searched the whole price list; wording.
+- Accepted and written down: a service never to be billed stays until it is six months old; the list reads six months of services on each view (a shortcut); no test proves that a page stops at 100 patients; laboratory and imaging lines on a bill use the UTC day while the list uses the clinic's.
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The death record.** It is the clinic's own note that a patient has died, recorded by one member of staff and confirmed by another on what they were told; nothing checks it against a certificate or a registry. Until the second person acts, reminders have stopped but the portal is open and visits are booked. A clinic with one clinician and no other staff cannot confirm at all. The dates compare by the server's calendar day (`TZ`).
