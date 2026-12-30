@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.26.1 (30 December 2026): a restricted record's bill says no more than the desk may know
+
+### Changed
+
+- **Of a restricted record the billing desk is told that there was a laboratory test, a scan, a hospital stay or a medicine, not which.** Under "Not yet billed", and on the lines added from it, these read "Laboratory test (date)", "Imaging (date)", "Hospital stay: dates" and "Medicine (date)", as an operation, its anaesthesia and its implants already did in 1.26.0. The ward's name is not given either. A hint on the page says so.
+- **The price is still the right one.** A test with its own price is charged at that price. The line keeps the general price code (`LAB`, `IMG`, `BED`), and for a restricted record the code is no longer shown beside the price, where the general code next to a specific price would only confuse.
+- **The page does not carry the test's name where it is not shown.** A test's stored reference holds its name, so the page is now handed the test's place in its order, for every record. The stored reference is unchanged, so a test billed before this version cannot be billed again.
+- **The printed bill's data** holds only what is printed (description, quantity, amounts), not a line's stored reference.
+- **An unpriced service of a restricted record** tells the desk to ask the patient's doctor what to charge, since the page does not say which service it is.
+
+### Not changed, and limits
+
+- **Lines already on a bill keep their wording,** also when the record is restricted afterwards. On a draft the desk can remove such a line and add it again from the list.
+- **A line the desk types or chooses from the price list** is printed as entered.
+- **The amount can still hint at the service** to someone who knows the price list.
+- **The patient's own bill** carries the same general wording, because it is the same line.
+- **A restricted record's line keeps the general price code** beside the specific price, so a report of income by price code would file it under the general code (a shortcut in `server/billing.ts`).
+- **The date on a medicine line** is the clinic's day; laboratory and imaging lines still use the UTC day, as before.
+
+### Checked
+
+- Lint and types clean; 421 unit tests.
+- Database tests: 139 of 139 on a fresh database (one new: the general wording, the handle, the prices, no second bill, nothing the desk is given names the service; and the printed bill's lines).
+- Production build, then 48 of 48 browser tests: the laboratory test now restricts the record, starts its bill and checks the wording, the test's own price and that the page does not hold the test's name.
+- Access check for every role: 117 of 117. Dependency audit: 0 known vulnerabilities.
+- Not run again: the upgrade test, Docker and the backup (no database table or deployment file changed).
+- Review: one independent security read (nothing critical or high; one medium point, the printed bill's data) and a second reader on the fixes; see `docs/SECURITY.md`, twenty-ninth review. The medicine line's local date has no test.
+
 ## 1.26.0 (30 December 2026): an operation on the patient's bill
 
 ### Added

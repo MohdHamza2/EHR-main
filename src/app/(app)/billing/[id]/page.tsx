@@ -76,17 +76,18 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
             <section className="panel space-y-3" aria-labelledby="unbilled">
               <h2 id="unbilled">Not yet billed</h2>
               <p className="hint">Services this patient has had in the last six months that are on no invoice, including a finished operation, its anaesthesia and its implants. Each can be added once.</p>
+              {inv.suggestions.general && <p className="hint">This record is restricted. This list, and lines added from it, say only that there was a test, a scan, a stay, a medicine, an operation, anaesthesia or an implant, not which. The price is still the right one for what was done. Lines already on the bill, and lines you type or choose from the price list, are not changed.</p>}
               <ul className="divide-y text-sm">
                 {inv.suggestions.ready.map((s) => (
                   <li key={s.sourceRef} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <span className="min-w-0 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span>{s.chargeCode && s.chargeCode !== "PHARMACY" && <span className="hint"> · price code {s.chargeCode}</span>}</span>
+                    <span className="min-w-0 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span>{s.chargeCode && s.chargeCode !== "PHARMACY" && !inv.suggestions.general && <span className="hint"> · price code {s.chargeCode}</span>}</span>
                     <ActionButton action={addSuggestedLineAction.bind(null, inv.id, s.sourceRef)}>Add</ActionButton>
                   </li>
                 ))}
               </ul>
               {inv.suggestions.unpriced.length > 0 && (
                 <div className="space-y-1">
-                  <Callout tone="amber" title="No price is set for these">Type the price to add one now, or ask an administrator to put it on the price list. Each can be added once.</Callout>
+                  <Callout tone="amber" title="No price is set for these">Type the price to add one now, or ask an administrator to put it on the price list. Each can be added once.{inv.suggestions.general && " This record is restricted, so this page does not say which service each is: ask the patient's doctor what to charge."}</Callout>
                   <ul className="divide-y text-sm">
                     {inv.suggestions.unpriced.map((s) => (
                       <li key={s.sourceRef} className="py-2">

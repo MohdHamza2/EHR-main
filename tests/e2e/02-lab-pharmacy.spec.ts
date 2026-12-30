@@ -43,6 +43,38 @@ test("a test is ordered, collected and resulted at the bench, and the doctor see
   expect([wrong.status(), (await wrong.text()).includes("MSA|AR|")]).toEqual([400, true]);
   await doctor.reload();
   await expect(doctor.getByRole("row", { name: /Creatinine.*0\.9/ })).toHaveCount(1);
+
+  // Version 1.26.1: of a restricted record the billing desk is told that there was a test, not which
+  await doctor.goto(`/patients/${id}?tab=record`);
+  await doctor.getByRole("button", { name: "Restrict this record" }).click();
+  await expect(doctor.getByRole("heading", { name: "Restricted record" })).toBeVisible();
+  const desk = await as(browser, "frontdesk");
+  desk.setDefaultTimeout(10_000); // a missing button fails here while there is still time to lift the restriction below
+  try {
+    await desk.goto("/billing?q=Sharma");
+    await desk.getByRole("button", { name: "Start invoice" }).click();
+    await desk.waitForURL(/\/billing\/c/);
+    const unbilled = desk.getByRole("region", { name: "Not yet billed" });
+    await expect(unbilled).toContainText("This record is restricted");
+    const test = unbilled.getByRole("listitem").filter({ hasText: "Laboratory test (" }).first();
+    await expect(test).toContainText("₹450.00"); // the price of this test, not the general laboratory price
+    await expect(unbilled).not.toContainText("price code"); // the general code beside the test's own price would only confuse
+    await expect(unbilled).not.toContainText("HbA1c");
+    expect(await desk.content(), "the page does not carry the test's name where it is not shown either").not.toContain(`${orderId}:HBA1C`);
+    await desk.screenshot({ path: "test-results/evidence/invoice-restricted.png", fullPage: true });
+    await test.getByRole("button", { name: "Add" }).click();
+    await expect(desk.getByRole("table")).toContainText("Laboratory test (");
+    await expect(desk.getByRole("table")).not.toContainText("HbA1c");
+  } finally {
+    // later tests open this chart: the restriction is lifted also when a step above fails
+    await doctor.getByLabel("Why do you need this record?").fill("Removing the restriction after the test");
+    await doctor.getByRole("button", { name: "Open the record" }).click();
+    await expect(doctor.getByRole("heading", { level: 1 })).toContainText("Sharma");
+    await doctor.goto(`/patients/${id}?tab=record`);
+    await doctor.getByRole("button", { name: "Remove the restriction" }).click();
+    await expect(doctor.getByRole("button", { name: "Restrict this record" })).toBeVisible();
+  }
+  await desk.context().close();
   await doctor.context().close();
   await lab.context().close();
 });
