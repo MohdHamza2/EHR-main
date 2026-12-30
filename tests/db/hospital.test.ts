@@ -412,6 +412,47 @@ describe("pharmacy stock", () => {
       await billing.retirePrice(who.admin, "LAB-SYPHILIS-SEROLOGY");
     }
   });
+
+  it("lists who has services on no invoice, the longest waiting first, and never what they were", async () => {
+    const desk = who.frontdesk, row = async () => (await billing.unbilledPatients(desk)).patients.find((r) => r.patient.id === pt.arjun);
+    for (const a of [who.admin, who["dr.rao"], who["nurse.priya"], who.pharmacy]) await expect(billing.unbilledPatients(a)).rejects.toEqual(status(403));
+    const before = await billing.unbilledPatients(desk), was = before.patients.find((r) => r.patient.id === pt.arjun) ?? { count: 0, paise: 0, unpriced: 0, waiting: 0 };
+    const long = new Date(Date.now() - 179 * 86_400_000), far = new Date(Date.now() - 181 * 86_400_000);
+    const scan = await db.imagingStudy.create({ data: { patientId: pt.arjun, modality: "MR", bodyPart: "Pelvis", performedAt: long } });
+    const other = await db.imagingStudy.create({ data: { patientId: pt.arjun, modality: "OTHER", bodyPart: "Bone density", performedAt: new Date() } });
+    const order = await db.labOrder.create({ data: { patientId: pt.arjun, tests: ["Rare marker"], status: "RESULTED", orderedByName: "Dr Rao", orderedAt: new Date() } });
+    const old = await db.imagingStudy.create({ data: { patientId: pt.arjun, modality: "CT", bodyPart: "Chest", performedAt: far } }); // over six months ago: not listed
+    const inv = await billing.createInvoice(desk, pt.arjun);
+    try {
+      const all = await billing.unbilledPatients(desk), mine = all.patients[0];
+      expect(mine.patient.id, "the longest waiting is first").toBe(pt.arjun);
+      expect(mine).toMatchObject({ count: was.count + 3, paise: was.paise + 750_000 + 150_000 + 30_000, unpriced: was.unpriced, oldest: long, draft: { id: inv.id }, patient: { mrn: expect.any(String), lastName: expect.any(String) } });
+      expect(all.total).toBe(before.total + ("patient" in was ? 0 : 1));
+      expect(JSON.stringify(all), "who and how much, never what").not.toMatch(/pelvis|bone density|rare marker|cetirizine|"MR"|restricted/i);
+      // a service with no price is counted apart, and adds nothing to the amount
+      await billing.retirePrice(who.admin, "IMG");
+      expect(await row()).toMatchObject({ count: was.count + 3, paise: was.paise + 750_000 + 30_000, unpriced: was.unpriced + 1 });
+      await billing.savePrice(who.admin, { code: "IMG", name: "Imaging study", category: "IMAGING", price: "1500" });
+      // a restricted record is on the list like any other: the list gives out no wording
+      await db.patient.update({ where: { id: pt.arjun }, data: { restricted: true } });
+      expect(await row()).toMatchObject({ count: was.count + 3, paise: was.paise + 930_000 });
+      await db.patient.update({ where: { id: pt.arjun }, data: { restricted: false } });
+      // once on a bill it leaves the count, also while that bill is a draft
+      await billing.addLine(desk, inv.id, {}, `img:${scan.id}`);
+      expect(await row()).toMatchObject({ count: was.count + 2, paise: was.paise + 180_000 });
+      expect((await row())!.oldest > long).toBe(true);
+      // an archived patient is not listed
+      await db.patient.update({ where: { id: pt.arjun }, data: { deletedAt: new Date() } });
+      expect(await row()).toBeUndefined();
+    } finally {
+      await db.patient.update({ where: { id: pt.arjun }, data: { deletedAt: null, restricted: false } });
+      await billing.savePrice(who.admin, { code: "IMG", name: "Imaging study", category: "IMAGING", price: "1500" });
+      await db.invoiceLine.deleteMany({ where: { invoiceId: inv.id } });
+      await db.invoice.delete({ where: { id: inv.id } });
+      await db.labOrder.delete({ where: { id: order.id } });
+      await db.imagingStudy.deleteMany({ where: { id: { in: [scan.id, other.id, old.id] } } });
+    }
+  });
 });
 
 describe("appointment reminders", () => {

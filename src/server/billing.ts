@@ -68,40 +68,44 @@ export async function createInvoice(actor: Actor, patientId: string) {
   return inv;
 }
 
-type Unbilled = { sourceRef: string; handle?: string; description: string; quantity: number; charge?: { code: string; pricePaise: number }; as?: string; wanted?: string; hold?: string };
+type Unbilled = { patientId: string; at: Date; sourceRef: string; handle?: string; description: string; quantity: number; charge?: { code: string; pricePaise: number }; as?: string; wanted?: string; hold?: string };
+
+const priced = (i: Unbilled) => !!i.charge && i.charge.pricePaise > 0;
 
 /**
- * Services this patient has had that are on no invoice yet. Each carries a reference so it can only ever be billed once.
+ * The finished services of one patient, or of every patient when none is named, that are on no invoice yet. Each carries a reference so it can only ever be billed once.
  * Of a restricted record the desk is told that there was a test, a scan, a stay, a medicine or an operation, not which: clinicians outside the team are not told either.
  */
-async function unbilled(patientId: string) {
+async function services(patientId?: string) {
   const since = new Date(Date.now() - 180 * 86_400_000);
+  const who = patientId ? { patientId } : { patient: { deletedAt: null } };
   const [prices, visits, orders, studies, stays, dispenses, operations] = await Promise.all([
     db.chargeItem.findMany({ where: { isActive: true } }),
-    db.appointment.findMany({ where: { patientId, status: "FULFILLED", start: { gte: since } }, select: { id: true, start: true } }),
-    db.labOrder.findMany({ where: { patientId, status: "RESULTED", orderedAt: { gte: since } }, select: { id: true, tests: true, orderedAt: true } }),
-    db.imagingStudy.findMany({ where: { patientId, performedAt: { gte: since } }, select: { id: true, modality: true, bodyPart: true, performedAt: true } }),
-    db.admission.findMany({ where: { patientId, status: "DISCHARGED", admittedAt: { gte: since } }, select: { id: true, admittedAt: true, dischargedAt: true, bed: { select: { ward: { select: { name: true, kind: true } } } } } }),
-    db.dispense.findMany({ where: { patientId, dispensedAt: { gte: since }, stockItemId: { not: null }, units: { not: null } }, select: { id: true, units: true, stockItemId: true, dispensedAt: true, medicationRequest: { select: { medicationDisplay: true } } } }),
+    db.appointment.findMany({ where: { ...who, status: "FULFILLED", start: { gte: since } }, select: { id: true, patientId: true, start: true } }),
+    db.labOrder.findMany({ where: { ...who, status: "RESULTED", orderedAt: { gte: since } }, select: { id: true, patientId: true, tests: true, orderedAt: true } }),
+    db.imagingStudy.findMany({ where: { ...who, performedAt: { gte: since } }, select: { id: true, patientId: true, modality: true, bodyPart: true, performedAt: true } }),
+    db.admission.findMany({ where: { ...who, status: "DISCHARGED", admittedAt: { gte: since } }, select: { id: true, patientId: true, admittedAt: true, dischargedAt: true, bed: { select: { ward: { select: { name: true, kind: true } } } } } }),
+    db.dispense.findMany({ where: { ...(patientId ? { patientId } : { medicationRequest: { patient: { deletedAt: null } } }), dispensedAt: { gte: since }, stockItemId: { not: null }, units: { not: null } }, select: { id: true, patientId: true, units: true, stockItemId: true, dispensedAt: true, medicationRequest: { select: { medicationDisplay: true } } } }),
     // a finished operation: signed out, so the counts are closed and its implants are on the record. One called off is not charged here.
-    db.operation.findMany({ where: { patientId, status: "DONE", start: { gte: since } }, select: { id: true, procedure: true, anaesthesia: true, start: true, signOutAt: true, anaesthetic: { select: { technique: true, signedAt: true } }, implants: { select: { id: true, description: true, manufacturer: true, deviceId: true, voidedAt: true } } } }),
+    db.operation.findMany({ where: { ...who, status: "DONE", start: { gte: since } }, select: { id: true, patientId: true, procedure: true, anaesthesia: true, start: true, signOutAt: true, anaesthetic: { select: { technique: true, signedAt: true } }, implants: { select: { id: true, description: true, manufacturer: true, deviceId: true, voidedAt: true } } } }),
   ]);
-  const closed = !!(await db.patient.findUnique({ where: { id: patientId }, select: { restricted: true } }))?.restricted;
+  // the wording is for one patient's bill; the list of every patient gives out no wording at all
+  const closed = !!patientId && !!(await db.patient.findUnique({ where: { id: patientId }, select: { restricted: true } }))?.restricted;
   const voided = operations.flatMap((o) => o.implants.filter((m) => m.voidedAt).map((m) => `imp:${m.id}`));
   const stillBilled = new Map((voided.length ? await db.invoiceLine.findMany({ where: { sourceRef: { in: voided } }, select: { sourceRef: true, invoice: { select: { status: true, seq: true } } } }) : []).map((l) => [l.sourceRef!, l.invoice]));
   const price = (...codes: string[]) => codes.map((c) => prices.find((p) => p.code === c)).find(Boolean);
   const slug = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "");
   const day = (d: Date) => d.toISOString().slice(0, 10);
-  const stock = await db.stockItem.findMany({ where: { id: { in: dispenses.map((d) => d.stockItemId!) } }, select: { id: true, unitPricePaise: true } });
+  const stock = await db.stockItem.findMany({ where: { id: { in: [...new Set(dispenses.map((d) => d.stockItemId!))] } }, select: { id: true, unitPricePaise: true } });
   const items: Unbilled[] = [
-    ...visits.map((v) => ({ sourceRef: `visit:${v.id}`, description: `Consultation on ${day(v.start)}`, quantity: 1, charge: price("CONSULT") })),
+    ...visits.map((v) => ({ patientId: v.patientId, at: v.start, sourceRef: `visit:${v.id}`, description: `Consultation on ${day(v.start)}`, quantity: 1, charge: price("CONSULT") })),
     // the stored reference of a test holds its name, so the page is handed the test's place in its order instead
-    ...orders.flatMap((o) => o.tests.map((t, n) => ({ sourceRef: `lab:${o.id}:${slug(t)}`, handle: `lab:${o.id}:${n}`, description: closed ? `Laboratory test (${day(o.orderedAt)})` : `Laboratory: ${t} (${day(o.orderedAt)})`, quantity: 1, charge: price(`LAB-${slug(t)}`, "LAB"), as: closed ? "LAB" : undefined }))),
-    ...studies.map((s) => ({ sourceRef: `img:${s.id}`, description: closed ? `Imaging (${day(s.performedAt)})` : `Imaging: ${s.modality} ${s.bodyPart} (${day(s.performedAt)})`, quantity: 1, charge: price(`IMG-${s.modality}`, "IMG"), as: closed ? "IMG" : undefined })),
-    ...stays.map((s) => ({ sourceRef: `bed:${s.id}`, description: `${closed ? "Hospital stay" : s.bed.ward.name}: ${day(s.admittedAt)} to ${day(s.dischargedAt!)}`, quantity: stayDays(s.admittedAt, s.dischargedAt!), charge: price(`BED-${s.bed.ward.kind}`, "BED"), as: closed ? "BED" : undefined })),
-    ...dispenses.map((d) => ({ sourceRef: `rx:${d.id}`, description: closed ? `Medicine (${dayOf(d.dispensedAt)})` : `Medicine: ${d.medicationRequest.medicationDisplay}`, quantity: d.units!, charge: { code: "PHARMACY", pricePaise: stock.find((s) => s.id === d.stockItemId)?.unitPricePaise ?? 0 } })),
+    ...orders.flatMap((o) => o.tests.map((t, n) => ({ patientId: o.patientId, at: o.orderedAt, sourceRef: `lab:${o.id}:${slug(t)}`, handle: `lab:${o.id}:${n}`, description: closed ? `Laboratory test (${day(o.orderedAt)})` : `Laboratory: ${t} (${day(o.orderedAt)})`, quantity: 1, charge: price(`LAB-${slug(t)}`, "LAB"), as: closed ? "LAB" : undefined }))),
+    ...studies.map((s) => ({ patientId: s.patientId, at: s.performedAt, sourceRef: `img:${s.id}`, description: closed ? `Imaging (${day(s.performedAt)})` : `Imaging: ${s.modality} ${s.bodyPart} (${day(s.performedAt)})`, quantity: 1, charge: price(`IMG-${s.modality}`, "IMG"), as: closed ? "IMG" : undefined })),
+    ...stays.map((s) => ({ patientId: s.patientId, at: s.dischargedAt!, sourceRef: `bed:${s.id}`, description: `${closed ? "Hospital stay" : s.bed.ward.name}: ${day(s.admittedAt)} to ${day(s.dischargedAt!)}`, quantity: stayDays(s.admittedAt, s.dischargedAt!), charge: price(`BED-${s.bed.ward.kind}`, "BED"), as: closed ? "BED" : undefined })),
+    ...dispenses.map((d) => ({ patientId: d.patientId, at: d.dispensedAt, sourceRef: `rx:${d.id}`, description: closed ? `Medicine (${dayOf(d.dispensedAt)})` : `Medicine: ${d.medicationRequest.medicationDisplay}`, quantity: d.units!, charge: { code: "PHARMACY", pricePaise: stock.find((s) => s.id === d.stockItemId)?.unitPricePaise ?? 0 } })),
     ...operations.flatMap((o) => {
-      const on = dayOf(o.signOutAt ?? o.start), named = slug(o.procedure);
+      const own = { patientId: o.patientId, at: o.signOutAt ?? o.start }, on = dayOf(own.at), named = slug(o.procedure);
       const signed = o.anaesthetic?.signedAt ? o.anaesthetic.technique : null;
       const given = signed || o.anaesthesia; // what the signed anaesthetic record says was given, else what was planned
       // an anaesthetist's record is expected and not signed yet: what was given is not known, and a bill made now could charge the wrong kind
@@ -111,15 +115,22 @@ async function unbilled(patientId: string) {
       const on_ = o.implants.flatMap((m) => (m.voidedAt ? [stillBilled.get(`imp:${m.id}`)] : [])).find(Boolean);
       const twice = !on_ ? undefined : on_.status === "DRAFT" ? `an implant of this operation was withdrawn and is still on the draft ${invoiceNumber(on_.seq)}. Remove that line there, and this one is offered` : `an implant of this operation was withdrawn after it was billed on ${invoiceNumber(on_.seq)}. Give a credit note for it there; then, if this one is due and is not the same implant charged again, type it as a line below`;
       return [
-        { sourceRef: `op:${o.id}`, description: closed ? `Operation (${on})` : `Operation: ${o.procedure} (${on})`, quantity: 1, charge: price(...(named ? [`OT-${named}`] : []), "OT"), as: closed ? "OT" : undefined },
-        ...(given === "NONE" ? [] : [{ sourceRef: `an:${o.id}`, description: closed ? `Anaesthesia (${on})` : `Anaesthesia: ${(ANAESTHESIA[given as Anaesthesia] ?? given).toLowerCase()} (${on})`, quantity: 1, charge: price(`ANAES-${given}`, "ANAES"), as: closed ? "ANAES" : undefined, hold: awaited }]),
+        { ...own, sourceRef: `op:${o.id}`, description: closed ? `Operation (${on})` : `Operation: ${o.procedure} (${on})`, quantity: 1, charge: price(...(named ? [`OT-${named}`] : []), "OT"), as: closed ? "OT" : undefined },
+        ...(given === "NONE" ? [] : [{ ...own, sourceRef: `an:${o.id}`, description: closed ? `Anaesthesia (${on})` : `Anaesthesia: ${(ANAESTHESIA[given as Anaesthesia] ?? given).toLowerCase()} (${on})`, quantity: 1, charge: price(`ANAES-${given}`, "ANAES"), as: closed ? "ANAES" : undefined, hold: awaited }]),
         // an implant is priced by its device identifier, which names the product; one with no price is typed by the desk, once
-        ...o.implants.filter((m) => !m.voidedAt).map((m) => ({ sourceRef: `imp:${m.id}`, description: closed ? "Implant" : `Implant: ${m.description} (${m.manufacturer})`, quantity: 1, charge: m.deviceId ? price(`IMP-${m.deviceId}`) : undefined, as: closed ? "IMP" : undefined, wanted: !closed && m.deviceId ? `IMP-${m.deviceId}` : undefined, hold: twice })),
+        ...o.implants.filter((m) => !m.voidedAt).map((m) => ({ ...own, sourceRef: `imp:${m.id}`, description: closed ? "Implant" : `Implant: ${m.description} (${m.manufacturer})`, quantity: 1, charge: m.deviceId ? price(`IMP-${m.deviceId}`) : undefined, as: closed ? "IMP" : undefined, wanted: !closed && m.deviceId ? `IMP-${m.deviceId}` : undefined, hold: twice })),
       ];
     }),
   ];
-  const billed = new Set((await db.invoiceLine.findMany({ where: { sourceRef: { in: items.map((i) => i.sourceRef) } }, select: { sourceRef: true } })).map((l) => l.sourceRef));
-  const open = items.filter((i) => !billed.has(i.sourceRef)), free = open.filter((i) => !i.hold), priced = (i: Unbilled) => !!i.charge && i.charge.pricePaise > 0;
+  const billed = new Set<string | null>();
+  for (let n = 0; n < items.length; n += 10_000) // in parts: a database takes only so many values in one question
+    for (const l of await db.invoiceLine.findMany({ where: { sourceRef: { in: items.slice(n, n + 10_000).map((i) => i.sourceRef) } }, select: { sourceRef: true } })) billed.add(l.sourceRef);
+  return { closed, open: items.filter((i) => !billed.has(i.sourceRef)) };
+}
+
+/** Those services as one patient's draft bill offers them. */
+async function unbilled(patientId: string) {
+  const { closed, open } = await services(patientId), free = open.filter((i) => !i.hold);
   const ref = (i: Unbilled) => i.handle ?? i.sourceRef; // what the page hands back to add the line
   // shortcut: a restricted record's line keeps the general code (LAB, IMG, BED, OT, ANAES, IMP) beside the specific service's price, so income by price code would file it under the general code; keep the specific code where the desk cannot read it if such a report is built
   return {
@@ -129,6 +140,31 @@ async function unbilled(patientId: string) {
     unpriced: free.filter((i) => !priced(i)).map((i) => ({ sourceRef: ref(i), description: i.description, quantity: i.quantity, wanted: i.wanted })), // no price on the list: the desk types one, and it is still billed once
     held: open.filter((i) => i.hold).map((i) => `${i.description}: ${i.hold}`),
   };
+}
+
+/**
+ * Who has had something in the last six months that is on no invoice: the patient, how many services, and what they come to at list prices.
+ * Never what the services were: this is a list across every record, restricted ones too.
+ */
+export async function unbilledPatients(actor: Actor) {
+  authorize(actor, "billing:manage");
+  await audit(actor, { type: "read", action: "billing.unbilled.view", resourceType: "Invoice" });
+  // shortcut: reads every finished service of six months on each view, keep a nightly table of what is unbilled when a clinic has tens of thousands of services in that time
+  const { open } = await services();
+  const by = new Map<string, { count: number; paise: number; unpriced: number; waiting: number; oldest: Date }>();
+  for (const i of open) {
+    const g = by.get(i.patientId) ?? { count: 0, paise: 0, unpriced: 0, waiting: 0, oldest: i.at };
+    g.count++;
+    if (i.hold) g.waiting++; else if (priced(i)) g.paise += i.charge!.pricePaise * i.quantity; else g.unpriced++;
+    if (i.at < g.oldest) g.oldest = i.at;
+    by.set(i.patientId, g);
+  }
+  const rows = [...by].sort((a, b) => +a[1].oldest - +b[1].oldest), shown = rows.slice(0, 100), ids = shown.map(([id]) => id); // the longest forgotten first
+  const [patients, drafts] = await Promise.all([
+    db.patient.findMany({ where: { id: { in: ids } }, ...patientCard }),
+    db.invoice.findMany({ where: { status: "DRAFT", patientId: { in: ids } }, orderBy: { seq: "desc" }, select: { id: true, seq: true, patientId: true } }),
+  ]);
+  return { total: rows.length, patients: shown.map(([id, g]) => ({ patient: patients.find((p) => p.id === id)!, ...g, draft: drafts.find((d) => d.patientId === id) })) };
 }
 
 /** Lines for an implant since withdrawn from the operation's record: the patient must not pay for one that was never placed. */

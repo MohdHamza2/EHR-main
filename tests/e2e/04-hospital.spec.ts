@@ -38,8 +38,16 @@ test("a patient is admitted, moved, discharged with a signed summary, billed, pa
   expect(await (await doctor.request.get(stayUrl.replace("/wards/stay/", "/api/hl7/adt/"))).text()).toContain("ADT^A03^ADT_A03");
 
   const desk = await as(browser, "frontdesk");
-  await desk.goto("/billing?q=Verma");
-  await desk.getByRole("button", { name: "Start invoice" }).click();
+  // Version 1.27: the desk finds her on the list of patients with services not yet billed, which says how much and not what
+  await desk.goto("/billing");
+  await desk.getByRole("link", { name: "Patients with services not yet billed" }).click();
+  await expect(desk.getByRole("heading", { level: 1, name: "Not yet billed" })).toBeVisible();
+  const owed = desk.getByRole("listitem").filter({ hasText: "Verma, Asha" });
+  await expect(owed).toContainText(/\d+ services? since/);
+  await expect(owed).toContainText("at list prices");
+  await expect(desk.locator("main")).not.toContainText("Intensive Care");
+  await desk.screenshot({ path: "test-results/evidence/not-yet-billed.png", fullPage: true });
+  await owed.getByRole("button", { name: "Start invoice" }).click();
   await desk.waitForURL(/\/billing\/c/);
   const stay = desk.getByRole("listitem").filter({ hasText: "Intensive Care:" });
   await expect(stay).toContainText("₹9,000.00");

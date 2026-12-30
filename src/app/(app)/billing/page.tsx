@@ -27,6 +27,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
         <>
           <section className="panel space-y-3" aria-labelledby="new">
             <h2 id="new">New invoice</h2>
+            <p className="text-sm"><Link href="/billing/unbilled" className="font-medium text-primary hover:underline">Patients with services not yet billed</Link></p>
             <form className="flex flex-wrap items-end gap-2">
               <div className="grow"><label className="label" htmlFor="q">Find the patient by name, record number or phone</label><input id="q" name="q" defaultValue={q} className="field" /></div>
               <button className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted">Search</button>
