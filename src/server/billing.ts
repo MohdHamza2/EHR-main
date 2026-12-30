@@ -10,6 +10,7 @@ import { stayDays } from "@/lib/clinical/scores";
 import { invoiceBalance, invoiceNumber, rupees, toPaise } from "@/lib/money";
 import { ANAESTHESIA, needsAnaesthetist, type Anaesthesia } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
+import { mustBeIds } from "@/lib/bound";
 
 export const CATEGORIES = { CONSULTATION: "Consultation", LAB: "Laboratory", IMAGING: "Imaging", BED: "Bed and ward", PHARMACY: "Pharmacy", PROCEDURE: "Procedure", OTHER: "Other" } as const;
 export const METHODS = { CASH: "Cash", CARD: "Card", UPI: "UPI", INSURANCE: "Insurance", OTHER: "Other" } as const;
@@ -201,6 +202,7 @@ async function withdrawnLines(lines: { description: string; sourceRef: string | 
 
 export async function getInvoice(actor: Actor, id: string) {
   authorize(actor, "billing:manage");
+  if (typeof id === "string") mustBeIds(id); // text that cannot be an id: the page answers "not found"
   id = fromPage.parse(id);
   const inv = await db.invoice.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { ...patientCard.select, dateOfBirth: true } }, lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } }, adjustments: { orderBy: { seq: "asc" } } } });
   if (!inv) throw notFound("Invoice not found.");

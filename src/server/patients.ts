@@ -7,7 +7,7 @@ import { notFound } from "@/lib/errors";
 import { closedRecords } from "./access";
 import { mobileDigits } from "@/lib/patient-messages";
 import { ageOn } from "@/server/chart";
-import { mustBeIds } from "@/lib/bound";
+import { mustBeIds, wholePage } from "@/lib/bound";
 
 const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
 
@@ -51,7 +51,7 @@ export async function listPatients(actor: Actor, q = "", page = 1) {
     db.patient.findMany({
       where,
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
-      skip: (Math.min(Math.max(1, Math.floor(page) || 1), 10_000) - 1) * PAGE, // a page number comes from the address: 1.3 or 1e30 is read as a whole page within reach
+      skip: (wholePage(page) - 1) * PAGE,
       take: PAGE,
       select: { id: true, mrn: true, firstName: true, lastName: true, dateOfBirth: true, gender: true, status: true, telecoms: { where: { system: "PHONE" }, take: 1, select: { value: true } } },
     }),

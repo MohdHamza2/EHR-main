@@ -224,7 +224,15 @@ for (const [who, s, paths] of [
   const r = await s.text(p);
   check(`${who}: ${p.split("?")[0].replace(asha, "…")} opens when its address repeats a word`, r.status === 200, `status ${r.status}`);
 }
-check("of a repeated word the first is the one searched for", ((b) => b.includes("zzqqzz") && !b.includes("Verma"))((await doc.text("/patients?q=zzqqzz&q=Verma")).body));
+// the address itself is echoed in the page's data, so look at the search box and at the list's links
+check("of a repeated word the first is the one searched for", ((b) => b.includes('name="q" value="zzqqzz"') && !b.includes(">Verma<"))((await doc.text("/patients?q=zzqqzz&q=Verma")).body));
+check("and the second is not", ((b) => b.includes('name="q" value="Verma"') && b.includes(">Verma<"))((await doc.text("/patients?q=Verma&q=zzqqzz")).body));
+const long = "x".repeat(201); // text that cannot be an id names no record: "not found", not an error page
+for (const [who, s, p] of [["physician", doc, `/patients/${long}`], ["physician", doc, `/api/imaging/${long}`], ["front desk", desk, `/billing/${long}`], ["front desk", desk, `/billing/${long}/print`]]) {
+  const r = await s.text(p);
+  check(`${who}: ${p.replace(long, "<201 characters>")} answers "not found"`, r.status === 404, `status ${r.status}`);
+}
+check("a page number that is not whole is never shown as typed", !(await doc.text("/patients?page=1.3")).body.includes("1.3<!-- --> of"));
 for (const [s, p] of [[doc, "/patients?page=1.3"], [doc, "/results?page=1e30"], [admin, "/admin?tab=audit&page=1.3"]]) {
   const r = await s.text(p);
   check(`${p.split("?")[0]} opens when its page number is not a whole number within reach`, r.status === 200, `status ${r.status}`);

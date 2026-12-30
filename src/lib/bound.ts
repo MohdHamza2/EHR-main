@@ -26,6 +26,12 @@ export function mustBeFlags(...sent: unknown[]): void {
   for (const v of sent) if (typeof v !== "boolean") throw new AppError("That request was not understood.", 400); // a word in a switch's place would count as "yes"
 }
 
+/**
+ * A page number comes from the address, so it can be 1.3, 1e30 or a word: a whole page from 1, within reach. The page and the list behind it both read it here, so the screen names the page it shows.
+ * shortcut: a list stops at page 10,000, page by the last row seen (keyset) when a list, the audit log first, passes some 250,000 rows
+ */
+export const wholePage = (v: unknown): number => Math.min(Math.max(1, Math.floor(Number(v)) || 1), 10_000);
+
 /** A page's address can repeat a word (`?q=a&q=b`), which then arrives as a list whatever the page's type says. Every page reads its address through here: the first one is kept. */
 export async function address<T extends Record<string, string | undefined>>(searchParams: Promise<T>): Promise<T> {
   return Object.fromEntries(Object.entries(await searchParams).map(([k, v]) => [k, Array.isArray(v) ? (typeof v[0] === "string" ? v[0] : undefined) : v])) as T;

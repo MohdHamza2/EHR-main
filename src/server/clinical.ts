@@ -13,7 +13,7 @@ import { convertToCatalogue } from "@/lib/clinical/units";
 import { chartForTask, derive } from "./chart";
 import { assertChartAccess, assertNotDied, closedRecords } from "./access";
 import { afterDeath } from "@/lib/death";
-import { mustBeIds } from "@/lib/bound";
+import { mustBeIds, wholePage } from "@/lib/bound";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
@@ -276,7 +276,7 @@ export async function unacknowledgedResults(actor: Actor, page = 1) {
   const where = { isAbnormal: true, acknowledgedAt: null, patient: { deletedAt: null } };
   const size = 50;
   const [found, total, critical, oldest] = await Promise.all([
-    db.labResult.findMany({ where, orderBy: [{ isCritical: "desc" }, { reportedAt: "asc" }, { id: "asc" }], skip: (Math.min(Math.max(1, Math.floor(page) || 1), 10_000) - 1) * size, take: size, include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } }),
+    db.labResult.findMany({ where, orderBy: [{ isCritical: "desc" }, { reportedAt: "asc" }, { id: "asc" }], skip: (wholePage(page) - 1) * size, take: size, include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } }),
     db.labResult.count({ where }),
     db.labResult.count({ where: { ...where, isCritical: true } }),
     db.labResult.findFirst({ where, orderBy: { reportedAt: "asc" }, select: { reportedAt: true } }),
