@@ -10,6 +10,7 @@ import { AppError, notFound } from "@/lib/errors";
 import { formatDate } from "@/lib/utils";
 import { correctionInput, dayOf, deathInput, diedAtOf, impossible, whyNotDecide, whyNotRefuse, type Died } from "@/lib/death";
 import { closedRecords } from "./access";
+import { mustBeIds } from "@/lib/bound";
 
 type Tx = Prisma.TransactionClient;
 const DAY = 86_400_000;
@@ -58,6 +59,7 @@ export async function recordDeath(actor: Actor, rawId: unknown, raw: unknown, no
 
 /** A hospital stay that ended as died, inside the discharge's own transaction. Returns the new step, or null when the record already shows a death. */
 export async function reportWardDeath(tx: Tx, actor: Actor, patientId: string, diedAt: Date) {
+  mustBeIds(patientId);
   await lock(tx, patientId);
   const p = await tx.patient.findUniqueOrThrow({ where: { id: patientId }, select: { deceasedBoolean: true, deathRecords: { where: { openKey: { not: null } }, select: { id: true } } } });
   // never passed over in silence: a report someone could still refuse or withdraw must not be the only trace of a death on the ward

@@ -6,6 +6,7 @@ import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
 import { notFound } from "@/lib/errors";
 import { assertChartAccess } from "./access";
 import { prescriptionData } from "./clinical";
+import { mustBeIds } from "@/lib/bound";
 
 async function visit(noteId: string, patientId?: string) {
   const note = await db.clinicalNote.findFirst({
@@ -25,6 +26,7 @@ async function visit(noteId: string, patientId?: string) {
 /** The summary a clinician wrote for the patient at one visit, with current medicines, tests still awaited and what is booked next. */
 export async function visitSheet(actor: Actor, patientId: string, noteId: string) {
   authorize(actor, "clinical:read");
+  mustBeIds(patientId, noteId);
   await assertChartAccess(actor, patientId);
   const data = await visit(noteId, patientId);
   await audit(actor, { type: "read", action: "visit.summary.print", resourceType: "ClinicalNote", resourceId: noteId, patientId });
@@ -32,6 +34,7 @@ export async function visitSheet(actor: Actor, patientId: string, noteId: string
 }
 
 export async function ownVisitSheet(actor: Actor, noteId: string) {
+  mustBeIds(noteId);
   const patientId = ownPatientId(actor);
   const data = await visit(noteId, patientId);
   await audit(actor, { type: "read", action: "portal.visit.print", resourceType: "ClinicalNote", resourceId: noteId, patientId });
@@ -50,6 +53,7 @@ async function stay(id: string, patientId?: string) {
 /** The signed discharge summary of a finished stay, with the medicines current now. */
 export async function dischargeSheet(actor: Actor, id: string) {
   authorize(actor, "inpatient:read");
+  mustBeIds(id);
   const data = await stay(id);
   await assertChartAccess(actor, data.stay.patientId);
   await audit(actor, { type: "read", action: "inpatient.summary.print", resourceType: "Admission", resourceId: id, patientId: data.stay.patientId });
@@ -57,6 +61,7 @@ export async function dischargeSheet(actor: Actor, id: string) {
 }
 
 export async function ownDischargeSheet(actor: Actor, id: string) {
+  mustBeIds(id);
   const patientId = ownPatientId(actor);
   const data = await stay(id, patientId);
   await audit(actor, { type: "read", action: "portal.stay.print", resourceType: "Admission", resourceId: id, patientId });
@@ -75,12 +80,14 @@ async function bill(id: string, patientId?: string) {
 /** An issued bill with what has been paid against it. A draft is not printable; a cancelled one prints marked as cancelled, for staff only. */
 export async function billSheet(actor: Actor, id: string) {
   authorize(actor, "billing:manage");
+  mustBeIds(id);
   const inv = await bill(id);
   await audit(actor, { type: "read", action: "billing.invoice.print", resourceType: "Invoice", resourceId: id, patientId: inv.patientId });
   return inv;
 }
 
 export async function ownBillSheet(actor: Actor, id: string) {
+  mustBeIds(id);
   const patientId = ownPatientId(actor);
   const inv = await bill(id, patientId);
   await audit(actor, { type: "read", action: "portal.bill.print", resourceType: "Invoice", resourceId: id, patientId });

@@ -10,6 +10,7 @@ import { dayOf } from "@/lib/death";
 import { fhirPlanStatus } from "@/lib/care-plan";
 import { ANAESTHESIA, asaLabel, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { assertChartAccess } from "./access";
+import { mustBeIds } from "@/lib/bound";
 
 const LOINC = "http://loinc.org";
 const ICD10 = "http://hl7.org/fhir/sid/icd-10";
@@ -153,6 +154,7 @@ const bundle = (resources: Resource[]) => ({
 /** Patient/$everything for clinicians. `type` narrows the bundle to one resource type. */
 export async function fhirEverything(actor: Actor, patientId: string, type?: string) {
   authorize(actor, "fhir:read");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   const resources = (await everything(patientId)).filter((r) => !type || r.resourceType === type);
   await audit(actor, { type: "export", action: "fhir.export", resourceType: "Patient", resourceId: patientId, patientId, detail: type ?? "everything" });

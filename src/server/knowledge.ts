@@ -10,6 +10,7 @@ import { embed } from "@/lib/ai/gateway";
 import { chunkText, rank } from "@/lib/ai/retrieval";
 import { knowledgeAnswer } from "@/lib/ai/tasks";
 import { PAIRS } from "@/lib/clinical/medSafety";
+import { mustBeIds } from "@/lib/bound";
 
 // shortcut: every passage is scored in memory on each question, fine to 2,000 passages; move to pgvector and a full-text index beyond that
 export const LIBRARY_LIMIT = 2000;
@@ -60,6 +61,7 @@ export async function addDocument(actor: Actor, raw: unknown) {
 
 export async function removeDocument(actor: Actor, id: string) {
   authorize(actor, "knowledge:manage");
+  mustBeIds(id);
   const doc = await db.knowledgeDocument.delete({ where: { id } }).catch(() => null);
   if (!doc) throw notFound("Document not found.");
   await audit(actor, { type: "delete", action: "knowledge.remove", resourceType: "KnowledgeDocument", resourceId: id, detail: doc.title.slice(0, 200) });

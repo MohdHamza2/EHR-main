@@ -10,6 +10,7 @@ import { identityOf } from "@/lib/ai/deidentify";
 import { audioType, MAX_AUDIO_BYTES, speechReady } from "@/lib/ai/speech";
 import { assertChartAccess } from "./access";
 import { chartFacts, chartForTask } from "./chart";
+import { mustBeFlags, mustBeIds } from "@/lib/bound";
 
 const section = z.string().trim().max(8000).default("");
 const noteInput = z.object({
@@ -23,6 +24,7 @@ const noteInput = z.object({
 /** Draft a SOAP note from a visit transcript. Returns the draft for review; nothing is saved. */
 export async function draftNote(actor: Actor, patientId: string, rawTranscript: unknown) {
   authorize(actor, "notes:write");
+  mustBeIds(patientId);
   authorize(actor, "ai:use");
   const transcript = z.string().trim().min(40, "The transcript is too short to draft a note from").max(30000).parse(rawTranscript);
   await assertChartAccess(actor, patientId);
@@ -34,6 +36,7 @@ export async function draftNote(actor: Actor, patientId: string, rawTranscript: 
 /** Turn a recording of the visit into text for the scribe. Nothing is stored: the text goes back to the clinician's screen to be read and corrected. */
 export async function transcribeDictation(actor: Actor, patientId: string, file: { size: number; arrayBuffer(): Promise<ArrayBuffer> } | null, spoken?: unknown) {
   authorize(actor, "notes:write");
+  mustBeIds(patientId);
   authorize(actor, "ai:use");
   if (!speechReady()) throw new AppError("Dictation is not set up for this clinic (AI_STT_URL).", 400);
   if (!file || file.size < 1) throw new AppError("No recording was received.", 400);
@@ -51,6 +54,7 @@ export async function transcribeDictation(actor: Actor, patientId: string, file:
 /** Evidence-linked pre-visit brief. Null when no model is available. */
 export async function briefChart(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
+  mustBeIds(patientId);
   authorize(actor, "ai:use");
   await assertChartAccess(actor, patientId);
   const chart = await chartForTask(patientId);
@@ -63,6 +67,7 @@ export async function briefChart(actor: Actor, patientId: string) {
 /** Save a new note as a draft, or sign it straight away. Each note gets its own encounter. */
 export async function saveNote(actor: Actor, patientId: string, raw: unknown, sign: boolean) {
   authorize(actor, "notes:write");
+  mustBeIds(patientId); mustBeFlags(sign);
   await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   if (sign) authorize(actor, "notes:sign");
   const n = noteInput.parse(raw);
@@ -91,6 +96,7 @@ export async function saveNote(actor: Actor, patientId: string, raw: unknown, si
 /** Signing makes a note permanent and releases its patient summary to the portal. */
 export async function signNote(actor: Actor, id: string) {
   authorize(actor, "notes:sign");
+  mustBeIds(id);
   const note = await db.clinicalNote.findUnique({ where: { id } });
   if (!note) throw notFound("Note not found.");
   if (note.status === "SIGNED") throw new AppError("This note is already signed.", 409);
@@ -103,6 +109,7 @@ export async function signNote(actor: Actor, id: string) {
 /** Drafts can be discarded by their author; signed notes are part of the legal record and cannot. */
 export async function discardDraft(actor: Actor, id: string) {
   authorize(actor, "notes:write");
+  mustBeIds(id);
   const note = await db.clinicalNote.findUnique({ where: { id } });
   if (!note || note.status !== "DRAFT" || note.authorId !== actor.id) throw notFound("Draft not found.");
   await db.$transaction([db.clinicalNote.delete({ where: { id } }), ...(note.encounterId ? [db.encounter.delete({ where: { id: note.encounterId } })] : [])]);

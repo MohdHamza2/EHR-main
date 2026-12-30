@@ -7,6 +7,7 @@ import { notFound } from "@/lib/errors";
 import { closedRecords } from "./access";
 import { mobileDigits } from "@/lib/patient-messages";
 import { ageOn } from "@/server/chart";
+import { mustBeIds } from "@/lib/bound";
 
 const optional = (max: number) => z.string().trim().max(max).optional().transform((v) => v || undefined);
 
@@ -61,6 +62,7 @@ export async function listPatients(actor: Actor, q = "", page = 1) {
 
 export async function getPatient(actor: Actor, id: string) {
   authorize(actor, "patients:read");
+  mustBeIds(id);
   const patient = await db.patient.findFirst({
     where: { id, deletedAt: null },
     include: { telecoms: true, addresses: { where: { isPrimary: true }, take: 1 }, primaryPhysician: { select: { firstName: true, lastName: true } }, deathRecords: { orderBy: { requestedAt: "desc" }, take: 50 }, messageConsents: { orderBy: [{ replacedAt: { sort: "desc", nulls: "first" } }, { at: "desc" }], take: 20 } }, // the current answers first, so they are never cut off
@@ -107,6 +109,7 @@ export async function createPatient(actor: Actor, raw: unknown) {
 
 export async function updatePatient(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "patients:write");
+  mustBeIds(id);
   const i = patientInput.parse(raw);
   const existing = await db.patient.findFirst({ where: { id, deletedAt: null }, select: { id: true, abhaId: true } });
   if (!existing) throw notFound("Patient not found.");
@@ -136,6 +139,7 @@ export async function updatePatient(actor: Actor, id: string, raw: unknown) {
 /** Soft delete. The clinical record is retained; the patient disappears from lists and search, and their portal sign-in is closed. */
 export async function archivePatient(actor: Actor, id: string) {
   authorize(actor, "users:manage");
+  mustBeIds(id);
   await db.$transaction([
     db.patient.update({ where: { id }, data: { deletedAt: new Date(), status: "INACTIVE", updatedById: actor.id } }),
     db.user.updateMany({ where: { patientId: id }, data: { isActive: false, sessionVersion: { increment: 1 } } }),

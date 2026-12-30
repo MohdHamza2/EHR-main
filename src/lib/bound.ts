@@ -10,6 +10,23 @@ import type { ActionState } from "@/lib/action";
 /** The same rule for a server function to apply itself: used where one made-up id could change every record, so that the action's check is not the only one. */
 export const textId = z.string({ error: "That request was not understood." }).min(1).max(200);
 
+/**
+ * For every server function to apply to the ids and switches it is handed, straight after its permission check: the action's check is then not
+ * the only one, and a page, an interface or another function that calls it is held to the same rule. A test keeps every function doing so.
+ */
+export function mustBeIds(...sent: unknown[]): void {
+  for (const v of sent) textId.parse(v);
+}
+const flag = z.boolean({ error: "That request was not understood." });
+export function mustBeFlags(...sent: unknown[]): void {
+  for (const v of sent) flag.parse(v); // a word in a switch's place would count as "yes"
+}
+
+/** A page's address can repeat a word (`?q=a&q=b`), which then arrives as a list whatever the page's type says. Every page reads its address through here: the first one is kept. */
+export async function address<T extends Record<string, string | undefined>>(searchParams: Promise<T>): Promise<T> {
+  return Object.fromEntries(Object.entries(await searchParams).map(([k, v]) => [k, Array.isArray(v) ? (typeof v[0] === "string" ? v[0] : undefined) : v])) as T;
+}
+
 export function refused(...sent: unknown[]): ActionState<never> | undefined {
   const plain = (v: unknown) => typeof v === "boolean" || (typeof v === "string" && v.length > 0 && v.length <= 200);
   return sent.every(plain) ? undefined : { error: "That request was not understood. Reload the page and try again." };

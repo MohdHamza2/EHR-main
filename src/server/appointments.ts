@@ -8,6 +8,7 @@ import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { MESSAGE_CHANNELS, mobileDigits } from "@/lib/patient-messages";
 import { closedRecords, NOT_SHOWN } from "./access";
+import { mustBeIds } from "@/lib/bound";
 
 const MIN = 60_000;
 const LIVE = ["REQUESTED", "BOOKED", "ARRIVED"] as const;
@@ -77,6 +78,7 @@ export const reminderInput = z.object({ outcome: z.enum(["REACHED", "MESSAGE_LEF
 /** Record one reminder for a booked appointment that has not started. A patient who asked not to be called is not called, and a message goes only to a number the patient agreed to. */
 export async function recordReminder(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "schedule:write");
+  mustBeIds(id);
   const i = reminderInput.parse(raw);
   const { r, patientId } = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Appointment" WHERE id = ${id} FOR UPDATE`; // two desks recording the same call take turns
@@ -144,6 +146,7 @@ export async function bookAppointment(actor: Actor, raw: unknown) {
 /** Give a portal request a clinician and a time. */
 export async function confirmRequest(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "schedule:write");
+  mustBeIds(id);
   const i = when.extend({ practitionerId: z.string().min(1, "Choose a clinician") }).parse(raw);
   const a = await db.appointment.findUnique({ where: { id } });
   if (!a || a.status !== "REQUESTED") throw notFound("Request not found.");
@@ -162,6 +165,7 @@ const statusInput = z.enum(["BOOKED", "ARRIVED", "FULFILLED", "CANCELLED", "NOSH
 
 export async function setAppointmentStatus(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "schedule:write");
+  mustBeIds(id);
   const status = statusInput.parse(raw);
   const now = await db.appointment.findUnique({ where: { id }, select: { patientId: true, status: true, practitionerId: true, start: true, durationMin: true } });
   if (!now) throw notFound("Appointment not found.");
@@ -205,6 +209,7 @@ export async function requestAppointment(actor: Actor, raw: unknown) {
 }
 
 export async function cancelOwnAppointment(actor: Actor, id: string) {
+  mustBeIds(id);
   const patientId = ownPatientId(actor);
   const { count } = await db.appointment.updateMany({ where: { id, patientId, status: { in: ["REQUESTED", "BOOKED"] } }, data: { status: "CANCELLED" } });
   if (!count) throw notFound("Appointment not found.");

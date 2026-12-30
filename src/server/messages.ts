@@ -8,6 +8,7 @@ import { aiTriage, draftReply } from "@/lib/ai/tasks";
 import { mergeTriage, prioritiesBelow, triageByRules, type Triage } from "@/lib/ai/triage";
 import { chartFacts, chartForTask } from "./chart";
 import { assertChartAccess, closedRecords } from "./access";
+import { mustBeIds } from "@/lib/bound";
 
 const threadInput = z.object({ subject: z.string().trim().min(2, "Add a subject").max(120), body: z.string().trim().min(2, "Write your message").max(4000) });
 const bodyInput = z.string().trim().min(1, "Write a message").max(4000);
@@ -47,6 +48,7 @@ export async function ownThreads(actor: Actor) {
 /** Whose conversation this is, so the page can send a reader who must first give a reason to the right chart. */
 export async function threadPatient(actor: Actor, id: string) {
   authorize(actor, "messages:staff");
+  mustBeIds(id);
   const t = await db.messageThread.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true } });
   if (!t) throw notFound("Conversation not found.");
   await audit(actor, { type: "read", action: "message.thread.locate", resourceType: "MessageThread", resourceId: id, patientId: t.patientId });
@@ -55,6 +57,7 @@ export async function threadPatient(actor: Actor, id: string) {
 
 /** A thread with its messages. Staff need messages:staff; a patient can only open their own. */
 export async function getThread(actor: Actor, id: string) {
+  mustBeIds(id);
   const staff = can(actor, "messages:staff");
   const patientId = staff ? undefined : ownPatientId(actor);
   const thread = await db.messageThread.findFirst({
@@ -92,6 +95,7 @@ export async function startThread(actor: Actor, raw: unknown): Promise<{ id: str
  * priority the rules assigned and never lower it. Safe to skip: failures leave the rules result.
  */
 export async function escalateWithAi(threadId: string, userId: string) {
+  mustBeIds(threadId, userId);
   const thread = await db.messageThread.findUnique({ where: { id: threadId }, include: { patient: true, messages: { orderBy: { createdAt: "desc" }, take: 1 } } });
   if (!thread?.messages[0]) return;
   const rules: Triage = { priority: thread.priority, category: thread.category, reason: thread.triageReason ?? "" };
@@ -102,6 +106,7 @@ export async function escalateWithAi(threadId: string, userId: string) {
 }
 
 export async function reply(actor: Actor, threadId: string, raw: unknown): Promise<{ triage?: Triage }> {
+  mustBeIds(threadId);
   const body = bodyInput.parse(raw);
   const staff = can(actor, "messages:staff");
   const patientId = staff ? undefined : ownPatientId(actor);
@@ -127,6 +132,7 @@ export async function reply(actor: Actor, threadId: string, raw: unknown): Promi
 /** Staff write to a patient first, for example to share a result. */
 export async function messagePatient(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "messages:staff");
+  mustBeIds(patientId);
   const i = threadInput.parse(raw);
   const p = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { deceasedBoolean: true } });
   if (!p) throw notFound("Patient not found.");
@@ -141,6 +147,7 @@ export async function messagePatient(actor: Actor, patientId: string, raw: unkno
 
 export async function setThreadStatus(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "messages:staff");
+  mustBeIds(id);
   const status = z.enum(["OPEN", "CLOSED"]).parse(raw);
   const t = await db.messageThread.findUnique({ where: { id }, select: { patientId: true } });
   if (!t) throw notFound("Conversation not found.");
@@ -152,6 +159,7 @@ export async function setThreadStatus(actor: Actor, id: string, raw: unknown) {
 /** AI-drafted reply for a clinician to edit. Nothing is sent by this function. */
 export async function suggestReply(actor: Actor, threadId: string) {
   authorize(actor, "messages:staff");
+  mustBeIds(threadId);
   authorize(actor, "ai:use");
   if (!can(actor, "clinical:read")) throw forbidden();
   const thread = await db.messageThread.findUnique({ where: { id: threadId }, include: { messages: { orderBy: { createdAt: "asc" }, take: 20 }, patient: true } });

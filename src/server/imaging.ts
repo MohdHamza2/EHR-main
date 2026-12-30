@@ -2,7 +2,7 @@
 // the patient, viewed by clinicians and reported by a physician. An AI draft is optional, off unless an image model is
 // configured, and never becomes a report without a physician editing and signing it.
 import { z } from "zod";
-import { textId } from "@/lib/bound";
+import { mustBeIds, textId } from "@/lib/bound";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { audit } from "@/lib/audit";
@@ -31,6 +31,7 @@ const DICOM_MODALITY: Record<string, keyof typeof MODALITIES> = { CR: "XR", DX: 
  */
 export async function uploadDicom(actor: Actor, patientId: string, raw: unknown, files: { size: number; arrayBuffer(): Promise<ArrayBuffer> }[]) {
   authorize(actor, "imaging:write");
+  mustBeIds(patientId);
   const { confirmed } = z.object({ confirmed: z.preprocess((v) => v === "on" || v === true, z.boolean()) }).parse(raw);
   const chosen = files.filter((f) => f.size > 0);
   if (chosen.length < 1) throw new AppError("Choose the DICOM files of one study.", 400);
@@ -137,6 +138,7 @@ const studyInput = z.object({
 
 export async function uploadStudy(actor: Actor, patientId: string, raw: unknown, files: { size: number; arrayBuffer(): Promise<ArrayBuffer> }[]) {
   authorize(actor, "imaging:write");
+  mustBeIds(patientId);
   const i = studyInput.parse(raw);
   const chosen = files.filter((f) => f.size > 0);
   if (chosen.length < 1 || chosen.length > MAX_IMAGES) throw new AppError(`Choose 1 to ${MAX_IMAGES} images.`, 400);
@@ -156,6 +158,7 @@ export async function uploadStudy(actor: Actor, patientId: string, raw: unknown,
 
 export async function listStudies(actor: Actor, patientId: string) {
   authorize(actor, "imaging:read");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   await audit(actor, { type: "read", action: "imaging.view", resourceType: "ImagingStudy", patientId });
   return db.imagingStudy.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { performedAt: "desc" }, take: 30, include: { images: { select: { id: true }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }] } } });
@@ -181,6 +184,7 @@ function seriesViewed(actor: Actor, studyId: string, patientId: string) {
 
 export async function imageBytes(actor: Actor, imageId: string) {
   authorize(actor, "imaging:read");
+  mustBeIds(imageId);
   const img = await db.imagingImage.findFirst({ where: { id: imageId, study: { patient: { deletedAt: null } } }, select: { mime: true, bytes: true, study: { select: { id: true, patientId: true } } } });
   if (!img) throw notFound("Image not found.");
   await assertChartAccess(actor, img.study.patientId);
@@ -192,6 +196,7 @@ export async function imageBytes(actor: Actor, imageId: string) {
 /** A picture filed against the wrong patient can be removed until it has been reported. */
 export async function removeStudy(actor: Actor, id: string) {
   authorize(actor, "imaging:write");
+  mustBeIds(id);
   const study = await db.imagingStudy.findUnique({ where: { id }, select: { patientId: true, status: true } });
   if (!study) throw notFound("Study not found.");
   await assertChartAccess(actor, study.patientId);
@@ -225,6 +230,7 @@ export const visionModel = () => env().AI_VISION_MODEL || null;
 /** Ask the image model for a first description. Returns null when the model is unavailable. The study is marked so the signed report says a draft was used. */
 export async function draftImagingReport(actor: Actor, id: string) {
   authorize(actor, "imaging:report");
+  mustBeIds(id);
   authorize(actor, "ai:use");
   if (!visionModel()) throw new AppError("No image model is configured for this clinic (AI_VISION_MODEL). Write the report directly.", 400);
   const study = await db.imagingStudy.findFirst({ where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } }, include: { images: { orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }], select: { id: true } } } });

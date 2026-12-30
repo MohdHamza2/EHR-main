@@ -6,10 +6,12 @@ import { env } from "@/lib/env";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
 import { aiIsLocal, aiStatus } from "@/lib/ai/gateway";
+import { mustBeIds } from "@/lib/bound";
 
 /** The clinician who asked for a draft says whether it was right. Only the person who ran it can rate it. */
 export async function rateDraft(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "ai:use");
+  mustBeIds(id);
   const i = z.object({ rating: z.enum(["useful", "wrong"]), note: z.string().trim().max(300).optional().transform((v) => v || undefined) }).parse(raw);
   const { count } = await db.aiInteraction.updateMany({ where: { id, userId: actor.id }, data: { rating: i.rating, ratingNote: i.note, ratedAt: new Date() } });
   if (!count) throw new AppError("That draft cannot be rated from this account.", 404);

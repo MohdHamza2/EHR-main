@@ -7,6 +7,7 @@ import { can, type Actor } from "@/lib/auth/session";
 import { AppError, forbidden } from "@/lib/errors";
 import { ingredients, recognised } from "@/lib/clinical/medSafety";
 import { alertClass, highAlert } from "@/lib/clinical/nursing";
+import { mustBeIds } from "@/lib/bound";
 
 type Client = Prisma.TransactionClient | typeof db;
 export interface Prescribed { medicationDisplay: string; dosageInstruction: string | null; route: string | null; genericName: string | null; highAlert: boolean | null }
@@ -82,6 +83,7 @@ export async function saveMedicineName(actor: Actor, raw: unknown) {
 }
 
 export async function removeMedicineName(actor: Actor, id: string) {
+  mustBeIds(id);
   mayKeep(actor);
   const row = await db.medicineName.delete({ where: { id } }).catch(() => null);
   if (row) await audit(actor, { type: "delete", action: "formulary.remove", resourceType: "MedicineName", resourceId: id, detail: `${row.name} = ${row.generic}${row.highAlert ? "; high-alert" : ""}` });

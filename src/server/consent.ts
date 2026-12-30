@@ -5,6 +5,7 @@ import { authorize, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { CONSENT_METHODS, MESSAGE_CHANNELS, MESSAGE_NOTICE, mobileDigits, type MessageChannel } from "@/lib/patient-messages";
 import { ageOn } from "@/server/chart";
+import { mustBeIds } from "@/lib/bound";
 
 const channel = z.enum(["SMS", "WHATSAPP"]), answer = z.enum(["yes", "no"], { message: "Choose the patient's answer" });
 const staffInput = z.object({ channel, answer, method: z.enum(["IN_PERSON", "PHONE"]), givenBy: z.string().trim().max(120).optional().transform((v) => v || undefined) });
@@ -46,6 +47,7 @@ async function decide(actor: Actor, patientId: string, d: Decision) {
 /** The desk records what the patient, or the parent of a child, said about reminders on one channel. */
 export async function recordMessageConsent(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "patients:write");
+  mustBeIds(patientId);
   const i = staffInput.parse(raw);
   return decide(actor, patientId, { channel: i.channel, granted: i.answer === "yes", method: i.method, givenBy: i.givenBy });
 }

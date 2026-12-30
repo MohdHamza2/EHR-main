@@ -19,6 +19,7 @@ import { closes, needsNote, PROGRESS, PROGRESS_SHORT, reviewDue, REVIEW_EVERY, R
 import { assertChartAccess } from "./access";
 import { chartFacts, chartForTask, toScoreInput } from "./chart";
 import { safetyContext } from "./clinical";
+import { mustBeIds } from "@/lib/bound";
 
 const DAY = 24 * 3600 * 1000;
 export const DOSE_STATUS = { GIVEN: "Given", HELD: "Held", REFUSED: "Refused by patient" } as const;
@@ -79,6 +80,7 @@ const liveSince = (now: Date) => new Date(now.getTime() - CHECK_VALID_MINUTES * 
 /** Everything the stay page shows a nurse: each prescribed medicine with where its next dose stands, the last doses, and the fluid chart. */
 export async function nursingChart(actor: Actor, stayId: string) {
   authorize(actor, "inpatient:read");
+  mustBeIds(stayId);
   const stay = await stayOf(actor, stayId);
   const now = new Date();
   const [meds, doses, fluids, weight, ctx, handovers, plan] = await Promise.all([
@@ -139,6 +141,7 @@ const clock = (d: Date) => d.toLocaleString("en-IN", { weekday: "short", day: "n
  */
 export async function recordDose(actor: Actor, stayId: string, medicationRequestId: string, raw: unknown) {
   authorize(actor, "meds:administer");
+  mustBeIds(stayId, medicationRequestId);
   const i = doseInput.parse(raw);
   const stay = await stayOf(actor, stayId);
   if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so doses can no longer be recorded on it.", 409);
@@ -215,6 +218,7 @@ export async function recordDose(actor: Actor, stayId: string, medicationRequest
 /** Ask for a second person's independent check of a high-alert medicine. Asking twice returns the request already open. */
 export async function requestDoseCheck(actor: Actor, stayId: string, medicationRequestId: string) {
   authorize(actor, "meds:administer");
+  mustBeIds(stayId, medicationRequestId);
   const stay = await stayOf(actor, stayId);
   if (stay.status !== "ADMITTED") throw new AppError("This stay has ended.", 409);
   const med = await db.medicationRequest.findFirst({ where: { id: medicationRequestId, patientId: stay.patientId, status: "ACTIVE" }, select: MED });
@@ -237,6 +241,7 @@ export async function requestDoseCheck(actor: Actor, stayId: string, medicationR
 /** The second person confirms, from their own sign-in, that they checked the medicine, dose, route and patient themselves. Never the person who asked. */
 export async function confirmDoseCheck(actor: Actor, id: string) {
   authorize(actor, "meds:administer");
+  mustBeIds(id);
   const check = await db.doseCheck.findUnique({ where: { id } });
   if (!check) throw notFound("Request not found.");
   const stay = await stayOf(actor, check.admissionId);
@@ -255,6 +260,7 @@ const fluidInput = z.object({
 
 export async function recordFluid(actor: Actor, stayId: string, raw: unknown) {
   authorize(actor, "clinical:write");
+  mustBeIds(stayId);
   authorize(actor, "inpatient:read");
   const i = fluidInput.parse(raw);
   const stay = await stayOf(actor, stayId);
@@ -269,6 +275,7 @@ export async function recordFluid(actor: Actor, stayId: string, raw: unknown) {
 /** Take back a line charted by mistake. Only the person who charted it, and only while the stay is open. */
 export async function removeFluid(actor: Actor, id: string) {
   authorize(actor, "clinical:write");
+  mustBeIds(id);
   const row = await db.fluidEntry.findUnique({ where: { id }, select: { admissionId: true, recordedById: true, route: true, volumeMl: true, at: true } });
   if (!row) throw notFound("Entry not found.");
   const stay = await stayOf(actor, row.admissionId);
@@ -300,6 +307,7 @@ const needInput = z.object({
 /** Add a need to the care plan of a stay. The words are the nurse's; the system only keeps them and says when a review is due. */
 export async function addCareNeed(actor: Actor, stayId: string, raw: unknown) {
   authorize(actor, "clinical:write");
+  mustBeIds(stayId);
   authorize(actor, "inpatient:read");
   const i = needInput.parse(raw);
   const stay = await stayOf(actor, stayId);
@@ -322,6 +330,7 @@ const reviewInput = z.object({ progress: z.enum(Object.keys(PROGRESS) as [Progre
 /** Look at a need again: is it better, the same or worse, or is it finished. Closing a need is a review like any other, so the last word on it is kept. */
 export async function reviewCareNeed(actor: Actor, itemId: string, raw: unknown) {
   authorize(actor, "clinical:write");
+  mustBeIds(itemId);
   authorize(actor, "inpatient:read");
   const i = reviewInput.parse(raw);
   if (needsNote(i.progress) && !i.note) throw new AppError(i.progress === "WORSE" ? "Say in a few words what is worse, and who has been told." : "Say in a few words why this need is closed before its aim was met.", 400);
@@ -347,6 +356,7 @@ const handoverInput = z.object({ handover: z.string().trim().min(20, "Write the 
 /** Save the handover for the next shift. It is the nurse's own note: an AI draft only fills the box. */
 export async function saveHandover(actor: Actor, stayId: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
+  mustBeIds(stayId);
   const i = handoverInput.parse(raw);
   const stay = await stayOf(actor, stayId);
   if (stay.status !== "ADMITTED") throw new AppError("This stay has ended, so there is no next shift to hand over to.", 409);
@@ -360,6 +370,7 @@ const STATE_WORDS = { due: "a dose is due now", overdue: "a dose is overdue", "n
 /** An AI first draft of the handover, built only from the stay, the latest observations, the medicines round, the fluid chart and the chart facts. */
 export async function draftHandover(actor: Actor, stayId: string) {
   authorize(actor, "inpatient:manage");
+  mustBeIds(stayId);
   authorize(actor, "ai:use");
   const stay = await stayOf(actor, stayId);
   if (stay.status !== "ADMITTED") throw new AppError("This stay has ended.", 409);

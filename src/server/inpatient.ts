@@ -2,7 +2,7 @@
 // A bed is "occupied" only because an open admission points at it; nothing stores that separately, so the
 // board cannot disagree with the stays. The database refuses a second open stay for one patient or one bed.
 import { z } from "zod";
-import { textId } from "@/lib/bound";
+import { mustBeIds, textId } from "@/lib/bound";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
@@ -38,6 +38,7 @@ export async function createWard(actor: Actor, raw: unknown) {
 
 export async function addBeds(actor: Actor, wardId: string, raw: unknown) {
   authorize(actor, "wards:manage");
+  mustBeIds(wardId);
   const { count } = z.object({ count: z.coerce.number().int().min(1).max(30) }).parse(raw);
   const ward = await db.ward.findUnique({ where: { id: wardId }, include: { beds: { select: { label: true } } } });
   if (!ward) throw notFound("Ward not found.");
@@ -67,6 +68,7 @@ export async function rosterChoices(actor: Actor) {
  */
 export async function addToRoster(actor: Actor, wardId: string, raw: unknown) {
   authorize(actor, "wards:manage");
+  mustBeIds(wardId);
   const { userId } = z.object({ userId: z.string().min(1, "Choose a nurse") }).parse(raw);
   const ward = await db.ward.findUnique({ where: { id: wardId }, select: { name: true } });
   if (!ward) throw notFound("Ward not found.");
@@ -79,6 +81,7 @@ export async function addToRoster(actor: Actor, wardId: string, raw: unknown) {
 
 export async function removeFromRoster(actor: Actor, wardId: string, entryId: string) {
   authorize(actor, "wards:manage");
+  mustBeIds(wardId, entryId);
   const entry = await db.wardStaff.findFirst({ where: { id: z.string().parse(entryId), wardId }, select: { id: true, user: { select: { name: true } }, ward: { select: { name: true } } } });
   if (!entry) throw notFound("That name is no longer on the roster.");
   await db.wardStaff.deleteMany({ where: { id: entry.id } });
@@ -147,6 +150,7 @@ export async function attendingChoices(actor: Actor) {
 
 export async function admit(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId); // a restricted record needs a stated reason before anything is written to it
   const { attendingId: chosen, ...i } = admitInput.parse(raw);
   // the attending by account: the physician chosen, or, as before, whoever admits when no name was given. So a stay made here always stores an account, and only a name sent in words is matched by name.
@@ -172,6 +176,7 @@ const openStay = (id: string) => db.admission.findFirst({ where: { id, status: "
 // shortcut: a nurse who opened the chart with a reason may move the patient, also into her own ward, and is then on its team for the stay. It is audited and the patient sees both steps; refuse it (as setAttending does) if a clinic wants moves made by the sending ward only.
 export async function transfer(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
+  mustBeIds(id);
   const i = z.object({ bedId: z.string().min(1, "Choose a bed"), reason: optional(200) }).parse(raw);
   const stay = await openStay(id);
   if (!stay) throw new AppError("This stay has ended or does not exist.", 409);
@@ -203,6 +208,7 @@ const dischargeInput = z.object({
 /** End the stay. The summary is the physician's: an AI draft only fills the box, and discharging is what signs it. */
 export async function discharge(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "inpatient:discharge");
+  mustBeIds(id);
   const i = dischargeInput.parse(raw);
   const stay = await openStay(id);
   if (!stay) throw new AppError("This stay has already ended.", 409);
@@ -232,6 +238,7 @@ export async function discharge(actor: Actor, id: string, raw: unknown) {
  */
 export async function setAttending(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
+  mustBeIds(id);
   const { attendingId } = z.object({ attendingId: z.string().min(1, "Choose the attending physician") }).parse(raw);
   const stay = await openStay(id);
   if (!stay) throw new AppError("This stay has ended or does not exist.", 409);
@@ -252,6 +259,7 @@ export async function setAttending(actor: Actor, id: string, raw: unknown) {
 /** Whose stay this is, so the page can send a reader who must first give a reason to the right chart. */
 export async function stayPatient(actor: Actor, id: string) {
   authorize(actor, "inpatient:read");
+  mustBeIds(id);
   const stay = await db.admission.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true } });
   if (!stay) throw notFound("Stay not found.");
   await audit(actor, { type: "read", action: "inpatient.stay.locate", resourceType: "Admission", resourceId: id, patientId: stay.patientId });
@@ -261,6 +269,7 @@ export async function stayPatient(actor: Actor, id: string) {
 /** One stay with its moves, for the stay page and the printed summary. */
 export async function getStay(actor: Actor, id: string) {
   authorize(actor, "inpatient:read");
+  mustBeIds(id);
   const stay = await db.admission.findFirst({
     where: { id, patient: { deletedAt: null } },
     include: { bed: { include: { ward: true } }, transfers: { orderBy: { movedAt: "asc" } }, patient: { select: { id: true, firstName: true, lastName: true, mrn: true, dateOfBirth: true, gender: true } } },
@@ -274,6 +283,7 @@ export async function getStay(actor: Actor, id: string) {
 /** A patient's stays, newest first, for the chart. */
 export async function staysOf(actor: Actor, patientId: string) {
   authorize(actor, "inpatient:read");
+  mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   return db.admission.findMany({ where: { patientId }, orderBy: { admittedAt: "desc" }, take: 20, include: { bed: { include: { ward: { select: { name: true } } } } } });
 }
@@ -281,6 +291,7 @@ export async function staysOf(actor: Actor, patientId: string) {
 /** Facts a discharge summary may use: the chart, the stay, and the notes written during it. */
 export async function draftDischargeSummary(actor: Actor, id: string) {
   authorize(actor, "inpatient:discharge");
+  mustBeIds(id);
   authorize(actor, "ai:use");
   const stay = await openStay(id);
   if (!stay) throw new AppError("This stay has already ended.", 409);
@@ -337,6 +348,7 @@ export async function withdrawStay(actor: Actor, id: string, raw: unknown) {
 
 /** The stay as an HL7 v2 message for another system: cancelled (A11) once withdrawn, discharge (A03) once discharged, otherwise the last bed move (A02) or the admission (A01). */
 export async function adtMessage(actor: Actor, id: string) {
+  mustBeIds(id);
   const stay = await getStay(actor, id);
   const move = stay.status === "ADMITTED" ? stay.transfers.at(-1) : undefined;
   const event = stay.status === "WITHDRAWN" ? "A11" : stay.status === "DISCHARGED" ? "A03" : move ? "A02" : "A01";

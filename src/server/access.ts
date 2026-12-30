@@ -6,7 +6,7 @@
 // the patient's care team; anyone else states a reason in the same way. The team is worked out from the record, so
 // nobody keeps a list for it to work: see onTeams. A name can also be added by hand.
 import { z } from "zod";
-import { textId } from "@/lib/bound";
+import { mustBeIds, textId } from "@/lib/bound";
 import { ANAESTHETIST_AHEAD_DAYS, ANAESTHETIST_DAYS, OPEN_DAYS, SURGEON_DAYS } from "@/lib/theatre";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -93,6 +93,7 @@ export const outsideTeam = async (actor: Actor, patientId: string) => teamOnly(a
  * care-team access), or they have stated a reason in the last few hours. Call before reading clinical data by patient id.
  */
 export async function assertChartAccess(actor: Actor, patientId: string): Promise<void> {
+  mustBeIds(patientId);
   const p = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { restricted: true } });
   if (!p || (!p.restricted && !(await outsideTeam(actor, patientId)))) return;
   const grant = await db.chartAccessGrant.findFirst({ where: { patientId, userId: actor.id, expiresAt: { gt: new Date() } }, select: { id: true } });
@@ -101,6 +102,7 @@ export async function assertChartAccess(actor: Actor, patientId: string): Promis
 
 /** New care is not started for a patient whose death two people have confirmed: it is nearly always the wrong record chosen. */
 export async function assertNotDied(patientId: string, what: string): Promise<void> {
+  mustBeIds(patientId);
   if (await db.patient.count({ where: { id: patientId, dateOfDeath: { not: null } } }))
     throw new AppError(`This patient is recorded as having died, so ${what}. If that is wrong, ask for a correction on the patient's record.`, 409);
 }
@@ -119,6 +121,7 @@ export async function closedRecords(actor: Actor, patientIds: string[]): Promise
 
 export async function breakGlass(actor: Actor, patientId: string, raw: unknown) {
   authorize(actor, "clinical:read");
+  mustBeIds(patientId);
   const { reason } = z.object({ reason: z.string().trim().min(10, "Say why you need this record, in a few words").max(300) }).parse(raw);
   const p = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { restricted: true } });
   if (!p || (!p.restricted && !(await outsideTeam(actor, patientId)))) throw notFound("Patient not found."); // nothing to open with a reason
@@ -154,6 +157,7 @@ const CLINICAL_ROLES = ["PHYSICIAN", "NURSE", "MEDICAL_ASSISTANT"] as const;
 /** The care team as the chart shows it: the names added by hand, why the reader is on it, and who could be added. Null when the clinic does not use care-team access. */
 export async function careTeam(actor: Actor, patientId: string) {
   authorize(actor, "clinical:read");
+  mustBeIds(patientId);
   if (!env().CARE_TEAM_ACCESS) return null;
   await assertChartAccess(actor, patientId);
   const members = await db.careTeamMember.findMany({ where: { patientId }, orderBy: { addedAt: "asc" }, select: { id: true, userId: true, addedByName: true, addedAt: true, user: { select: { name: true, role: true, isActive: true } } } });
@@ -174,6 +178,7 @@ async function assertOnTeam(actor: Actor, patientId: string) {
 
 /** Name a person on the care team. They then open this chart without stating a reason; the patient sees that they were added, and by whom. */
 export async function addToCareTeam(actor: Actor, patientId: string, raw: unknown) {
+  mustBeIds(patientId);
   await assertOnTeam(actor, patientId);
   const { userId } = z.object({ userId: z.string().min(1, "Choose a person") }).parse(raw);
   // being on the team for a day (a visit today, a stay on the ward) is not turned into being on it for good by one's own hand
@@ -187,6 +192,7 @@ export async function addToCareTeam(actor: Actor, patientId: string, raw: unknow
 }
 
 export async function removeFromCareTeam(actor: Actor, patientId: string, memberId: string) {
+  mustBeIds(patientId, memberId);
   await assertOnTeam(actor, patientId);
   const member = await db.careTeamMember.findFirst({ where: { id: z.string().parse(memberId), patientId }, select: { id: true, user: { select: { name: true } } } });
   if (!member) throw notFound("That name is no longer on the care team.");
