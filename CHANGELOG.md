@@ -1,8 +1,41 @@
 # Changelog
 
-## Unreleased
+## 1.27.0 (30 December 2026): who is owed a bill
 
-- **A unit test that failed about once in 900 runs is fixed.** The test that an encrypted secret rejects tampering changed the last characters of the stored text, which now and then left the stored bytes as they were, so nothing was detected and GitHub's check on `main` failed after the 1.26.1 merge. It now flips one bit of the stored bytes. No application code changed.
+### Added
+
+- **A list of patients with finished services not yet billed.** From Billing, "Patients with services not yet billed" lists each patient who had a visit, a test, a scan, a hospital stay, a medicine from stock or an operation in the last six months that has not been added to a bill from that bill's "Not yet billed" list. Each row gives how many services, what they come to at the clinic's prices, how many have no price set or are not offered yet, and the date of the oldest. The longest waiting is first, 100 patients to a page.
+- **It never says what the services were,** for any patient, restricted records included: the bill does.
+- **From a row** the desk starts an invoice, or opens the patient's newest draft when there is one.
+- **One patient's invoices.** Each row links to that patient's invoices on the Billing page, to look at before a service is charged again. The page says plainly that a service billed by a typed line, or by one chosen from the price list, still shows on the list, because such a line does not say which service it was for.
+
+### Changed
+
+- **A hospital stay is offered for billing from the day the patient left.** It was counted from the day of admission, so a stay that began over six months ago was never offered, on the list or on the bill.
+- **A stay with no discharge time** is left out instead of breaking the bill's page.
+- **The audit trail** records each view of the list with how many patients were shown, and a view of one patient's invoices with that patient.
+
+### Fixed
+
+- **A unit test that failed about once in 900 runs.** The test that an encrypted secret rejects tampering changed the last characters of the stored text, which now and then left the stored bytes as they were, so nothing was detected and GitHub's check on `main` failed after the 1.26.1 merge. It now flips one bit of the stored bytes. No application code changed. (Merged on its own before this release.)
+
+### Limits
+
+- **A service billed by hand still shows.** A line typed, or chosen from the price list, carries no link to the service, so the list cannot know it was billed. The page says so and links to the patient's invoices.
+- **A service never to be billed** (a free review visit, say) cannot be taken off the list; it leaves when it is six months old.
+- **The list reads every finished service of six months on each view** (a shortcut in `server/billing.ts`); a clinic with tens of thousands of services in that time needs a stored table instead.
+- **The amount** leaves out services with no price and those not offered yet, and counts medicines at the stock's unit price.
+- **No totals, no filter by ward or doctor, no export.**
+
+### Checked
+
+- Lint and types clean; 421 unit tests.
+- Database tests: 140 of 140 on a fresh database (one new: who is listed and in what order, the counts and the amount, the quantity, a service with no price, a restricted record, a draft, the parts of the list, the audit entry, one patient's invoices, a long stay, an archived patient; and one more check in the theatre test for a service not offered yet).
+- Production build, then the browser tests: 47 passed and 1 skipped. The skipped one is the AI note draft, which skips itself when the local model does not answer in time, as it did in these runs; it passed earlier the same day for 1.26.1. The hospital test now finds the patient on the list, opens her invoices, and starts the invoice from her row; the list is in the phone, tablet, desktop and accessibility checks.
+- Access check for every role: 120 of 120 (three new: the list, who cannot open it, one patient's invoices). Dependency audit: 0 known vulnerabilities.
+- Not run again: the upgrade test, Docker and the backup (no database table or deployment file changed).
+- Not proven by a test: that a page stops at 100 patients (the test data has too few).
+- Review: one independent security read (nothing critical or high; two medium points) and a second reader on the fixes (two more points), all fixed; see `docs/SECURITY.md`, thirtieth review.
 
 ## 1.26.1 (30 December 2026): a restricted record's bill says no more than the desk may know
 
