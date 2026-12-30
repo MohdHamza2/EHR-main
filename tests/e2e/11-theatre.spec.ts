@@ -423,4 +423,31 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await asha.goto("/portal/access"); // that the clinic printed it is in her own trail
   await expect(asha.getByText("Opened your implant card to print").first()).toBeVisible();
   await asha.context().close();
+
+  // Version 1.26: the finished operation, its anaesthesia and its implant are offered on the patient's bill
+  const desk = await as(browser, "frontdesk");
+  await desk.goto("/billing?q=Verma");
+  await desk.getByRole("button", { name: "Start invoice" }).click();
+  await desk.waitForURL(/\/billing\/c/);
+  const unbilled = desk.getByRole("region", { name: "Not yet billed" });
+  const operation = unbilled.getByRole("listitem").filter({ hasText: "Operation: Fixation of a fractured ankle" });
+  await expect(operation).toContainText("₹15,000.00 · price code OT");
+  await expect(unbilled.getByRole("listitem").filter({ hasText: "Anaesthesia: local" })).toContainText("₹800.00 · price code ANAES-LOCAL");
+  // no price is set for the implant's device identifier: the desk is told the price code, and may type a price to add it once
+  const implant = unbilled.getByRole("listitem").filter({ hasText: "Implant: Titanium plate, 6 holes (Plateco)" });
+  await expect(implant).toContainText("price code IMP-09506000134352");
+  await expect(implant.getByRole("button", { name: "Add", exact: true })).toHaveCount(0);
+  await expect(unbilled).not.toContainText("Excision of a lipoma"); // called off on the table: not charged here
+  await expect(unbilled).not.toContainText("Release of a trigger finger");
+  await operation.getByRole("button", { name: "Add" }).click();
+  await expect(desk.getByRole("table")).toContainText("Operation: Fixation of a fractured ankle");
+  await expect(unbilled.getByRole("listitem").filter({ hasText: "Operation: Fixation of a fractured ankle" })).toHaveCount(0);
+  await implant.getByLabel("Its price (₹)").fill("4200");
+  await implant.getByRole("button", { name: "Add at this price" }).click();
+  await expect(desk.getByRole("table")).toContainText("Implant: Titanium plate, 6 holes (Plateco)");
+  await expect(desk.getByRole("row", { name: /Total/ })).toContainText("₹19,200.00");
+  await expect(unbilled.getByRole("listitem").filter({ hasText: "Implant: Titanium plate" })).toHaveCount(0);
+  await desk.screenshot({ path: "test-results/evidence/invoice-operation.png", fullPage: true });
+  expect(await quality(desk)).toEqual({ serious: [], overflow: 0 });
+  await desk.context().close();
 });

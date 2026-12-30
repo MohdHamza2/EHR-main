@@ -7,7 +7,9 @@ import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, forbidden, notFound } from "@/lib/errors";
 import { stayDays } from "@/lib/clinical/scores";
-import { invoiceBalance, rupees, toPaise } from "@/lib/money";
+import { invoiceBalance, invoiceNumber, rupees, toPaise } from "@/lib/money";
+import { ANAESTHESIA, needsAnaesthetist, type Anaesthesia } from "@/lib/theatre";
+import { dayOf } from "@/lib/death";
 
 export const CATEGORIES = { CONSULTATION: "Consultation", LAB: "Laboratory", IMAGING: "Imaging", BED: "Bed and ward", PHARMACY: "Pharmacy", PROCEDURE: "Procedure", OTHER: "Other" } as const;
 export const METHODS = { CASH: "Cash", CARD: "Card", UPI: "UPI", INSURANCE: "Insurance", OTHER: "Other" } as const;
@@ -22,7 +24,7 @@ export async function priceList(actor: Actor) {
 }
 
 const priceInput = z.object({
-  code: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9-]{1,29}$/, "Use letters, digits and dashes for the code, for example LAB-HBA1C"),
+  code: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9-]{1,79}$/, "Use letters, digits and dashes for the code (80 at most), for example LAB-HBA1C"),
   name: z.string().trim().min(2, "Name the service").max(100),
   category: z.enum(keys(CATEGORIES)),
   price: amount,
@@ -66,34 +68,70 @@ export async function createInvoice(actor: Actor, patientId: string) {
   return inv;
 }
 
-/** Services this patient has had that are on no invoice yet. Each carries a reference so it can only ever be billed once. */
+type Unbilled = { sourceRef: string; description: string; quantity: number; charge?: { code: string; pricePaise: number }; as?: string; wanted?: string; hold?: string };
+
+/**
+ * Services this patient has had that are on no invoice yet. Each carries a reference so it can only ever be billed once.
+ * Of a restricted record the desk is told that there was an operation, not which: clinicians outside the team are not told either.
+ */
 async function unbilled(patientId: string) {
   const since = new Date(Date.now() - 180 * 86_400_000);
-  const [prices, visits, orders, studies, stays, dispenses] = await Promise.all([
+  const [prices, visits, orders, studies, stays, dispenses, operations] = await Promise.all([
     db.chargeItem.findMany({ where: { isActive: true } }),
     db.appointment.findMany({ where: { patientId, status: "FULFILLED", start: { gte: since } }, select: { id: true, start: true } }),
     db.labOrder.findMany({ where: { patientId, status: "RESULTED", orderedAt: { gte: since } }, select: { id: true, tests: true, orderedAt: true } }),
     db.imagingStudy.findMany({ where: { patientId, performedAt: { gte: since } }, select: { id: true, modality: true, bodyPart: true, performedAt: true } }),
     db.admission.findMany({ where: { patientId, status: "DISCHARGED", admittedAt: { gte: since } }, select: { id: true, admittedAt: true, dischargedAt: true, bed: { select: { ward: { select: { name: true, kind: true } } } } } }),
     db.dispense.findMany({ where: { patientId, dispensedAt: { gte: since }, stockItemId: { not: null }, units: { not: null } }, select: { id: true, units: true, stockItemId: true, medicationRequest: { select: { medicationDisplay: true } } } }),
+    // a finished operation: signed out, so the counts are closed and its implants are on the record. One called off is not charged here.
+    db.operation.findMany({ where: { patientId, status: "DONE", start: { gte: since } }, select: { id: true, procedure: true, anaesthesia: true, start: true, signOutAt: true, anaesthetic: { select: { technique: true, signedAt: true } }, implants: { select: { id: true, description: true, manufacturer: true, deviceId: true, voidedAt: true } } } }),
   ]);
+  const closed = !!(await db.patient.findUnique({ where: { id: patientId }, select: { restricted: true } }))?.restricted;
+  const voided = operations.flatMap((o) => o.implants.filter((m) => m.voidedAt).map((m) => `imp:${m.id}`));
+  const stillBilled = new Map((voided.length ? await db.invoiceLine.findMany({ where: { sourceRef: { in: voided } }, select: { sourceRef: true, invoice: { select: { status: true, seq: true } } } }) : []).map((l) => [l.sourceRef!, l.invoice]));
   const price = (...codes: string[]) => codes.map((c) => prices.find((p) => p.code === c)).find(Boolean);
   const slug = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "");
   const day = (d: Date) => d.toISOString().slice(0, 10);
   const stock = await db.stockItem.findMany({ where: { id: { in: dispenses.map((d) => d.stockItemId!) } }, select: { id: true, unitPricePaise: true } });
-  const items = [
+  const items: Unbilled[] = [
     ...visits.map((v) => ({ sourceRef: `visit:${v.id}`, description: `Consultation on ${day(v.start)}`, quantity: 1, charge: price("CONSULT") })),
     ...orders.flatMap((o) => o.tests.map((t) => ({ sourceRef: `lab:${o.id}:${slug(t)}`, description: `Laboratory: ${t} (${day(o.orderedAt)})`, quantity: 1, charge: price(`LAB-${slug(t)}`, "LAB") }))),
     ...studies.map((s) => ({ sourceRef: `img:${s.id}`, description: `Imaging: ${s.modality} ${s.bodyPart} (${day(s.performedAt)})`, quantity: 1, charge: price(`IMG-${s.modality}`, "IMG") })),
     ...stays.map((s) => ({ sourceRef: `bed:${s.id}`, description: `${s.bed.ward.name}: ${day(s.admittedAt)} to ${day(s.dischargedAt!)}`, quantity: stayDays(s.admittedAt, s.dischargedAt!), charge: price(`BED-${s.bed.ward.kind}`, "BED") })),
     ...dispenses.map((d) => ({ sourceRef: `rx:${d.id}`, description: `Medicine: ${d.medicationRequest.medicationDisplay}`, quantity: d.units!, charge: { code: "PHARMACY", pricePaise: stock.find((s) => s.id === d.stockItemId)?.unitPricePaise ?? 0 } })),
+    ...operations.flatMap((o) => {
+      const on = dayOf(o.signOutAt ?? o.start), named = slug(o.procedure);
+      const signed = o.anaesthetic?.signedAt ? o.anaesthetic.technique : null;
+      const given = signed || o.anaesthesia; // what the signed anaesthetic record says was given, else what was planned
+      // an anaesthetist's record is expected and not signed yet: what was given is not known, and a bill made now could charge the wrong kind
+      const awaited = !signed && (needsAnaesthetist(o.anaesthesia) || !!o.anaesthetic) ? "the anaesthetic record is not signed yet, so what was given is not known. Ask the anaesthetist to sign it: this is offered once it is signed" : undefined;
+      // correcting an implant means withdrawing it and recording it again: while the withdrawn one is on a bill, the new one would charge the patient twice
+      // shortcut: after a credit note the withdrawn line stays on its issued bill, so the hold stays and the desk types the corrected implant by hand; link a withdrawn implant to the one that replaces it if this happens often
+      const on_ = o.implants.flatMap((m) => (m.voidedAt ? [stillBilled.get(`imp:${m.id}`)] : [])).find(Boolean);
+      const twice = !on_ ? undefined : on_.status === "DRAFT" ? `an implant of this operation was withdrawn and is still on the draft ${invoiceNumber(on_.seq)}. Remove that line there, and this one is offered` : `an implant of this operation was withdrawn after it was billed on ${invoiceNumber(on_.seq)}. Give a credit note for it there; then, if this one is due and is not the same implant charged again, type it as a line below`;
+      return [
+        { sourceRef: `op:${o.id}`, description: closed ? `Operation (${on})` : `Operation: ${o.procedure} (${on})`, quantity: 1, charge: price(...(named ? [`OT-${named}`] : []), "OT"), as: closed ? "OT" : undefined },
+        ...(given === "NONE" ? [] : [{ sourceRef: `an:${o.id}`, description: closed ? `Anaesthesia (${on})` : `Anaesthesia: ${(ANAESTHESIA[given as Anaesthesia] ?? given).toLowerCase()} (${on})`, quantity: 1, charge: price(`ANAES-${given}`, "ANAES"), as: closed ? "ANAES" : undefined, hold: awaited }]),
+        // an implant is priced by its device identifier, which names the product; one with no price is typed by the desk, once
+        ...o.implants.filter((m) => !m.voidedAt).map((m) => ({ sourceRef: `imp:${m.id}`, description: closed ? "Implant" : `Implant: ${m.description} (${m.manufacturer})`, quantity: 1, charge: m.deviceId ? price(`IMP-${m.deviceId}`) : undefined, as: closed ? "IMP" : undefined, wanted: !closed && m.deviceId ? `IMP-${m.deviceId}` : undefined, hold: twice })),
+      ];
+    }),
   ];
   const billed = new Set((await db.invoiceLine.findMany({ where: { sourceRef: { in: items.map((i) => i.sourceRef) } }, select: { sourceRef: true } })).map((l) => l.sourceRef));
-  const open = items.filter((i) => !billed.has(i.sourceRef));
+  const open = items.filter((i) => !billed.has(i.sourceRef)), free = open.filter((i) => !i.hold), priced = (i: Unbilled) => !!i.charge && i.charge.pricePaise > 0;
   return {
-    ready: open.filter((i) => i.charge && i.charge.pricePaise > 0).map((i) => ({ sourceRef: i.sourceRef, description: i.description, quantity: i.quantity, unitPaise: i.charge!.pricePaise, chargeCode: i.charge!.code })),
-    unpriced: open.filter((i) => !i.charge || i.charge.pricePaise <= 0).map((i) => i.description),
+    ready: free.filter(priced).map((i) => ({ sourceRef: i.sourceRef, description: i.description, quantity: i.quantity, unitPaise: i.charge!.pricePaise, chargeCode: i.as ?? i.charge!.code })),
+    unpriced: free.filter((i) => !priced(i)).map((i) => ({ sourceRef: i.sourceRef, description: i.description, quantity: i.quantity, wanted: i.wanted })), // no price on the list: the desk types one, and it is still billed once
+    held: open.filter((i) => i.hold).map((i) => `${i.description}: ${i.hold}`),
   };
+}
+
+/** Lines for an implant since withdrawn from the operation's record: the patient must not pay for one that was never placed. */
+async function withdrawnLines(lines: { description: string; sourceRef: string | null }[]) {
+  const billed = lines.filter((l) => l.sourceRef?.startsWith("imp:"));
+  if (!billed.length) return [];
+  const gone = new Set((await db.operationImplant.findMany({ where: { id: { in: billed.map((l) => l.sourceRef!.slice(4)) }, voidedAt: { not: null } }, select: { id: true } })).map((m) => m.id));
+  return billed.filter((l) => gone.has(l.sourceRef!.slice(4))).map((l) => l.description);
 }
 
 export async function getInvoice(actor: Actor, id: string) {
@@ -101,10 +139,10 @@ export async function getInvoice(actor: Actor, id: string) {
   const inv = await db.invoice.findFirst({ where: { id, patient: { deletedAt: null } }, include: { patient: { select: { ...patientCard.select, dateOfBirth: true } }, lines: { orderBy: { id: "asc" } }, payments: { orderBy: { receivedAt: "asc" } }, adjustments: { orderBy: { seq: "asc" } } } });
   if (!inv) throw notFound("Invoice not found.");
   await audit(actor, { type: "read", action: "billing.invoice.view", resourceType: "Invoice", resourceId: id, patientId: inv.patientId });
-  return { ...inv, suggestions: inv.status === "DRAFT" ? await unbilled(inv.patientId) : { ready: [], unpriced: [] } };
+  return { ...inv, withdrawn: inv.status === "VOID" ? [] : await withdrawnLines(inv.lines), suggestions: inv.status === "DRAFT" ? await unbilled(inv.patientId) : { ready: [], unpriced: [], held: [] } };
 }
 
-const lineInput = z.object({ chargeCode: optional(30), description: optional(160), price: z.preprocess((v) => (v === "" || v == null ? undefined : toPaise(v)), z.number({ error: "Enter an amount such as 250 or 250.50" }).int().positive().optional()), quantity: z.coerce.number().int().min(1, "Quantity must be at least 1").max(999).default(1) });
+const lineInput = z.object({ chargeCode: optional(80), description: optional(160), price: z.preprocess((v) => (v === "" || v == null ? undefined : toPaise(v)), z.number({ error: "Enter an amount such as 250 or 250.50" }).int().positive("The price must be more than zero").optional()), quantity: z.coerce.number().int().min(1, "Quantity must be at least 1").max(999).default(1) });
 
 /** Add one line to a draft, from the price list or typed. `sourceRef` (from the unbilled list) makes the same service unbillable twice. */
 export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?: string) {
@@ -114,9 +152,10 @@ export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?
   if (!inv) throw new AppError("Only a draft invoice can be changed.", 409);
   let line: { description: string; unitPaise: number; chargeCode?: string; quantity: number; sourceRef?: string };
   if (sourceRef) {
-    const s = (await unbilled(inv.patientId)).ready.find((x) => x.sourceRef === sourceRef);
-    if (!s) throw new AppError("That service is already on an invoice, or has no price.", 409);
-    line = s; // the amount comes from the record of what was done, never from the request
+    const offered = await unbilled(inv.patientId), s = offered.ready.find((x) => x.sourceRef === sourceRef), open = offered.unpriced.find((x) => x.sourceRef === sourceRef);
+    if (s) line = s; // the amount comes from the record of what was done, never from the request
+    else if (open && i.price) line = { sourceRef: open.sourceRef, description: open.description, quantity: open.quantity, unitPaise: i.price }; // no price on the list: what and how many come from the record, the price from the desk
+    else throw new AppError(open ? "Type the price for this line." : "That service is already on an invoice, is held back, or has no price.", 409);
   } else if (i.chargeCode) {
     const c = await db.chargeItem.findFirst({ where: { code: i.chargeCode, isActive: true } });
     if (!c) throw new AppError("Choose a service from the price list.", 400);
@@ -126,6 +165,8 @@ export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?
     line = { description: i.description, unitPaise: i.price, quantity: i.quantity };
   }
   const amountPaise = line.unitPaise * line.quantity;
+  if (amountPaise > 2_000_000_000) throw new AppError("That amount is too large for one line.", 400);
+  const typed = !!sourceRef && !line.chargeCode; // offered from the record, priced by the desk
   await db.$transaction([
     db.invoiceLine.create({ data: { invoiceId: id, ...line, amountPaise } }),
     db.invoice.update({ where: { id, status: "DRAFT" }, data: { totalPaise: { increment: amountPaise } } }),
@@ -134,7 +175,7 @@ export async function addLine(actor: Actor, id: string, raw: unknown, sourceRef?
     if (e.code === "P2025") throw new AppError("Only a draft invoice can be changed.", 409);
     throw e;
   });
-  await audit(actor, { type: "update", action: "billing.line.add", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: rupees(amountPaise) }); // not what the line is for: administrators read these details
+  await audit(actor, { type: "update", action: "billing.line.add", resourceType: "Invoice", resourceId: id, patientId: inv.patientId, detail: `${rupees(amountPaise)}${typed ? " (price typed)" : ""}` }); // not what the line is for: administrators read these details
 }
 
 export async function removeLine(actor: Actor, lineId: string) {
@@ -150,6 +191,7 @@ export async function removeLine(actor: Actor, lineId: string) {
 
 export async function issueInvoice(actor: Actor, id: string) {
   authorize(actor, "billing:manage");
+  if ((await withdrawnLines(await db.invoiceLine.findMany({ where: { invoiceId: id, invoice: { status: "DRAFT" } }, select: { description: true, sourceRef: true } }))).length) throw new AppError("A line on this bill is for an implant that was withdrawn from the operation's record. Remove that line before issuing.", 409);
   const { count } = await db.invoice.updateMany({ where: { id, status: "DRAFT", totalPaise: { gt: 0 } }, data: { status: "ISSUED", issuedAt: new Date() } });
   if (!count) throw new AppError("Add at least one line before issuing. An issued invoice cannot be issued again.", 409);
   const inv = await db.invoice.findUniqueOrThrow({ where: { id }, select: { patientId: true, totalPaise: true } });

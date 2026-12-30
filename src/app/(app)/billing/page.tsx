@@ -76,7 +76,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
 
       <section className="panel space-y-3" aria-labelledby="prices">
         <h2 id="prices">Price list</h2>
-        <p className="hint">Services are matched to prices by code: CONSULT for a visit, LAB-&lt;TEST&gt; or LAB for a test, IMG-&lt;XR, CT, MR, US&gt; or IMG for a study, BED-&lt;GENERAL, ICU…&gt; or BED for a day in a ward.</p>
+        <p className="hint">Services are matched to prices by code: CONSULT for a visit, LAB-&lt;TEST&gt; or LAB for a test, IMG-&lt;XR, CT, MR, US&gt; or IMG for a study, BED-&lt;GENERAL, ICU…&gt; or BED for a day in a ward, OT-&lt;OPERATION-NAME&gt; (the name exactly as booked, in capitals, with a dash for each space or other mark) or OT for a finished operation, ANAES-&lt;GENERAL, SPINAL, REGIONAL, LOCAL, SEDATION&gt; or ANAES for its anaesthesia, IMP-&lt;the implant&apos;s 14-digit device identifier&gt; for an implant.</p>
         {prices.length === 0 ? <Empty>No prices yet.{pricing ? "" : " An administrator sets them."}</Empty> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -97,7 +97,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
           <ActionForm action={savePriceAction} submit="Save price">
             <p className="hint">Saving a code that already exists changes its name and price from now on. Issued invoices keep the price they were issued with.</p>
             <div className="grid gap-3 sm:grid-cols-4">
-              <div><label className="label" htmlFor="code">Code</label><input id="code" name="code" required maxLength={30} className="field font-mono" placeholder="LAB-HBA1C" /></div>
+              <div><label className="label" htmlFor="code">Code</label><input id="code" name="code" required maxLength={80} className="field font-mono" placeholder="LAB-HBA1C" /></div>
               <div><label className="label" htmlFor="price-name">Service</label><input id="price-name" name="name" required maxLength={100} className="field" /></div>
               <div><label className="label" htmlFor="category">Type</label><select id="category" name="category" className="field">{Object.entries(CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
               <div><label className="label" htmlFor="price">Price (₹)</label><input id="price" name="price" required inputMode="decimal" className="field" placeholder="250.00" /></div>

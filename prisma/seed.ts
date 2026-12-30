@@ -200,6 +200,7 @@ async function hospitalDemo() {
     price("LAB", "Laboratory test", "LAB", 300), price("LAB-HBA1C", "HbA1c", "LAB", 450), price("LAB-CREATININE", "Creatinine", "LAB", 200),
     price("IMG", "Imaging study", "IMAGING", 1500), price("IMG-XR", "X-ray", "IMAGING", 600), price("IMG-CT", "CT scan", "IMAGING", 4500), price("IMG-MR", "MRI scan", "IMAGING", 7500), price("IMG-US", "Ultrasound", "IMAGING", 1200),
     price("BED-GENERAL", "General ward, per day", "BED", 1800), price("BED-ICU", "Intensive care, per day", "BED", 9000), price("BED", "Ward bed, per day", "BED", 2500),
+    price("OT", "Operation, theatre and surgeon", "PROCEDURE", 15000), price("ANAES", "Anaesthesia", "PROCEDURE", 4000), price("ANAES-LOCAL", "Local anaesthesia", "PROCEDURE", 800),
     price("DRESSING", "Wound dressing", "PROCEDURE", 250),
   ] });
   const inDays = (n: number) => new Date(Date.now() + n * DAY);

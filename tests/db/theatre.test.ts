@@ -9,6 +9,7 @@ import { breakGlass, NOT_SHOWN, onTeams, setRestricted } from "@/server/access";
 import * as deaths from "@/server/deaths";
 import { fhirEverything } from "@/server/fhir";
 import * as portal from "@/server/portal";
+import * as billing from "@/server/billing";
 import * as theatre from "@/server/theatre";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
@@ -972,5 +973,120 @@ describe("the count sheet and the implants of an operation", () => {
       const byLot = (await theatre.implantRegister(cutter, "pl-90")).rows;
       expect(byLot.map((m) => [m.closed, m.serial, m.deviceId, m.description])).toEqual([[true, "PX-1", null, NOT_SHOWN], [true, "PX-2", null, NOT_SHOWN]]);
     } finally { await db.patient.update({ where: { id: p }, data: { restricted: false } }); }
+  });
+});
+
+describe("an operation on the patient's bill", () => {
+  it("offers a finished operation, its anaesthesia as given and each implant once, and never charges a corrected implant twice", async () => {
+    const person = await db.patient.create({ data: { mrn: "SHTHEATRE41", firstName: "Bina", lastName: "Theatretest", dateOfBirth: new Date("1980-01-01"), gender: "FEMALE" } });
+    const desk = who.frontdesk, nurse = who["nurse.priya"], G = "00614141999996";
+    const make = (more: object) => db.operation.create({ data: { patientId: person.id, theatreId: two, procedure: "Repair of inguinal hernia", side: "LEFT", anaesthesia: "SPINAL", surgeonId: fourth.id, surgeonName: fourth.name, start: at(7, -2), minutes: 60, bookedById: nurse.id, bookedByName: "test", ...more } });
+    const begun = { signInAt: new Date(), signInByName: "test", timeOutAt: new Date(), timeOutByName: "test" }, signedOut = { status: "DONE", signOutAt: new Date(), signOutByName: "test" };
+    const sign = (operationId: string, technique: string, signedAt: Date | null = new Date()) => db.anaestheticRecord.create({ data: { operationId, patientId: person.id, technique, authorId: fourth.id, authorName: fourth.name, signedAt } });
+    for (const [code, name, price] of [["OT", "Operation", "15000"], ["ANAES", "Anaesthesia", "4000"], ["ANAES-LOCAL", "Local anaesthesia", "800"]]) await billing.savePrice(who.admin, { code, name, category: "PROCEDURE", price });
+    const o = await make({ status: "IN_THEATRE", ...begun });
+    await make({ start: at(7, 20) }); // booked, still to come
+    await make({ status: "CANCELLED", start: at(9, -3), ...begun, timeOutAt: null, timeOutByName: null, cancelledAt: new Date(), cancelledByName: "test", cancelReason: "Pressure fell after induction" });
+    const implant = (lot: string, more: object = {}) => theatre.recordImplant(nurse, o.id, { description: "Cortical screw", manufacturer: "Plateco", lot, serial: `S-${lot}`, ...more });
+    await implant("BL-1", { description: "Locking plate", deviceId: G });
+    await implant("BL-2");
+    await implant("BL-3", { description: "Washer" });
+    const [plate, screw, washer] = await db.operationImplant.findMany({ where: { operationId: o.id }, orderBy: { lot: "asc" } });
+    const inv = await billing.createInvoice(desk, person.id);
+    const offered = async () => { const s = (await billing.getInvoice(desk, inv.id)).suggestions; return { ready: s.ready.filter((x) => /^(op|an|imp):/.test(x.sourceRef)), unpriced: s.unpriced.map((x) => x.description), held: s.held }; };
+    expect(await offered(), "nothing is charged for an operation under way, still to come or called off").toEqual({ ready: [], unpriced: [], held: [] });
+    for (const actor of [nurse, who["dr.rao"], who.admin]) await expect(billing.getInvoice(actor, inv.id)).rejects.toEqual(status(403));
+
+    // signed out, the anaesthetic record not yet signed: the operation is offered, the anaesthesia waits for what was given
+    await db.operation.update({ where: { id: o.id }, data: signedOut });
+    let s = await offered();
+    expect(s.ready.map((x) => [x.sourceRef, x.unitPaise, x.quantity, x.chargeCode])).toEqual([[`op:${o.id}`, 1_500_000, 1, "OT"]]);
+    expect(s.ready[0].description).toMatch(/^Operation: Repair of inguinal hernia \(\d{4}-\d{2}-\d{2}\)$/);
+    expect(s.held).toEqual([expect.stringMatching(/^Anaesthesia: spinal or epidural \(.*\): the anaesthetic record is not signed yet.*Ask the anaesthetist to sign/)]);
+    expect(s.unpriced, "an implant has no price until the clinic sets one for its device identifier").toEqual(["Implant: Locking plate (Plateco)", "Implant: Cortical screw (Plateco)", "Implant: Washer (Plateco)"]);
+    expect((await billing.getInvoice(desk, inv.id)).suggestions.unpriced.map((x) => x.wanted), "the price code that would price it").toEqual([`IMP-${G}`, undefined, undefined]);
+    await expect(billing.addLine(desk, inv.id, {}, `an:${o.id}`), "what is held back cannot be added").rejects.toEqual(status(409));
+
+    // the clinic prices this operation by name (a code longer than the old 30) and this product by its device identifier; a local was given instead
+    await billing.savePrice(who.admin, { code: "OT-REPAIR-OF-INGUINAL-HERNIA", name: "Hernia repair", category: "PROCEDURE", price: "22000" });
+    await billing.savePrice(who.admin, { code: "OT-LAPAROSCOPIC-REPAIR-OF-BILATERAL-INGUINAL-HERNIA", name: "Bilateral repair", category: "PROCEDURE", price: "40000" });
+    await billing.savePrice(who.admin, { code: `IMP-${G}`, name: "Locking plate", category: "PROCEDURE", price: "9500" });
+    const record = await sign(o.id, "LOCAL", null);
+    expect((await offered()).held, "a draft record is not yet what was given").toHaveLength(1);
+    await db.anaestheticRecord.update({ where: { id: record.id }, data: { signedAt: new Date() } });
+    s = await offered();
+    expect(s.ready.map((x) => [x.sourceRef, x.unitPaise, x.chargeCode])).toEqual([[`op:${o.id}`, 2_200_000, "OT-REPAIR-OF-INGUINAL-HERNIA"], [`an:${o.id}`, 80_000, "ANAES-LOCAL"], [`imp:${plate.id}`, 950_000, `IMP-${G}`]]);
+    expect(s.ready[1].description).toMatch(/^Anaesthesia: local /);
+    expect([s.unpriced, s.held]).toEqual([["Implant: Cortical screw (Plateco)", "Implant: Washer (Plateco)"], []]);
+
+    // of a restricted record the desk learns that there was an operation, not which
+    await db.patient.update({ where: { id: person.id }, data: { restricted: true } });
+    try {
+      s = await offered();
+      expect(s.ready.map((x) => [x.description.replace(/ \(.*/, ""), x.unitPaise, x.chargeCode])).toEqual([["Operation", 2_200_000, "OT"], ["Anaesthesia", 80_000, "ANAES"], ["Implant", 950_000, "IMP"]]);
+      expect(s.unpriced).toEqual(["Implant", "Implant"]);
+      expect(JSON.stringify(await billing.getInvoice(desk, inv.id))).not.toMatch(/hernia|Locking|Plateco|local|0061414/i);
+    } finally { await db.patient.update({ where: { id: person.id }, data: { restricted: false } }); }
+
+    for (const x of s.ready) await billing.addLine(desk, inv.id, { price: "1" }, x.sourceRef); // a typed price does not replace the list's
+    await expect(billing.addLine(desk, inv.id, {}, `op:${o.id}`), "the same operation is not billed twice").rejects.toEqual(status(409));
+    // an implant with no price: the desk types the price, what it is comes from the record, and it is billed once
+    await expect(billing.addLine(desk, inv.id, {}, `imp:${screw.id}`)).rejects.toThrow(/Type the price/);
+    await billing.addLine(desk, inv.id, { price: "350" }, `imp:${screw.id}`);
+    await expect(billing.addLine(desk, inv.id, { price: "350" }, `imp:${screw.id}`)).rejects.toEqual(status(409));
+    const drafted = await billing.getInvoice(desk, inv.id);
+    expect(drafted.totalPaise).toBe(2_200_000 + 80_000 + 950_000 + 35_000);
+    expect(drafted.lines.find((l) => l.sourceRef === `imp:${screw.id}`)).toMatchObject({ description: "Implant: Cortical screw (Plateco)", quantity: 1, unitPaise: 35_000 });
+    expect(await offered()).toEqual({ ready: [], unpriced: ["Implant: Washer (Plateco)"], held: [] });
+    const other = await billing.createInvoice(desk, person.id);
+    await expect(billing.addLine(desk, other.id, {}, `an:${o.id}`), "nor on another bill").rejects.toEqual(status(409));
+
+    // no anaesthesia, planned or signed as given: no anaesthesia line, and nothing waits; an implant withdrawn before billing is not offered
+    const minor = await make({ ...begun, ...signedOut, anaesthesia: "NONE", procedure: "Removal of a skin lesion", start: at(9, -1) });
+    const awake = await make({ ...begun, ...signedOut, anaesthesia: "GENERAL", procedure: "Change of dressing", start: at(11, -1) });
+    await sign(awake.id, "NONE");
+    await theatre.voidImplant(nurse, washer.id, { reason: "Recorded on the wrong patient" });
+    s = await offered();
+    expect([s.ready.map((x) => x.sourceRef).sort(), s.unpriced, s.held]).toEqual([[`op:${awake.id}`, `op:${minor.id}`].sort(), [], []]);
+
+    // an implant withdrawn after it was put on a bill: the desk is told, the draft cannot be issued with it,
+    // and the same implant recorded again with the right lot is not offered while the withdrawn one is on the bill
+    expect((await billing.getInvoice(desk, inv.id)).withdrawn).toEqual([]);
+    await theatre.voidImplant(nurse, plate.id, { reason: "Lot mistyped" });
+    await implant("BL-1A", { description: "Locking plate", deviceId: G });
+    const flagged = await billing.getInvoice(desk, inv.id);
+    expect(flagged.withdrawn).toEqual(["Implant: Locking plate (Plateco)"]);
+    expect(flagged.suggestions.ready.filter((x) => x.sourceRef.startsWith("imp:")), "not charged a second time").toEqual([]);
+    expect(flagged.suggestions.held).toEqual([expect.stringMatching(/^Implant: Locking plate \(Plateco\): an implant of this operation was withdrawn and is still on the draft INV-\d{6}\. Remove that line/)]);
+    await expect(billing.issueInvoice(desk, inv.id)).rejects.toThrow(/withdrawn from the operation's record/);
+    await billing.removeLine(desk, flagged.lines.find((l) => l.sourceRef === `imp:${plate.id}`)!.id);
+    expect((await offered()).ready.map((x) => [x.unitPaise, x.chargeCode]), "the wrong line is off the bill: the corrected implant is offered").toContainEqual([950_000, `IMP-${G}`]);
+    await billing.issueInvoice(desk, inv.id);
+    let issued = await billing.getInvoice(desk, inv.id);
+    expect([issued.status, issued.totalPaise, issued.withdrawn]).toEqual(["ISSUED", 2_200_000 + 80_000 + 35_000, []]);
+    expect((await billing.ownInvoices({ id: "x", name: "Bina", role: "PATIENT", patientId: person.id }))[0].lines.map((l) => l.description.replace(/ \(.*/, ""))).toEqual(["Operation: Repair of inguinal hernia", "Anaesthesia: local", "Implant: Cortical screw"]);
+    // withdrawn after the bill was issued: flagged there for a credit note
+    await theatre.voidImplant(nurse, screw.id, { reason: "Not placed: opened and discarded" });
+    issued = await billing.getInvoice(desk, inv.id);
+    expect(issued.withdrawn).toEqual(["Implant: Cortical screw (Plateco)"]);
+    // on an issued bill the line stays: the operation's other implants are named with that bill's number and what to do
+    expect((await billing.getInvoice(desk, other.id)).suggestions.held).toEqual([expect.stringMatching(new RegExp(`^Implant: Locking plate \\(Plateco\\): an implant of this operation was withdrawn after it was billed on INV-0*${issued.seq}\\. Give a credit note`))]);
+    expect((await db.auditEvent.findMany({ where: { action: "billing.line.add", resourceId: inv.id } })).map((e) => e.outcomeDescription).filter((d) => d?.includes("typed")), "the trail says which price the desk typed").toEqual(["₹350.00 (price typed)"]);
+  });
+
+  it("offers nothing older than six months", async () => {
+    const person = await db.patient.create({ data: { mrn: "SHTHEATRE42", firstName: "Chitra", lastName: "Theatretest", dateOfBirth: new Date("1980-01-01"), gender: "FEMALE" } });
+    await db.operation.create({ data: { patientId: person.id, theatreId: two, procedure: "Repair of inguinal hernia", side: "LEFT", anaesthesia: "LOCAL", surgeonId: fourth.id, surgeonName: fourth.name, start: at(7, -200), minutes: 60, bookedById: who["nurse.priya"].id, bookedByName: "test", status: "DONE", signInAt: at(7, -200), timeOutAt: at(7, -200), signOutAt: at(8, -200) } });
+    const recent = await db.operation.create({ data: { patientId: person.id, theatreId: two, procedure: "Removal of sutures", side: "NONE", anaesthesia: "LOCAL", surgeonId: fourth.id, surgeonName: fourth.name, start: at(7, -100), minutes: 30, bookedById: who["nurse.priya"].id, bookedByName: "test", status: "DONE", signInAt: at(7, -100), timeOutAt: at(7, -100), signOutAt: at(8, -100) } });
+    for (const [code, price] of [["OT", "15000"], ["ANAES-LOCAL", "800"]]) await billing.savePrice(who.admin, { code, name: code, category: "PROCEDURE", price });
+    const inv = await billing.createInvoice(who.frontdesk, person.id);
+    expect((await billing.getInvoice(who.frontdesk, inv.id)).suggestions.ready.map((x) => [x.sourceRef, x.chargeCode])).toEqual([[`op:${recent.id}`, "OT"], [`an:${recent.id}`, "ANAES-LOCAL"]]);
+    // a local planned, and an anaesthetist has begun a record: what was given waits for the signature
+    await db.anaestheticRecord.create({ data: { operationId: recent.id, patientId: person.id, technique: "GENERAL", authorId: fourth.id, authorName: fourth.name } });
+    const waiting = (await billing.getInvoice(who.frontdesk, inv.id)).suggestions;
+    expect([waiting.ready.map((x) => x.sourceRef), waiting.held.length]).toEqual([[`op:${recent.id}`], 1]);
+    // a ward stay or a medicine with no price is typed per unit: the amount is the typed price times the record's quantity
+    await expect(billing.addLine(who.frontdesk, inv.id, { price: "0" }, `an:${recent.id}`)).rejects.toThrow();
+    await expect(billing.addLine(who.frontdesk, inv.id, { description: "Too much", price: "9999999", quantity: 999 })).rejects.toThrow(/too large/);
   });
 });
