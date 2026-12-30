@@ -79,7 +79,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
               <ul className="divide-y text-sm">
                 {inv.suggestions.ready.map((s) => (
                   <li key={s.sourceRef} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <span className="min-w-0 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span>{s.chargeCode && <span className="hint"> · price {s.chargeCode}</span>}</span>
+                    <span className="min-w-0 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""} · <span className="tabular-nums">{rupees(s.unitPaise * s.quantity)}</span>{s.chargeCode && s.chargeCode !== "PHARMACY" && <span className="hint"> · price code {s.chargeCode}</span>}</span>
                     <ActionButton action={addSuggestedLineAction.bind(null, inv.id, s.sourceRef)}>Add</ActionButton>
                   </li>
                 ))}
@@ -91,15 +91,15 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                     {inv.suggestions.unpriced.map((s) => (
                       <li key={s.sourceRef} className="py-2">
                         <ActionForm action={addPricedLineAction.bind(null, inv.id, s.sourceRef)} submit="Add at this price" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
-                          <span className="min-w-0 flex-1 break-words">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""}{s.wanted && <span className="hint"> · price code {s.wanted}</span>}</span>
-                          <div><label className="label" htmlFor={`p-${s.sourceRef}`}>Its price (₹)</label><input id={`p-${s.sourceRef}`} name="price" inputMode="decimal" required maxLength={12} className="field w-32" /></div>
+                          <span className="min-w-0 flex-1 basis-full break-words sm:basis-0">{s.description}{s.quantity > 1 ? ` × ${s.quantity}` : ""}{s.wanted && <span className="hint"> · price code {s.wanted}</span>}</span>
+                          <div><label className="label" htmlFor={`p-${s.sourceRef}`}>{s.quantity > 1 ? "Price for one (₹)" : "Its price (₹)"}</label><input id={`p-${s.sourceRef}`} name="price" inputMode="decimal" required maxLength={12} className="field w-32" aria-describedby={`d-${s.sourceRef}`} /><span id={`d-${s.sourceRef}`} className="sr-only">{s.description}</span></div>
                         </ActionForm>
                       </li>
                     ))}
                   </ul>
                 </div>
               )}
-              {inv.suggestions.held.length > 0 && <Callout tone="amber" title="Held back for now">{inv.suggestions.held.join("; ")}.</Callout>}
+              {inv.suggestions.held.length > 0 && <Callout tone="amber" title="Not offered yet"><ul className="list-disc space-y-1 pl-5">{inv.suggestions.held.map((h) => <li key={h} className="break-words">{h}.</li>)}</ul></Callout>}
             </section>
           )}
           <section className="panel space-y-3" aria-labelledby="add">

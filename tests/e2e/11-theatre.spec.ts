@@ -431,8 +431,8 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await desk.waitForURL(/\/billing\/c/);
   const unbilled = desk.getByRole("region", { name: "Not yet billed" });
   const operation = unbilled.getByRole("listitem").filter({ hasText: "Operation: Fixation of a fractured ankle" });
-  await expect(operation).toContainText("₹15,000.00 · price OT");
-  await expect(unbilled.getByRole("listitem").filter({ hasText: "Anaesthesia: local" })).toContainText("₹800.00 · price ANAES-LOCAL");
+  await expect(operation).toContainText("₹15,000.00 · price code OT");
+  await expect(unbilled.getByRole("listitem").filter({ hasText: "Anaesthesia: local" })).toContainText("₹800.00 · price code ANAES-LOCAL");
   // no price is set for the implant's device identifier: the desk is told the price code, and may type a price to add it once
   const implant = unbilled.getByRole("listitem").filter({ hasText: "Implant: Titanium plate, 6 holes (Plateco)" });
   await expect(implant).toContainText("price code IMP-09506000134352");

@@ -1002,7 +1002,7 @@ describe("an operation on the patient's bill", () => {
     let s = await offered();
     expect(s.ready.map((x) => [x.sourceRef, x.unitPaise, x.quantity, x.chargeCode])).toEqual([[`op:${o.id}`, 1_500_000, 1, "OT"]]);
     expect(s.ready[0].description).toMatch(/^Operation: Repair of inguinal hernia \(\d{4}-\d{2}-\d{2}\)$/);
-    expect(s.held).toEqual([expect.stringMatching(/^Anaesthesia: spinal or epidural \(.*\): the anaesthetic record is not signed yet/)]);
+    expect(s.held).toEqual([expect.stringMatching(/^Anaesthesia: spinal or epidural \(.*\): the anaesthetic record is not signed yet.*Ask the anaesthetist to sign/)]);
     expect(s.unpriced, "an implant has no price until the clinic sets one for its device identifier").toEqual(["Implant: Locking plate (Plateco)", "Implant: Cortical screw (Plateco)", "Implant: Washer (Plateco)"]);
     expect((await billing.getInvoice(desk, inv.id)).suggestions.unpriced.map((x) => x.wanted), "the price code that would price it").toEqual([`IMP-${G}`, undefined, undefined]);
     await expect(billing.addLine(desk, inv.id, {}, `an:${o.id}`), "what is held back cannot be added").rejects.toEqual(status(409));
@@ -1028,7 +1028,7 @@ describe("an operation on the patient's bill", () => {
       expect(JSON.stringify(await billing.getInvoice(desk, inv.id))).not.toMatch(/hernia|Locking|Plateco|local|0061414/i);
     } finally { await db.patient.update({ where: { id: person.id }, data: { restricted: false } }); }
 
-    for (const x of s.ready) await billing.addLine(desk, inv.id, {}, x.sourceRef);
+    for (const x of s.ready) await billing.addLine(desk, inv.id, { price: "1" }, x.sourceRef); // a typed price does not replace the list's
     await expect(billing.addLine(desk, inv.id, {}, `op:${o.id}`), "the same operation is not billed twice").rejects.toEqual(status(409));
     // an implant with no price: the desk types the price, what it is comes from the record, and it is billed once
     await expect(billing.addLine(desk, inv.id, {}, `imp:${screw.id}`)).rejects.toThrow(/Type the price/);
@@ -1057,7 +1057,7 @@ describe("an operation on the patient's bill", () => {
     const flagged = await billing.getInvoice(desk, inv.id);
     expect(flagged.withdrawn).toEqual(["Implant: Locking plate (Plateco)"]);
     expect(flagged.suggestions.ready.filter((x) => x.sourceRef.startsWith("imp:")), "not charged a second time").toEqual([]);
-    expect(flagged.suggestions.held).toEqual([expect.stringMatching(/^Implant: Locking plate \(Plateco\): an implant of this operation was withdrawn after it was put on a bill/)]);
+    expect(flagged.suggestions.held).toEqual([expect.stringMatching(/^Implant: Locking plate \(Plateco\): an implant of this operation was withdrawn and is still on the draft INV-\d{6}\. Remove that line/)]);
     await expect(billing.issueInvoice(desk, inv.id)).rejects.toThrow(/withdrawn from the operation's record/);
     await billing.removeLine(desk, flagged.lines.find((l) => l.sourceRef === `imp:${plate.id}`)!.id);
     expect((await offered()).ready.map((x) => [x.unitPaise, x.chargeCode]), "the wrong line is off the bill: the corrected implant is offered").toContainEqual([950_000, `IMP-${G}`]);
@@ -1069,13 +1069,24 @@ describe("an operation on the patient's bill", () => {
     await theatre.voidImplant(nurse, screw.id, { reason: "Not placed: opened and discarded" });
     issued = await billing.getInvoice(desk, inv.id);
     expect(issued.withdrawn).toEqual(["Implant: Cortical screw (Plateco)"]);
+    // on an issued bill the line stays: the operation's other implants are named with that bill's number and what to do
+    expect((await billing.getInvoice(desk, other.id)).suggestions.held).toEqual([expect.stringMatching(new RegExp(`^Implant: Locking plate \\(Plateco\\): an implant of this operation was withdrawn after it was billed on INV-0*${issued.seq}\\. Give a credit note`))]);
+    expect((await db.auditEvent.findMany({ where: { action: "billing.line.add", resourceId: inv.id } })).map((e) => e.outcomeDescription).filter((d) => d?.includes("typed")), "the trail says which price the desk typed").toEqual(["₹350.00 (price typed)"]);
   });
 
   it("offers nothing older than six months", async () => {
     const person = await db.patient.create({ data: { mrn: "SHTHEATRE42", firstName: "Chitra", lastName: "Theatretest", dateOfBirth: new Date("1980-01-01"), gender: "FEMALE" } });
     await db.operation.create({ data: { patientId: person.id, theatreId: two, procedure: "Repair of inguinal hernia", side: "LEFT", anaesthesia: "LOCAL", surgeonId: fourth.id, surgeonName: fourth.name, start: at(7, -200), minutes: 60, bookedById: who["nurse.priya"].id, bookedByName: "test", status: "DONE", signInAt: at(7, -200), timeOutAt: at(7, -200), signOutAt: at(8, -200) } });
     const recent = await db.operation.create({ data: { patientId: person.id, theatreId: two, procedure: "Removal of sutures", side: "NONE", anaesthesia: "LOCAL", surgeonId: fourth.id, surgeonName: fourth.name, start: at(7, -100), minutes: 30, bookedById: who["nurse.priya"].id, bookedByName: "test", status: "DONE", signInAt: at(7, -100), timeOutAt: at(7, -100), signOutAt: at(8, -100) } });
+    for (const [code, price] of [["OT", "15000"], ["ANAES-LOCAL", "800"]]) await billing.savePrice(who.admin, { code, name: code, category: "PROCEDURE", price });
     const inv = await billing.createInvoice(who.frontdesk, person.id);
     expect((await billing.getInvoice(who.frontdesk, inv.id)).suggestions.ready.map((x) => [x.sourceRef, x.chargeCode])).toEqual([[`op:${recent.id}`, "OT"], [`an:${recent.id}`, "ANAES-LOCAL"]]);
+    // a local planned, and an anaesthetist has begun a record: what was given waits for the signature
+    await db.anaestheticRecord.create({ data: { operationId: recent.id, patientId: person.id, technique: "GENERAL", authorId: fourth.id, authorName: fourth.name } });
+    const waiting = (await billing.getInvoice(who.frontdesk, inv.id)).suggestions;
+    expect([waiting.ready.map((x) => x.sourceRef), waiting.held.length]).toEqual([[`op:${recent.id}`], 1]);
+    // a ward stay or a medicine with no price is typed per unit: the amount is the typed price times the record's quantity
+    await expect(billing.addLine(who.frontdesk, inv.id, { price: "0" }, `an:${recent.id}`)).rejects.toThrow();
+    await expect(billing.addLine(who.frontdesk, inv.id, { description: "Too much", price: "9999999", quantity: 999 })).rejects.toThrow(/too large/);
   });
 });
