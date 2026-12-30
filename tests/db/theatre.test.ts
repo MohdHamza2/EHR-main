@@ -1086,6 +1086,7 @@ describe("an operation on the patient's bill", () => {
     const waiting = (await billing.getInvoice(who.frontdesk, inv.id)).suggestions;
     expect([waiting.ready.map((x) => x.sourceRef), waiting.held.length]).toEqual([[`op:${recent.id}`], 1]);
     expect((await billing.unbilledPatients(who.frontdesk)).patients.find((r) => r.patient.id === person.id), "the list of who is not yet billed counts what waits apart, and leaves it out of the amount").toMatchObject({ count: 2, paise: 1_500_000, waiting: 1 });
+    await expect(billing.waiveService(who.frontdesk, inv.id, `an:${recent.id}`, { reason: "Held back, so not to be marked" }), "a service that is not offered yet cannot be marked as not to be billed").rejects.toEqual(status(409));
     // a ward stay or a medicine with no price is typed per unit: the amount is the typed price times the record's quantity
     await expect(billing.addLine(who.frontdesk, inv.id, { price: "0" }, `an:${recent.id}`)).rejects.toThrow();
     await expect(billing.addLine(who.frontdesk, inv.id, { description: "Too much", price: "9999999", quantity: 999 })).rejects.toThrow(/too large/);

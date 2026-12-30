@@ -477,6 +477,117 @@ describe("pharmacy stock", () => {
       await db.imagingStudy.deleteMany({ where: { id: { in: [scan.id, other.id, old.id] } } });
     }
   });
+
+  it("marks a service as not to be billed with a reason, takes it off both lists, and puts it back", async () => {
+    const desk = who.frontdesk, row = async () => (await billing.unbilledPatients(desk)).patients.find((r) => r.patient.id === pt.arjun);
+    const order = await db.labOrder.create({ data: { patientId: pt.arjun, tests: ["Rare marker"], status: "RESULTED", orderedByName: "Dr Rao", orderedAt: new Date() } });
+    const scan = await db.imagingStudy.create({ data: { patientId: pt.arjun, modality: "OTHER", bodyPart: "Bone density", performedAt: new Date() } });
+    const inv = await billing.createInvoice(desk, pt.arjun), paid = await billing.createInvoice(desk, pt.arjun);
+    const offer = async () => (await billing.getInvoice(desk, inv.id)).suggestions, lab = `lab:${order.id}:0`, img = `img:${scan.id}`, why = "The clinic repeats this at its own cost";
+    const last = async (action: string) => db.auditEvent.findFirstOrThrow({ where: { action }, orderBy: { seq: "desc" } }), number = `INV-${String(inv.seq).padStart(6, "0")}`;
+    const theirs = await db.labOrder.create({ data: { patientId: pt.lakshmi, tests: ["Rare marker"], status: "RESULTED", orderedByName: "Dr Rao", orderedAt: new Date() } });
+    try {
+      const was = (await row())!, test = (await offer()).ready.find((s) => s.sourceRef === lab)!;
+      expect(test.unitPaise).toBe(30_000);
+      // the billing desk only, with a reason, and only what a draft bill offers
+      for (const a of [who.admin, who["dr.rao"], who["nurse.priya"], who.pharmacy]) await expect(billing.waiveService(a, inv.id, lab, { reason: why })).rejects.toEqual(status(403));
+      await expect(billing.waiveService(desk, inv.id, lab, { reason: " no " })).rejects.toThrow(/why it is not to be billed/);
+      await expect(billing.waiveService(desk, inv.id, "lab:nothing:0", { reason: why })).rejects.toEqual(status(409));
+      await expect(billing.waiveService(desk, inv.id, `lab:${order.id}:RARE-MARKER`, { reason: why }), "only the reference the page was handed").rejects.toEqual(status(409));
+      await expect(billing.waiveService(desk, inv.id, `lab:${theirs.id}:0`, { reason: why }), "another patient's test, from this patient's bill").rejects.toEqual(status(409));
+      // a made-up request whose id is not text is refused before anything is saved: it could otherwise save a mark and fail its audit entry
+      const odd = { name: "ZodError" }, voided = await db.invoice.count({ where: { status: "VOID" } }), drafts = await db.invoice.count({ where: { status: "DRAFT" } });
+      await expect(billing.waiveService(desk, { equals: inv.id } as never, lab, { reason: why })).rejects.toMatchObject(odd);
+      await expect(billing.waiveService(desk, inv.id, { equals: lab } as never, { reason: why })).rejects.toMatchObject(odd);
+      // the same for what was there before: "every invoice" is not an invoice to cancel, issue, open, add to or take a payment for
+      await expect(billing.voidInvoice(desk, { not: "" } as never, { reason: "Cancelled by a made-up request" })).rejects.toMatchObject(odd);
+      await expect(billing.issueInvoice(desk, { not: "" } as never)).rejects.toMatchObject(odd);
+      for (const f of [billing.getInvoice, billing.createInvoice, billing.removeLine]) await expect(f(desk, { not: "" } as never)).rejects.toMatchObject(odd);
+      for (const f of [billing.recordPayment, billing.creditInvoice, billing.refundInvoice]) await expect(f(desk, { not: "" } as never, { amount: "1", method: "CASH", reason: "A made-up request" })).rejects.toMatchObject(odd);
+      await expect(billing.addLine(desk, { not: "" } as never, { description: "Dressing", price: "50" })).rejects.toMatchObject(odd);
+      await expect(billing.addLine(desk, inv.id, {}, { not: "" } as never)).rejects.toMatchObject(odd);
+      await expect(billing.retirePrice(who.admin, { not: "" } as never)).rejects.toMatchObject(odd);
+      expect([await db.invoice.count({ where: { status: "VOID" } }), await db.invoice.count({ where: { status: "DRAFT" } }), await db.chargeItem.count({ where: { code: "LAB", isActive: true } })], "nothing was cancelled, issued or retired").toEqual([voided, drafts, 1]);
+      // an archived patient's bill is not a place to mark from
+      await db.patient.update({ where: { id: pt.arjun }, data: { deletedAt: new Date() } });
+      await expect(billing.waiveService(desk, inv.id, lab, { reason: why })).rejects.toEqual(status(409));
+      await db.patient.update({ where: { id: pt.arjun }, data: { deletedAt: null } });
+      expect(await db.billingWaiver.count({ where: { patientId: pt.arjun } })).toBe(0);
+
+      await billing.waiveService(desk, inv.id, lab, { reason: `  ${why} ` });
+      const mark = await db.billingWaiver.findFirstOrThrow({ where: { patientId: pt.arjun } });
+      expect([mark.sourceRef, mark.reason, mark.byName], "kept under the reference a line would carry").toEqual([`lab:${order.id}:RARE-MARKER`, why, desk.name]);
+      let now = await offer();
+      expect(now.ready.some((s) => s.sourceRef === lab)).toBe(false);
+      expect(now.waived).toEqual([{ id: mark.id, reason: why, byName: desk.name, createdAt: mark.createdAt, description: test.description, quantity: 1 }]);
+      expect(await row(), "off the list of patients not yet billed").toMatchObject({ count: was.count - 1, paise: was.paise - 30_000 });
+      const ev = await last("billing.service.waive");
+      expect([ev.outcomeDescription, ev.patientId, ev.resourceType, ev.resourceId], "the bill, what it would have cost and why, not what it was").toEqual([`${number}: ₹300.00 not billed: ${why}`, pt.arjun, "BillingWaiver", mark.id]);
+      expect(await db.auditEvent.count({ where: { action: "billing.service.waive", resourceId: mark.id } }), "one audit entry for the one mark").toBe(1);
+      // the list of everything marked: who, how much, why and who decided, never what
+      const { marked } = await billing.unbilledPatients(desk), mine = marked.recent.filter((m) => m.patient.id === pt.arjun);
+      expect(mine).toEqual([expect.objectContaining({ id: mark.id, paise: 30_000, reason: why, byName: desk.name, patient: expect.objectContaining({ mrn: expect.any(String) }) })]);
+      expect([marked.count >= 1, marked.paise >= 30_000, marked.recent[0].id]).toEqual([true, true, mark.id]);
+      expect(JSON.stringify(marked)).not.toMatch(/rare|marker|lab:|sourceRef|description/i);
+      await expect(billing.unwaiveService(desk, { not: "" } as never), "a made-up request does not take every mark back").rejects.toMatchObject({ name: "ZodError" });
+      expect(await db.billingWaiver.count({ where: { id: mark.id } })).toBe(1);
+      // not twice, and not onto a bill while it is marked
+      await expect(billing.waiveService(desk, inv.id, lab, { reason: why })).rejects.toEqual(status(409));
+      await expect(billing.addLine(desk, inv.id, {}, lab)).rejects.toEqual(status(409));
+      await expect(billing.addLine(desk, inv.id, {}, `lab:${order.id}:RARE-MARKER`)).rejects.toEqual(status(409));
+
+      // a restricted record: the marked service is worded as generally as the offered ones
+      await db.patient.update({ where: { id: pt.arjun }, data: { restricted: true } });
+      expect((await offer()).waived[0].description).toMatch(/^Laboratory test \(/);
+      expect(JSON.stringify((await offer()).waived)).not.toMatch(/rare|marker/i);
+      await db.patient.update({ where: { id: pt.arjun }, data: { restricted: false } });
+
+      // a service with no price can be marked too, and the audit trail says there was none
+      await billing.retirePrice(who.admin, "IMG");
+      expect((await offer()).unpriced.some((s) => s.sourceRef === img)).toBe(true);
+      await billing.waiveService(desk, inv.id, img, { reason: "Done as a favour to a colleague" });
+      expect((await last("billing.service.waive")).outcomeDescription).toBe(`${number}: no price set not billed: Done as a favour to a colleague`);
+      expect((await billing.unbilledPatients(desk)).marked.recent[0], "one with no price adds nothing to the amount").toMatchObject({ paise: 0, reason: "Done as a favour to a colleague" });
+      await billing.savePrice(who.admin, { code: "IMG", name: "Imaging study", category: "IMAGING", price: "1500" });
+      expect((await row())?.count ?? 0).toBe(was.count - 2);
+
+      // taken back by the desk, once: it is offered again
+      for (const a of [who.admin, who["dr.rao"], who["nurse.priya"], who.pharmacy]) await expect(billing.unwaiveService(a, mark.id)).rejects.toEqual(status(403));
+      await billing.unwaiveService(desk, mark.id);
+      await expect(billing.unwaiveService(desk, mark.id)).rejects.toEqual(status(409));
+      await expect(billing.unwaiveService(desk, "nothing")).rejects.toEqual(status(409));
+      now = await offer();
+      expect([now.ready.some((s) => s.sourceRef === lab), now.waived.length]).toEqual([true, 1]);
+      expect(await row()).toMatchObject({ count: was.count - 1, paise: was.paise - 150_000 });
+      const back = await last("billing.service.unwaive");
+      expect([back.outcomeDescription, back.patientId, back.resourceType, back.resourceId], "the same record as the entry that marked it").toEqual([`to be billed after all; the reason had been: ${why}`, pt.arjun, "BillingWaiver", mark.id]);
+
+      // two desks at the same instant, one adding the service to the bill and one marking it: one of them is refused, and it is never both
+      for (let n = 0; n < 6; n++) {
+        const done = await Promise.allSettled([billing.addLine(desk, inv.id, {}, lab), billing.waiveService(desk, inv.id, lab, { reason: why })]);
+        const stored = `lab:${order.id}:RARE-MARKER`, line = await db.invoiceLine.findUnique({ where: { sourceRef: stored } }), both = await db.billingWaiver.findUnique({ where: { sourceRef: stored } });
+        expect([done.filter((d) => d.status === "fulfilled").length, !!line, !!both].join(), `round ${n}`).toMatch(/^1,(true,false|false,true)$/);
+        if (line) await billing.removeLine(desk, line.id);
+        if (both) await billing.unwaiveService(desk, both.id);
+      }
+      // on a bill, a service cannot be marked; and only a draft bill is a place to mark from
+      await billing.addLine(desk, inv.id, {}, lab);
+      await expect(billing.waiveService(desk, inv.id, lab, { reason: why })).rejects.toEqual(status(409));
+      await billing.addLine(desk, paid.id, { description: "Dressing", price: "50" });
+      await billing.issueInvoice(desk, paid.id);
+      await billing.unwaiveService(desk, (await offer()).waived[0].id);
+      await expect(billing.waiveService(desk, paid.id, img, { reason: why })).rejects.toEqual(status(409));
+      expect(await db.billingWaiver.count({ where: { patientId: pt.arjun } })).toBe(0);
+    } finally {
+      await db.patient.update({ where: { id: pt.arjun }, data: { restricted: false, deletedAt: null } });
+      await billing.savePrice(who.admin, { code: "IMG", name: "Imaging study", category: "IMAGING", price: "1500" });
+      await db.billingWaiver.deleteMany({ where: { patientId: pt.arjun } });
+      await db.invoiceLine.deleteMany({ where: { invoiceId: { in: [inv.id, paid.id] } } });
+      await db.invoice.deleteMany({ where: { id: { in: [inv.id, paid.id] } } });
+      await db.labOrder.deleteMany({ where: { id: { in: [order.id, theirs.id] } } });
+      await db.imagingStudy.delete({ where: { id: scan.id } });
+    }
+  });
 });
 
 describe("appointment reminders", () => {

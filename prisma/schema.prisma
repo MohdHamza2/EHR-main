@@ -259,6 +259,7 @@ model Patient {
   operationNotes OperationNote[]
   anaestheticRecords AnaestheticRecord[]
   invoices       Invoice[]
+  billingWaivers BillingWaiver[]
   referrals      Referral[]
 
   @@index([mrn])
@@ -1846,6 +1847,20 @@ model InvoiceLine {
   sourceRef   String? @unique // what was billed, e.g. "lab:<order id>": the same service cannot be billed twice
 
   @@index([invoiceId])
+}
+
+/// A finished service the billing desk marked as not to be billed, with the reason. It carries the reference an invoice
+/// line would carry, so the service leaves the lists of what is still to be billed. Taking the mark back deletes the row; the audit trail keeps both steps.
+model BillingWaiver {
+  id        String   @id @default(cuid())
+  patientId String
+  patient   Patient  @relation(fields: [patientId], references: [id])
+  sourceRef String   @unique
+  reason    String
+  byName    String
+  createdAt DateTime @default(now())
+
+  @@index([patientId])
 }
 
 model Payment {

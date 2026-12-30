@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.28.0 (30 December 2026): not to be billed
+
+### Added
+
+- **A service can be marked as not to be billed, with the reason.** On a patient's draft bill, each service under "Not yet billed" has a "Not to be billed" link. The billing desk types why (a free review visit, a test repeated at the clinic's cost, or one already charged by a typed line) and the service leaves the list. It can no longer be added to a bill until the mark is taken back.
+- **It leaves both lists.** A marked service is not offered on the bill and is not counted on the list of patients not yet billed, which until now kept every such service for six months.
+- **Shown, and reversible.** The bill lists marked services under their own heading with the reason, who marked each and when, and a button "Offer it for billing again".
+- **Everything marked can be looked over.** The "Not yet billed" page has a second list: each service of the last six months the desk decided not to bill, with the patient, the amount at today's prices, the reason, who decided and when, the newest first. Like the first list, it never says what the service was.
+- **The audit trail** records each mark with the bill it was marked from, what the service would have cost and the reason, and each taking back with the reason it had; both entries name the same record. Neither says what the service was. The patient sees both steps in their own access history.
+- **A restricted record's** marked services are worded as generally as its offered ones.
+
+### Fixed
+
+- **A made-up request could act on every invoice at once.** The billing functions took the id a page handed back without checking that it was text. A signed-in billing clerk who hand-crafted a request could have passed a database filter in its place, and so cancelled or issued every invoice, or (an administrator) retired every price, in one step that then failed to write its audit entry. This was so before this release. Every billing function now refuses an id that is not text, before anything is read or changed.
+- **A service can no longer be added to a bill and marked at the same instant.** Adding a line from the record and marking take turns for one patient.
+
+### Limits
+
+- **A mark is made from a draft bill only,** and taken back there. A patient with no draft needs one started first.
+- **A service that is "not offered yet"** (an anaesthetic awaiting its record, an implant whose withdrawn twin is still on a bill) cannot be marked.
+- **The reason is free text** that the administrator reads in the audit trail. The form asks the desk to say why and not which test or treatment; nothing enforces that.
+- **The amount on the list is at today's prices;** the audit entry keeps the amount on the day it was marked. A service with no price shows no amount in either.
+- **Taking a mark back deletes it;** the two audit entries are what remains.
+- **A marked service older than six months,** or one whose implant was withdrawn, is in neither list. The audit entries remain.
+- **Only the billing module's ids are checked.** The other server modules have not been read for the same weakness ([docs/SECURITY.md](docs/SECURITY.md), known limits).
+- **No test was run with the lock removed** to prove that the two-desks test fails without it.
+
+### Checked
+
+- Lint and types clean; 421 unit tests; 141 of 141 database tests on a fresh database (one new, and one more check in the theatre test).
+- A fresh production build; 47 browser tests passed and 1 skipped on it (the AI note draft skips itself when the local model does not answer in time; all 48 passed on the build before the last fixes).
+- Access check 120 of 120 across the eight roles; dependency audit 0 known vulnerabilities.
+- Upgrade test on a copy of the 1.27 data (3,385 rows, none lost or changed); encrypted backup restored cleanly with 38 migrations; Docker with 38 migrations and the new table on an empty database.
+- Two independent reads ([docs/SECURITY.md](docs/SECURITY.md), thirty-first review). Codex was asked; its answer is recorded on the pull request.
+
 ## 1.27.0 (30 December 2026): who is owed a bill
 
 ### Added
