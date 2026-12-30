@@ -562,6 +562,17 @@ One independent security read of the whole change (a finished operation on the p
 - Accepted and written down: after a credit note the withdrawn line stays on its issued bill, so the corrected implant stays "not offered" and is typed by hand, and if that bill is later cancelled it could be offered as well; a restricted record's tests, scans and medicines are still named on its bill, as before this change, and lines added before the record was restricted keep their names; a price by an operation's name tells whoever reads the price list which operation a restricted bill was for; an anaesthetic record nobody signs keeps the anaesthesia off the list.
 - Not read by anyone independent: the changes made after the second reader.
 
+### Twenty-ninth review, version 1.26.1
+
+One independent security read of the whole change (a restricted record's tests, scans, stays and medicines worded generally on its bill), then a second reader on the fixes. Neither ran the tests or a browser. Nothing critical or high.
+
+- Found sound: nothing the desk is given by the invoice, its list, an error, the audit detail or a "not offered" note names the service; the keys, ids and action arguments on the page use the handle (a test's place in its order), not the stored reference with the test's name; nothing can be billed twice, because the stored reference is unchanged and unique, the tests of an order are never changed, and switching the restriction between loading the page and clicking changes only the wording; the patient's own bill pages show the patient their own lines.
+- **Medium, fixed and tested.** The printed bill's server function returned whole invoice lines to the desk, with the stored reference that can name a test. It did not reach the browser, but it was the same exposure the invoice page was trimmed for. It now returns only what is printed.
+- Low, fixed: the hint left out operations, anaesthesia and implants and claimed more than is true of lines already on a bill; the general price code was shown beside a specific price (it is hidden for a restricted record); the medicine line used the UTC day; the browser test could leave the record restricted when a step failed, and the database test left a price and its records behind and overwrote a demonstration price.
+- Found by the second reader, done: an unpriced service of a restricted record gave the desk no way to price it (the page now says to ask the patient's doctor); the hint's wording; a browser step that would also have passed on an unpriced row; a time limit so a failing step leaves time to lift the restriction.
+- Accepted and written down: lines put on a bill before the record was restricted keep their wording; a line the desk types or chooses from the price list is printed as entered; the amount can hint at the service to someone who knows the price list; the line keeps the general price code beside the specific price (a shortcut); the medicine line's local date has no test.
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The death record.** It is the clinic's own note that a patient has died, recorded by one member of staff and confirmed by another on what they were told; nothing checks it against a certificate or a registry. Until the second person acts, reminders have stopped but the portal is open and visits are booked. A clinic with one clinician and no other staff cannot confirm at all. The dates compare by the server's calendar day (`TZ`).
