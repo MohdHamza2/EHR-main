@@ -6,7 +6,8 @@ import { as } from "./helpers";
 test("a made-up request that names every bed instead of one is refused and changes nothing", async ({ browser }) => {
   const nurse = await as(browser, "nurse");
   await nurse.goto("/wards");
-  const free = nurse.getByRole("button", { name: "Take out of service" }), before = await free.count();
+  const free = nurse.getByRole("button", { name: "Take out of service" }), out = nurse.getByRole("button", { name: "Mark ready" });
+  const before = await free.count(), outBefore = await out.count(); // beds left for cleaning by earlier tests are already out
   expect(before, "several beds are free to begin with").toBeGreaterThan(1);
   let sent = "";
   await nurse.route("**/wards", async (route) => {
@@ -24,6 +25,6 @@ test("a made-up request that names every bed instead of one is refused and chang
   await nurse.unroute("**/wards");
   await nurse.reload();
   await expect(free, "every free bed is still in service").toHaveCount(before);
-  await expect(nurse.getByRole("button", { name: "Mark ready" }), "and none was taken out of service").toHaveCount(0);
+  await expect(out, "and none was taken out of service").toHaveCount(outBefore);
   expect(said, "and the nurse is told the request was refused, not that something went wrong").toContain("was not understood");
 });

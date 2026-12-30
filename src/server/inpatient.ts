@@ -2,6 +2,7 @@
 // A bed is "occupied" only because an open admission points at it; nothing stores that separately, so the
 // board cannot disagree with the stays. The database refuses a second open stay for one patient or one bed.
 import { z } from "zod";
+import { textId } from "@/lib/bound";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
@@ -120,6 +121,8 @@ export async function freeBeds(actor: Actor) {
 
 export async function setBedStatus(actor: Actor, bedId: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
+  // checked here too, not only in the action: in this function an object in the id's place would mean every record
+  bedId = textId.parse(bedId);
   const status = z.enum(["AVAILABLE", "CLEANING", "OUT_OF_SERVICE"]).parse(raw);
   const { count } = await db.bed.updateMany({ where: { id: bedId, admissions: { none: { status: "ADMITTED" } } }, data: { status } });
   if (!count) throw new AppError("That bed is occupied or no longer exists.", 409);
@@ -304,6 +307,8 @@ const withdrawInput = z.object({ reason: z.string().trim().min(5, "Say why this 
  */
 export async function withdrawStay(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "inpatient:manage");
+  // checked here too, not only in the action: in this function an object in the id's place would mean every record
+  id = textId.parse(id);
   const i = withdrawInput.parse(raw);
   const stay = await db.admission.findFirst({
     where: { id, patient: { deletedAt: null } },

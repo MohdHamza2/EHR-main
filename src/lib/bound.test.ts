@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { refused } from "./bound";
+import { refused, textId } from "./bound";
 
 describe("what a server action is handed besides the form", () => {
   it("lets text and switches through", () => {
@@ -12,6 +12,11 @@ describe("what a server action is handed besides the form", () => {
     for (const odd of [{ not: "" }, { equals: "cmb1" }, { in: ["a", "b"] }, ["a"], undefined, null, 7, "", "x".repeat(201), new Date(), () => "id"])
       expect(refused("cmb1", odd), JSON.stringify(odd) ?? String(odd)).toEqual({ error: expect.stringContaining("not understood") });
     expect(refused({ not: "" }, "cmb1")).toBeDefined();
+  });
+
+  it("gives server functions the same rule for an id", () => {
+    expect(textId.parse("cmb1x2y3z0000abcd")).toBe("cmb1x2y3z0000abcd");
+    for (const odd of [{ not: "" }, ["a"], undefined, null, 7, true, "", "x".repeat(201)]) expect(textId.safeParse(odd).success, JSON.stringify(odd) ?? String(odd)).toBe(false);
   });
 });
 
@@ -30,10 +35,21 @@ describe("every server action checks what it is handed", () => {
   it("finds every exported action", () => {
     expect(actions.length).toBe(src.match(/^export (?!interface |type )/gm)!.length);
     expect(actions.length).toBeGreaterThan(130);
+    expect(src, "one action to a declaration: a second one after a comma would not be found").not.toMatch(/,\s*\w+ = async\b/);
+    expect(src, "refused is the imported check, not a local stand-in").not.toMatch(/\brefused\s*=|function refused\b/);
+  });
+
+  it("is the only file of server actions", () => {
+    const files = (readdirSync("src", { recursive: true }) as string[]).filter((f) => /\.(ts|tsx)$/.test(f) && !/\.test\.ts$/.test(f)).map((f) => f.replace(/\\/g, "/"));
+    expect(files.length).toBeGreaterThan(100);
+    expect(files.filter((f) => /["']use server["']/.test(readFileSync(`src/${f}`, "utf8")))).toEqual(["app/actions.ts"]);
   });
 
   it("takes only text, switches and the form", () => {
-    for (const a of actions) for (const [name, type] of a.params) if (!form(type)) expect(type, `${a.name}(${name})`).toMatch(/^(string|boolean|"\w+"( \| "\w+")*)$/);
+    for (const a of actions) for (const [name, type] of a.params) {
+      if (!form(type)) expect(type, `${a.name}(${name})`).toMatch(/^(string|boolean|"\w+"( \| "\w+")*)$/);
+      else expect(name, `${a.name}: only the previous answer and the form go unchecked, and neither is an id`).toMatch(/^(_|_prev|prev|fd|form)$/);
+    }
   });
 
   it("passes each id and switch through refused() first", () => {

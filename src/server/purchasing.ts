@@ -1,6 +1,7 @@
 // Pharmacy purchasing: an order to a supplier, and deliveries received against it. Receiving puts the batch on the
 // shelf through the same code as a delivery with no order, so the shelf count and its movements stay one story.
 import { z } from "zod";
+import { textId } from "@/lib/bound";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
@@ -79,6 +80,8 @@ export async function removeOrderLine(actor: Actor, lineId: string) {
 /** Mark a draft as sent. From then its lines are fixed and deliveries can be received against it. */
 export async function sendPurchaseOrder(actor: Actor, id: string) {
   authorize(actor, "stock:manage");
+  // checked here too, not only in the action: in this function an object in the id's place would mean every record
+  id = textId.parse(id);
   await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "PurchaseOrder" WHERE id = ${id} FOR UPDATE`;
     const { count } = await tx.purchaseOrder.updateMany({ where: { id, status: "DRAFT", lines: { some: {} } }, data: { status: "SENT", sentAt: new Date() } });
