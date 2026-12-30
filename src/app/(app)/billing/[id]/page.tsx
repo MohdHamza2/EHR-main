@@ -55,6 +55,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
             </table>
           </div>
         )}
+        {inv.withdrawn.length > 0 && <div className="no-print"><Callout tone="red" title="An implant on this bill was withdrawn from the operation's record">{inv.withdrawn.join("; ")}. {draft ? "Remove the line: the bill cannot be issued with it." : "It was billed before it was withdrawn: give a credit note for it."}</Callout></div>}
         {inv.payments.length > 0 && (
           <div>
             <h2 className="mb-1 text-sm">Payments</h2>
@@ -74,7 +75,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           {(inv.suggestions.ready.length > 0 || inv.suggestions.unpriced.length > 0) && (
             <section className="panel space-y-3" aria-labelledby="unbilled">
               <h2 id="unbilled">Not yet billed</h2>
-              <p className="hint">Services this patient has had in the last six months that are on no invoice. Each can be added once.</p>
+              <p className="hint">Services this patient has had in the last six months that are on no invoice, including a finished operation, its anaesthesia and its implants. Each can be added once.</p>
               <ul className="divide-y text-sm">
                 {inv.suggestions.ready.map((s) => (
                   <li key={s.sourceRef} className="flex flex-wrap items-center justify-between gap-2 py-2">

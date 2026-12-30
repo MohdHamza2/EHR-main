@@ -76,7 +76,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
 
       <section className="panel space-y-3" aria-labelledby="prices">
         <h2 id="prices">Price list</h2>
-        <p className="hint">Services are matched to prices by code: CONSULT for a visit, LAB-&lt;TEST&gt; or LAB for a test, IMG-&lt;XR, CT, MR, US&gt; or IMG for a study, BED-&lt;GENERAL, ICU…&gt; or BED for a day in a ward.</p>
+        <p className="hint">Services are matched to prices by code: CONSULT for a visit, LAB-&lt;TEST&gt; or LAB for a test, IMG-&lt;XR, CT, MR, US&gt; or IMG for a study, BED-&lt;GENERAL, ICU…&gt; or BED for a day in a ward, OT-&lt;OPERATION-NAME&gt; or OT for a finished operation, ANAES-&lt;GENERAL, SPINAL, REGIONAL, LOCAL, SEDATION&gt; or ANAES for its anaesthesia, IMP-&lt;the implant&apos;s 14-digit device identifier&gt; for an implant.</p>
         {prices.length === 0 ? <Empty>No prices yet.{pricing ? "" : " An administrator sets them."}</Empty> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

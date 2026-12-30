@@ -423,4 +423,23 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await asha.goto("/portal/access"); // that the clinic printed it is in her own trail
   await expect(asha.getByText("Opened your implant card to print").first()).toBeVisible();
   await asha.context().close();
+
+  // Version 1.26: the finished operation, its anaesthesia and its implant are offered on the patient's bill
+  const desk = await as(browser, "frontdesk");
+  await desk.goto("/billing?q=Verma");
+  await desk.getByRole("button", { name: "Start invoice" }).click();
+  await desk.waitForURL(/\/billing\/c/);
+  const unbilled = desk.getByRole("region", { name: "Not yet billed" });
+  const operation = unbilled.getByRole("listitem").filter({ hasText: "Operation: Fixation of a fractured ankle" });
+  await expect(operation).toContainText("₹15,000");
+  await expect(unbilled.getByRole("listitem").filter({ hasText: "Anaesthesia: local" })).toContainText("₹800");
+  await expect(unbilled).toContainText("Implant: Titanium plate, 6 holes (Plateco)"); // no price is set for its device identifier, so it is named for the desk to type
+  await expect(unbilled).not.toContainText("Excision of a lipoma"); // called off on the table: not charged here
+  await expect(unbilled).not.toContainText("Release of a trigger finger");
+  await operation.getByRole("button", { name: "Add" }).click();
+  await expect(desk.getByRole("table")).toContainText("Operation: Fixation of a fractured ankle");
+  await expect(unbilled.getByRole("listitem").filter({ hasText: "Operation: Fixation of a fractured ankle" })).toHaveCount(0);
+  await desk.screenshot({ path: "test-results/evidence/invoice-operation.png", fullPage: true });
+  expect(await quality(desk)).toEqual({ serious: [], overflow: 0 });
+  await desk.context().close();
 });
