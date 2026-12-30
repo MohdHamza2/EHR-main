@@ -121,6 +121,7 @@ async function unbilled(patientId: string) {
   const billed = new Set((await db.invoiceLine.findMany({ where: { sourceRef: { in: items.map((i) => i.sourceRef) } }, select: { sourceRef: true } })).map((l) => l.sourceRef));
   const open = items.filter((i) => !billed.has(i.sourceRef)), free = open.filter((i) => !i.hold), priced = (i: Unbilled) => !!i.charge && i.charge.pricePaise > 0;
   const ref = (i: Unbilled) => i.handle ?? i.sourceRef; // what the page hands back to add the line
+  // shortcut: a restricted record's line keeps the general code (LAB, IMG, BED, OT, ANAES, IMP) beside the specific service's price, so income by price code would file it under the general code; keep the specific code where the desk cannot read it if such a report is built
   return {
     general: closed,
     stored: new Map(free.map((i) => [ref(i), i.sourceRef])), // the reference kept on the line: it is what stops a second bill

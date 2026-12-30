@@ -49,6 +49,7 @@ test("a test is ordered, collected and resulted at the bench, and the doctor see
   await doctor.getByRole("button", { name: "Restrict this record" }).click();
   await expect(doctor.getByRole("heading", { name: "Restricted record" })).toBeVisible();
   const desk = await as(browser, "frontdesk");
+  desk.setDefaultTimeout(10_000); // a missing button fails here while there is still time to lift the restriction below
   try {
     await desk.goto("/billing?q=Sharma");
     await desk.getByRole("button", { name: "Start invoice" }).click();
@@ -56,7 +57,7 @@ test("a test is ordered, collected and resulted at the bench, and the doctor see
     const unbilled = desk.getByRole("region", { name: "Not yet billed" });
     await expect(unbilled).toContainText("This record is restricted");
     const test = unbilled.getByRole("listitem").filter({ hasText: "Laboratory test (" }).first();
-    await expect(test).toContainText("₹");
+    await expect(test).toContainText("₹450.00"); // the price of this test, not the general laboratory price
     await expect(unbilled).not.toContainText("price code"); // the general code beside the test's own price would only confuse
     await expect(unbilled).not.toContainText("HbA1c");
     expect(await desk.content(), "the page does not carry the test's name where it is not shown either").not.toContain(`${orderId}:HBA1C`);
