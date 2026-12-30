@@ -13,6 +13,7 @@
 
 - **A test that keeps it so.** A unit test reads the file of server actions and fails when an action takes an id or a switch without checking it first, when a second file of server actions appears, or when the check is replaced by a local stand-in.
 - **A browser test** sends the altered request for a bed and finds no bed changed.
+- **A theatre browser test no longer reloads too early.** It waited for the word "done" after recording the sign out, which the count sheet's own wording also contains, so on a slow run the page was reloaded before the sign out was saved. GitHub's check failed on this once for this release. The test now waits for the sign out itself; no application code is involved.
 
 ### Limits
 
@@ -23,7 +24,7 @@
 ### Checked
 
 - Lint and types clean; 428 unit tests (7 new); 142 of 142 database tests on a fresh database (one new).
-- A fresh production build; 49 of 49 browser tests on it (one new).
+- A fresh production build; 49 of 49 browser tests on it (one new). The theatre test's one-line change after that was run by GitHub's check, not here.
 - Access check 120 of 120 across the eight roles; dependency audit 0 known vulnerabilities.
 - No database table or deployment file changed, so the upgrade test, Docker and the backup were not run again.
 - One independent read of every server module to find what was affected, then one independent security read of the fix: no way past the check found, nothing above low ([docs/SECURITY.md](docs/SECURITY.md), thirty-second review). Codex was asked; its answer is recorded on the pull request.
