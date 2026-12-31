@@ -325,6 +325,19 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await prep.getByRole("button", { name: /Recorded by mistake/ }).click();
   await expect(prep.getByRole("button", { name: /The patient says they have the instructions/ })).toBeVisible();
   await expect(prep).not.toContainText("that the patient said, by phone or in person");
+  // Version 1.37: the front desk records the patient's word on its own page, sees its record there, and takes back its own
+  const clerk = await as(browser, "frontdesk");
+  await clerk.goto(new URL(doctor.url()).pathname);
+  const word = clerk.getByRole("region", { name: "Sheets on how to prepare for an operation" });
+  await word.getByRole("button", { name: /The patient says they have the instructions/ }).click();
+  await expect(word).toContainText(/You recorded on .* that the patient said, by phone or in person, that they have these instructions\./);
+  await expect(word.getByRole("button", { name: /The patient says they have the instructions/ })).toHaveCount(0);
+  await clerk.screenshot({ path: "test-results/evidence/desk-preparation-said.png", fullPage: true });
+  expect(await quality(clerk)).toEqual({ serious: [], overflow: 0 });
+  await word.getByRole("button", { name: /Recorded by mistake/ }).click();
+  await expect(word.getByRole("button", { name: /The patient says they have the instructions/ })).toBeVisible();
+  await expect(word).not.toContainText("You recorded on");
+  await clerk.context().close();
   // Version 1.35: the patient says on the portal that she has read them, and the team sees that on the chart
   const told = await as(browser, "asha");
   await told.goto("/portal/appointments");

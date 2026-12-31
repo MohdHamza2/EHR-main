@@ -728,6 +728,17 @@ Two independent reads: a security read of the feature, then a second reader on t
 - **Accepted.** The system cannot know the patient said it. Three places show that it was recorded: the audit trail with the recorder, the chart, and the patient's own portal. The front desk cannot take back its own wrong record and asks a nurse or physician.
 - Not read by anyone independent: the changes made after the second reader.
 
+### Forty-second review, version 1.37.0
+
+Two independent reads: a security read of the feature, then a second reader on the fixes. Neither ran the tests.
+
+- **What changed.** Taking back a staff record of the patient's word no longer needs `theatre:manage`. Instead the guarded write matches any staff record for `theatre:manage`, and only `preparationReadById = the caller's account` for anyone else, which today is the front desk. `papersOf`, the desk's list, now returns whether the word can be recorded, and a record with its time, the recorder's name and whether it is the reader's own.
+- **Critical, high, medium:** none.
+- **Found sound.** The desk cannot take back a colleague's record, the patient's own press (name and account both empty), or a 1.36 record (no account). `operationOf` still runs first, so a restricted record answers 423 for both the record and the take-back. An actor always has an account id, so the filter cannot fall away. The account id does not leave the server. A closed record still returns no rows. What the desk learns (a colleague's name, that the patient uses the portal) it could already read on the preparation list and the sheet's openers.
+- **Low, fixed.** The page offered the record for a patient recorded as having died, which the server refuses. The refusal read oddly for a nurse. The take-back's question claimed the patient would be "listed again". Tests added: another account at the desk, a record with no account, a restricted record.
+- **No backfill of the account for 1.36 records, on purpose:** names are not unique, so matching by name could give the take-back to the wrong person.
+- **Accepted.** Clerks who share one sign-in are one account. A booked operation whose day has passed leaves the desk's page. The chart's button is not hidden for a patient recorded as having died; the server refuses with the reason.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.
