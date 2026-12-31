@@ -142,7 +142,7 @@ export const PREP_NEEDS = {
   STALE: "The time or the theatre changed after the instructions were written: the theatre team must check them and save them again.",
   PAPER: "A printed sheet may be out of date: see the note on the patient's page.",
   NOT_GIVEN: "The patient has not signed in to the portal since the instructions were written and nobody has said a sheet was handed over: print the sheet and hand it over.",
-  UNCONFIRMED: "The patient has signed in to the portal since the instructions were written but has not said that they have read them: ask them, or hand over the printed sheet.",
+  UNCONFIRMED: "The patient has signed in to the portal since the instructions were written but has not said that they have read them: ask them to press \"I have read this\" on the portal, or print the sheet and hand it over.",
 } as const;
 export type PrepNeed = keyof typeof PREP_NEEDS;
 /**

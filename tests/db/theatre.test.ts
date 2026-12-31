@@ -1590,6 +1590,7 @@ describe("the list of coming operations whose patient still needs how to prepare
     const ona: Actor = { id: account.id, name: account.name, role: "PATIENT", patientId: online.id };
     const shown = async (id: string) => ({ seen: (await row(id)).preparationAt!.toISOString() });
     await expect(theatre.confirmPreparationRead(ona, a1.id, await shown(a1.id)), "another patient's").rejects.toEqual(status(404));
+    await expect(theatre.confirmPreparationRead(ona, "no-such-operation", await shown(a1.id)), "and an unknown one answers the same").rejects.toEqual(status(404));
     await expect(theatre.confirmPreparationRead(nurse, a2.id, await shown(a2.id)), "staff").rejects.toEqual(status(403));
     await expect(theatre.confirmPreparationRead(ona, a2.id, { seen: new Date(0).toISOString() }), "words she was not shown").rejects.toEqual(status(409));
     expect((await list(nurse)).find((r) => r.id === a2.id)?.needs).toEqual(["UNCONFIRMED"]);
@@ -1641,8 +1642,7 @@ describe("the list of coming operations whose patient still needs how to prepare
     // moved: the words were written for another time, portal or not, and there is no sheet to print until they are checked
     await theatre.moveOperation(nurse, a2.id, { theatreId: one, start: local(at(16, 4)), minutes: "60" });
     expect((await list(nurse)).find((r) => r.id === a2.id)).toMatchObject({ needs: ["STALE"], printable: false });
-    expect((await theatre.ownComingOperations(ona)).find((o) => o.id === a2.id)?.preparationReadAt, "read for another time is not shown as read").toBeNull();
-    await db.operation.update({ where: { id: a2.id }, data: { preparationReadAt: null } });
+    expect((await db.operation.findUniqueOrThrow({ where: { id: a2.id } })).preparationReadAt, "read for the plan before the move, also if it is moved back").toBeNull();
     await expect(theatre.confirmPreparationRead(ona, a2.id, await shown(a2.id)), "words for another time cannot be confirmed").rejects.toEqual(status(409));
     // recorded as having died: nobody is chased, before anyone confirms
     await db.patient.update({ where: { id: plain.id }, data: { deceasedBoolean: true } });
