@@ -37,7 +37,7 @@ import { operationsOf, papersOf, surgeonChoices, theatres } from "@/server/theat
 import { PreparationForm } from "@/components/chart/preparation-form";
 import { AnaestheticRecordForm, OperationNoteForm } from "@/components/chart/operation-note";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
-import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, noneAsk, paperNote, paperState, plannedAs, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, noneAsk, paperNote, paperState, plannedAs, SAID_ASK, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
@@ -607,7 +607,10 @@ async function CareTab({ chart, actor }: TabProps) {
                       )}
                       {o.canPrepare && o.preparation && !o.prepStale && dayOf(o.start) >= dayOf(new Date()) && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
                       {o.canPrepare && o.preparationPrintedAt && !o.prepPaperOld && <p className="hint">{paperState(o.preparationHanded, formatDateTime(o.preparationPrintedAt))}</p>}
-                      {o.canPrepare && o.preparation && !o.prepStale && o.preparationReadAt && <p className="hint">The patient said on the portal on {formatDateTime(o.preparationReadAt)} that they have read these instructions.</p>}
+                      {o.canPrepare && o.preparation && !o.prepStale && o.preparationReadAt && (o.preparationReadByName ? (
+                        <div className="flex flex-wrap items-center gap-2"><p className="hint">{o.preparationReadByName} recorded on {formatDateTime(o.preparationReadAt)} that the patient said, by phone or in person, that they have these instructions.</p>{book && <ActionButton action={act.preparationSaidAction.bind(null, chart.id, o.id, "mistake", String(o.preparationReadAt.getTime()))} confirm="Record that this was recorded by mistake? The patient is then no longer known to have these instructions.">Recorded by mistake<span className="sr-only">: that the patient confirmed how to prepare for {o.procedure}</span></ActionButton>}</div>
+                      ) : <p className="hint">The patient said on the portal on {formatDateTime(o.preparationReadAt)} that they have read these instructions.</p>)}
+                      {book && o.canPrepare && o.preparation && !o.prepStale && !o.preparationReadAt && !o.preparationHanded && <p><ActionButton action={act.preparationSaidAction.bind(null, chart.id, o.id, "said", o.preparationAt?.toISOString() ?? "")} confirm={SAID_ASK}>The patient confirmed, by phone or in person<span className="sr-only">: how to prepare for {o.procedure}</span></ActionButton></p>}
                       {o.status === "CANCELLED" && o.preparationPrintedAt && (
                         <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                           <p>{paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), true, undefined, o.paperOpeners)}</p>

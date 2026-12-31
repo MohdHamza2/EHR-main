@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth/session";
 import { formatDate } from "@/lib/utils";
-import { PREP_NEEDS } from "@/lib/theatre";
+import { PREP_NEEDS, SAID_ASK, saidSettles } from "@/lib/theatre";
+import { ActionButton } from "@/components/action-form";
+import { preparationSaidOnListAction } from "@/app/actions";
 import { Empty } from "@/components/tone";
 import { preparationWorklist } from "@/server/theatre";
 
@@ -15,7 +17,7 @@ export default async function PreparationListPage() {
     <div className="mx-auto max-w-5xl space-y-4">
       <header>
         <h1>Preparation list</h1>
-        <p className="hint">Operations booked for the next {days} days whose patient is not yet known to have how to prepare, the soonest first. One leaves this list when its instructions are written for the planned time, no printed sheet is out of date, and the patient either has said on the portal that they have read them or is recorded as holding the printed sheet. <Link href={team ? "/theatre" : "/schedule"} className={link}>{team ? "Back to the theatre list" : "Back to the schedule"}</Link></p>
+        <p className="hint">Operations booked for the next {days} days whose patient is not yet known to have how to prepare, the soonest first. One leaves this list when its instructions are written for the planned time, no printed sheet is out of date, and the patient either has said that they have them, on the portal or to staff, or is recorded as holding the printed sheet. <Link href={team ? "/theatre" : "/schedule"} className={link}>{team ? "Back to the theatre list" : "Back to the schedule"}</Link></p>
       </header>
       <section className="panel space-y-2" aria-labelledby="todo">
         <h2 id="todo">{rows.length}{more && rows.length ? " or more" : ""} to see to</h2>
@@ -29,7 +31,8 @@ export default async function PreparationListPage() {
                   <span className="font-medium">{o.patient.firstName} {o.patient.lastName}</span> <span className="hint">· {o.patient.mrn}</span> · {formatDate(o.start, "EEE d MMM, h:mm a")} · {o.theatre}{o.procedure && !o.closed ? ` · ${o.procedure}` : ""}
                   <span className="block">{o.closed ? "Something is missing. This record is not open to you without a reason: open the chart to see what." : o.needs.map((n) => PREP_NEEDS[n]).join(" ")}</span>
                 </span>
-                <span className="flex flex-wrap gap-3">
+                <span className="flex flex-wrap items-center gap-3">
+                  {saidSettles(o.needs) && <ActionButton action={preparationSaidOnListAction.bind(null, o.id, o.seen)} confirm={SAID_ASK}>The patient confirmed, by phone or in person<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></ActionButton>}
                   {o.printable && <Link href={`/theatre/operation/${o.id}/preparation`} className={link}>Sheet to print<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></Link>}
                   <Link href={team ? `/patients/${o.patientId}?tab=care#ops` : `/patients/${o.patientId}`} className={link}>{o.closed ? "Open chart, with a reason" : team ? "Open chart" : "Open patient"}<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></Link>
                 </span>
