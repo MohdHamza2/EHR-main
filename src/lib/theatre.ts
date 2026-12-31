@@ -131,6 +131,9 @@ export const canPrepare = (op: { status: string }) => op.status === "BOOKED";
 /** The planned start and theatre of an operation, as one piece of text a form carries back: what its writer was shown. */
 export const plannedAs = (op: { start: Date; theatreId: string }) => `${op.start.toISOString()} ${op.theatreId}`;
 /** Instructions written for another planned start or theatre than the operation has now: a time or place in them may be wrong, so both sides are told. */
+/** A sheet opened for printing does not change with the record: it is out of date once the words were changed or removed after it, or the operation has moved since they were written. */
+export const paperOld = (op: { preparation: string | null; preparationAt: Date | null; preparationPrintedAt: Date | null; preparationFor: Date | null; preparationTheatreId: string | null; start: Date; theatreId: string }) =>
+  !!op.preparationPrintedAt && (!op.preparation || (op.preparationAt?.getTime() ?? 0) > op.preparationPrintedAt.getTime() || preparationStale(op));
 export const preparationStale = (op: { preparation: string | null; preparationFor: Date | null; preparationTheatreId: string | null; start: Date; theatreId: string }) => !!op.preparation && (op.preparationFor?.getTime() !== op.start.getTime() || op.preparationTheatreId !== op.theatreId);
 
 type Slot = { start: Date; minutes: number };

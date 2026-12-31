@@ -111,7 +111,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                               </ActionForm>
                             </details>
                           )}
-                          {o.prepStale && <p className="text-sm text-amber-900">The instructions on how to prepare were written before this operation was moved, and the patient sees them with a warning. <Link href={`/patients/${o.patient.id}?tab=care#ops`} className="font-medium text-primary hover:underline">Read them again on the chart<span className="sr-only"> of {o.patient.firstName} {o.patient.lastName}</span></Link>.</p>}
+                          {(o.prepStale || o.prepPaperOld) && <p className="text-sm text-amber-900">{o.prepStale && "The instructions on how to prepare were written before this operation was moved, and the patient sees them with a warning. "}{o.prepPaperOld && `A sheet of them was opened for printing on ${formatDateTime(o.preparationPrintedAt)}, before the last change: if the patient holds it, that paper is out of date. `}<Link href={`/patients/${o.patient.id}?tab=care#ops`} className="font-medium text-primary hover:underline">Read them again on the chart<span className="sr-only"> of {o.patient.firstName} {o.patient.lastName}</span></Link>.</p>}
                           {o.canMove && rooms.length > 0 && (
                             <details>
                               <summary className="cursor-pointer text-sm font-medium text-primary">Move {o.patient.firstName} {o.patient.lastName}</summary>

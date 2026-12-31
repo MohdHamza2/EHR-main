@@ -8,6 +8,8 @@ import { sheetWord } from "@/lib/sheetWords";
 import { PrintButton } from "@/components/rate-ai";
 import type { prescriptionData } from "@/server/clinical";
 import type { billSheet, dischargeSheet, visitSheet } from "@/server/documents";
+import type { preparationSheet } from "@/server/theatre";
+import { SIDES, type Side } from "@/lib/theatre";
 
 export const DAY = "dd MMM yyyy";
 export interface SheetPatient { firstName: string; lastName: string; mrn: string; dateOfBirth: Date; gender: string }
@@ -195,6 +197,28 @@ export function BillSheet({ inv, lang, path }: { inv: Awaited<ReturnType<typeof 
           <ul className="list-disc pl-5">{inv.payments.map((x) => <li key={x.id}>{formatDate(x.receivedAt, DAY)} · {rupees(x.amountPaise)} by {METHOD[x.method] ?? x.method.toLowerCase()}{x.reference ? ` (reference ${x.reference})` : ""}</li>)}</ul>
         </SheetSection>
       )}
+    </PrintSheet>
+  );
+}
+
+/**
+ * How to prepare for a coming operation, to hand to a patient who does not use the portal. What the clinic wrote is printed as written;
+ * only the fixed headings and the three standing lines at the foot have a second language.
+ */
+export function PreparationSheet({ op, lang, path }: { op: Awaited<ReturnType<typeof preparationSheet>>; lang?: SheetLanguage; path: string }) {
+  return (
+    <PrintSheet title="How to prepare for your operation" patient={op.patient} lang={lang} printedAt={op.printedAt} tools={<LanguageLinks path={path} lang={lang} />}
+      foot={<><p><Bi lang={lang}>The time above is when the operation is planned to start, not when to arrive.</Bi></p><p><Bi lang={lang}>If the day or time of your operation changes, ask the clinic if these instructions still apply.</Bi></p><p><Bi lang={lang}>If anything is unclear, call the clinic.</Bi></p></>}>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
+        <div><dt className="hint"><Bi lang={lang}>Operation</Bi></dt><dd className="break-words font-medium">{op.procedure}{op.side === "NONE" ? "" : ` · ${SIDES[op.side as Side] ?? op.side}`}</dd></div>
+        <div><dt className="hint"><Bi lang={lang}>Planned start in theatre</Bi></dt><dd className="font-medium">{formatDate(op.start, "EEEE, d MMM yyyy, h:mm a")}</dd></div>
+        <div><dt className="hint"><Bi lang={lang}>Theatre</Bi></dt><dd className="break-words">{op.theatre.name}</dd></div>
+        <div><dt className="hint"><Bi lang={lang}>Surgeon</Bi></dt><dd className="break-words">{op.surgeonName}</dd></div>
+      </dl>
+      <SheetSection title="What the clinic asks you to do" lang={lang}>
+        <p className="whitespace-pre-wrap break-words text-base [unicode-bidi:plaintext]">{op.preparation}</p>
+        <p className="hint">Written by the clinic on {formatDate(op.preparationAt, "d MMM yyyy, h:mm a")}.</p>
+      </SheetSection>
     </PrintSheet>
   );
 }
