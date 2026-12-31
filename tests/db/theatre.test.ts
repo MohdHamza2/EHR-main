@@ -1624,6 +1624,10 @@ describe("the list of coming operations whose patient still needs how to prepare
     for (const actor of [who.admin, ona]) await expect(said(actor, a1.id, "said", (await shown(a1.id)).seen), actor.role).rejects.toEqual(status(403));
     await expect(said(desk, a1.id, "said", new Date(0).toISOString()), "words the page did not show").rejects.toEqual(status(409));
     expect(await onDesk(desk), "the desk's own page offers it").toMatchObject({ sayable: true, said: null, seen: (await shown(a1.id)).seen });
+    // but not for a patient recorded as having died, whose word the server would refuse
+    await db.patient.update({ where: { id: plain.id }, data: { deceasedBoolean: true } });
+    expect(await onDesk(desk)).toMatchObject({ sayable: false });
+    await db.patient.update({ where: { id: plain.id }, data: { deceasedBoolean: false } });
     await said(desk, a1.id, "said", (await shown(a1.id)).seen);
     expect(await mark(a1.id)).toMatchObject({ at: expect.any(Date), by: desk.name, id: desk.id });
     // the desk's own page shows the record, and that it is this person's own; a colleague reads whose it is
@@ -1713,7 +1717,6 @@ describe("the list of coming operations whose patient still needs how to prepare
     await db.patient.update({ where: { id: plain.id }, data: { deceasedBoolean: true } });
     expect((await list(desk)).map((r) => r.id), "the moved one has words, so the desk sees it too").toEqual([a2.id]);
     await expect(said(desk, a1.id, "said", (await shown(a1.id)).seen), "nor is her word recorded").rejects.toEqual(status(409));
-    expect(await onDesk(desk), "and the desk's page does not offer it").toMatchObject({ sayable: false });
     expect((await mark(a1.id)).at).toBeNull();
     // called off: gone from this list
     await theatre.cancelOperation(nurse, a2.id, { reason: "Patient unwell" });
