@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, PREP_AHEAD_DAYS, prepNeeds, canCancel, canPrepare, openedBy, openingsSeen, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, PREP_AHEAD_DAYS, prepNeeds, type PrepNeed, canCancel, canPrepare, openedBy, openingsSeen, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 import { mustBeFlags, mustBeIds } from "@/lib/bound";
@@ -702,7 +702,7 @@ export async function papersOf(actor: Actor, patientId: string) {
 /**
  * Booked operations of the coming days whose patient is not yet known to have how to prepare, the soonest first.
  * The theatre team sees each one; the front desk only those with words or a paper, as on its patient page, and not what is being done.
- * A record closed to the reader is left out: counted for the team, who see it on the theatre list anyway, and not even counted for the desk.
+ * A record closed to the reader: the team is told who, when and that something is missing, as the theatre list tells them who and when, or nobody would see it; the desk is told nothing.
  */
 export async function preparationWorklist(actor: Actor) {
   authorize(actor, "theatre:paper");
@@ -713,13 +713,14 @@ export async function preparationWorklist(actor: Actor) {
     // a patient recorded as having died is not chased, as with reminders: that stops before anyone confirms
     where: { status: "BOOKED", start: { gte: from, lt: to }, patient: { deletedAt: null, deceasedBoolean: false }, ...(team ? {} : { OR: [{ preparation: { not: null } }, { preparationPrintedAt: { not: null } }] }) },
     orderBy: { start: "asc" }, take: 500,
-    select: { id: true, patientId: true, procedure: true, start: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, theatre: { select: { name: true } }, patient: { select: { firstName: true, lastName: true, mrn: true, portalUser: { where: { isActive: true }, take: 1, select: { id: true } } } } },
+    select: { id: true, patientId: true, procedure: true, start: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, theatre: { select: { name: true } }, patient: { select: { firstName: true, lastName: true, mrn: true, portalUser: { where: { isActive: true, lastLoginAt: { not: null } }, take: 1, select: { id: true } } } } },
   });
   const closed = await closedRecords(actor, ops.map((o) => o.patientId));
-  const all = ops.map(({ patient: { portalUser, ...patient }, theatre, ...o }) => ({ id: o.id, patientId: o.patientId, patient, start: o.start, theatre: theatre.name, procedure: team ? o.procedure : null, needs: prepNeeds(o, portalUser.length > 0), printable: !!o.preparation && !preparationStale(o) })).filter((r) => r.needs.length);
-  const rows = all.filter((r) => !closed.has(r.patientId));
+  const rows = ops.map(({ patient: { portalUser, ...patient }, theatre, ...o }) => ({ id: o.id, patientId: o.patientId, patient, start: o.start, theatre: theatre.name, procedure: team ? o.procedure : null, needs: prepNeeds(o, portalUser.length > 0), printable: !!o.preparation && !preparationStale(o), closed: closed.has(o.patientId) }))
+    .filter((r) => r.needs.length && (team || !r.closed))
+    .map((r) => (r.closed ? { ...r, procedure: NOT_SHOWN, needs: [] as PrepNeed[], printable: false } : r));
   await audit(actor, { type: "read", action: "theatre.preparation.worklist", resourceType: "Operation", detail: `${rows.length} listed` });
-  return { team, days: PREP_AHEAD_DAYS, more: ops.length === 500, hidden: team ? all.length - rows.length : 0, rows };
+  return { team, days: PREP_AHEAD_DAYS, more: ops.length === 500, rows };
 }
 
 /**
