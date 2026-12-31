@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.39.0 (31 December 2026): calls about preparing stay on the patient's page
+
+### Added
+
+- **The chart shows the telephone calls about preparing** under each operation's "How to prepare" section: the last five, the newest first, with what happened, who rang and the note.
+- **The front desk's patient page shows them too,** under the same operation.
+- **They stay in view after the operation has left the preparation list,** which is where 1.38 left them on no screen.
+- **A call made before the instructions or the plan last changed is marked as such,** so it is not read as being about how things stand now.
+
+No database change.
+
+### From the review
+
+- The mark first read "before the instructions last changed", which was untrue after a move; it now names the plan too.
+- The preparation list says the note is read on the patient's page as well.
+
+### Not done, and limits
+
+- An operation whose instructions were removed and which is no longer booked shows its calls on the chart to nobody; the desk still sees them on a called-off row with a paper out.
+- Only the last five calls of an operation are shown; the cap has no test.
+- A call cannot be corrected or struck out.
+
 ## 1.38.0 (31 December 2026): a telephone call about preparing is recorded on the preparation list
 
 ### Added
