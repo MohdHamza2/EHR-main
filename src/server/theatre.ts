@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canPrepare, openedBy, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canPrepare, openedBy, openingsSeen, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 import { mustBeFlags, mustBeIds } from "@/lib/bound";
@@ -143,7 +143,7 @@ export async function bookOperation(actor: Actor, patientId: string, raw: unknow
   return row;
 }
 
-const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, preparationOpenedBy: true } as const;
+const OP = { preparationPriorAt: true, preparationPriorHanded: true, id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, preparationOpenedBy: true } as const;
 /** The operation, after the check that this person may open the patient's chart. Every change below starts with it. */
 async function operationOf(actor: Actor, id: string) {
   const op = await db.operation.findFirst({ where: { id: z.string().parse(id), patient: { deletedAt: null } }, select: OP });
@@ -436,7 +436,7 @@ export async function implantRegister(actor: Actor, raw: unknown) {
 const ROW = { bookedInError: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, preparationOpenedBy: true, id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } }, counts: { orderBy: { at: "asc" }, select: COUNT }, implants: { orderBy: { at: "asc" }, select: IMPLANT } } as const;
 type Row = Prisma.OperationGetPayload<{ select: typeof ROW }>;
 const shown = ({ opNote, anaesthetic, counts, implants, ...o }: Row, closed: boolean) => ({
-  ...o, closed, paperOpeners: closed ? "" : openedBy(o.preparationOpenedBy), paperToken: closed ? "0" : String(o.preparationOpenedBy.length), canCount: canCount(o), canImplant: canImplant(o), count: countState(closed ? [] : counts), counts: closed ? [] : counts, implants: closed ? [] : implants.map((m) => ({ ...m, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start) })), next: nextStep(o), canCancel: canCancel(o), canPrepare: canPrepare(o), prepStale: !closed && preparationStale(o), prepPaperOld: !closed && canPrepare(o) && paperOld(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
+  ...o, closed, paperOpeners: closed ? "" : openedBy(o.preparationOpenedBy), paperToken: closed ? "0" : openingsSeen(o), canCount: canCount(o), canImplant: canImplant(o), count: countState(closed ? [] : counts), counts: closed ? [] : counts, implants: closed ? [] : implants.map((m) => ({ ...m, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start) })), next: nextStep(o), canCancel: canCancel(o), canPrepare: canPrepare(o), prepStale: !closed && preparationStale(o), prepPaperOld: !closed && canPrepare(o) && paperOld(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
   // a record this person may not open without a reason: who is on the list and when, not what is being done
   ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null, bookedInError: false, preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null, preparationPrintedAt: null, preparationHanded: false, preparationOpenedBy: [] } : {}),
 });
@@ -636,6 +636,7 @@ export async function preparationSheet(actor: Actor, id: string) {
   if (preparationStale(op)) throw new AppError("These instructions were written before the operation was moved. The theatre team reads them again on the chart and saves them for the new time; then a sheet can be printed.", 409);
   // a paper already out keeps its stamp, whether it is this one again or an earlier one now out of date; a change under such a sheet is after that stamp, so it is flagged
   const paperOut = paperOld(op), stampedAt = op.preparationPrintedAt ?? stampPast(op.preparationAt);
+  // shortcut: one name is kept for every opening, with no cap, and a page that renders again after an answer counts as an opening; keep a count and each name once if a sheet is ever opened thousands of times
   // every opening is written onto the operation with who opened it, and the first also stamps it. The same guard as a save: the paper carries exactly what was read, or is not made
   const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data: { preparationPrintedAt: stampedAt, preparationOpenedBy: { push: actor.name } } });
   if (!count) throw new AppError("This operation changed while the sheet was being made. Reload to print it as it is now.", 409);
@@ -643,6 +644,7 @@ export async function preparationSheet(actor: Actor, id: string) {
   return { ...op, preparation: op.preparation, stampedAt, paperOut };
 }
 
+const NO_PRIOR = { preparationPriorAt: null, preparationPriorHanded: false };
 const paperInput = z.object({ how: z.enum(["sheet", "told", "none", "mistake"]), seen: z.string().max(40).default(""), planned: z.string().max(80).default("") });
 /**
  * After a printed sheet went out of date: the patient now has the current one, or was told that the old one no longer holds. Only this clears the note.
@@ -650,7 +652,7 @@ const paperInput = z.object({ how: z.enum(["sheet", "told", "none", "mistake"]),
  * After an operation is called off, "told" also answers the reminder that a sheet may be with the patient.
  * Opening a sheet is not handing it over: the patient counts as holding one only once someone says so ("sheet", said once for the words as they are).
  * Until then "none" answers the note truthfully when no sheet was handed over; after it, the honest answer is that the patient was told.
- * "mistake" takes back a hand-over that was said in error: the sheet reads as opened again, with whoever opened it still named.
+ * "mistake" takes back a hand-over that was said in error: what it replaced is put back, be that a sheet only opened or an earlier paper now out of date.
  */
 export async function settlePaper(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:paper");
@@ -663,11 +665,14 @@ export async function settlePaper(actor: Actor, id: string, raw: unknown) {
   const ok = !calledOff && !canPrepare(op) ? false : how === "mistake" ? handed : how === "none" ? out && !handed && (calledOff || paperOld(op)) : calledOff ? how === "told" && out : how === "told" ? paperOld(op) : !handed || paperOld(op);
   if (!ok) throw new AppError("There is nothing to record about a printed sheet of this operation.", 409);
   // "none" speaks for everyone who opened the sheet, as its page showed them: it carries how many openings that page knew of, and one since then is not answered unasked
-  if (how === "none" && String(op.preparationOpenedBy.length) !== seen) throw new AppError("This sheet has been opened again since this page was loaded. Reload: the note names everyone to ask.", 409);
+  if (how === "none" && openingsSeen(op) !== seen) throw new AppError("This sheet has been opened again since this page was loaded. Reload: the note names everyone to ask.", 409);
   if (how === "sheet" && (!op.preparation || preparationStale(op))) throw new AppError("There is no sheet to hand over: the instructions are not written for the planned time. Save them first, then print.", 409);
   if (how === "sheet" && ((op.preparationAt?.toISOString() ?? "") !== seen || plannedAs(op) !== planned)) throw new AppError("The instructions or the plan changed after this sheet was opened, so it is not the current one. Open the sheet again and hand that one over.", 409);
   // a new sheet is out from now on, so a later change is flagged again; a patient who was told holds no paper that counts
-  const { count } = await db.operation.updateMany({ where: { id: op.id, status: op.status, start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt, preparationHanded: handed, preparationOpenedBy: { equals: op.preparationOpenedBy } }, data: how === "sheet" ? { preparationPrintedAt: stampPast(op.preparationAt), preparationHanded: true } : how === "mistake" ? { preparationHanded: false } : { preparationPrintedAt: null, preparationHanded: false, preparationOpenedBy: [] } });
+  const { count } = await db.operation.updateMany({ where: { id: op.id, status: op.status, start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt, preparationHanded: handed, preparationOpenedBy: { equals: op.preparationOpenedBy } }, data: how === "sheet" ? { preparationPrintedAt: stampPast(op.preparationAt), preparationHanded: true, preparationPriorAt: op.preparationPrintedAt, preparationPriorHanded: handed }
+    // taken back: what that answer replaced is put back as it was, an earlier paper that is out of date and the patient's included
+    : how === "mistake" ? { preparationPrintedAt: op.preparationPriorAt ?? op.preparationPrintedAt, preparationHanded: !!op.preparationPriorAt && op.preparationPriorHanded, ...NO_PRIOR }
+    : { preparationPrintedAt: null, preparationHanded: false, preparationOpenedBy: [], ...NO_PRIOR } });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
   await audit(actor, { type: "update", action: "theatre.preparation.paper", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: how === "sheet" ? "sheet handed over" : how === "mistake" ? "hand-over taken back" : how === "none" ? "no sheet was handed over" : calledOff ? "patient told it is called off" : "patient told" });
 }
@@ -689,7 +694,7 @@ export async function papersOf(actor: Actor, patientId: string) {
     orderBy: { start: "asc" }, take: 20, select: { ...OP, theatre: { select: { name: true } } },
   });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.papers.view", resourceType: "Patient", resourceId: id, patientId: id });
-  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o), paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt, handed: o.preparationHanded, openers: openedBy(o.preparationOpenedBy), token: String(o.preparationOpenedBy.length) })) };
+  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o), paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt, handed: o.preparationHanded, openers: openedBy(o.preparationOpenedBy), token: openingsSeen(o) })) };
 }
 
 /**

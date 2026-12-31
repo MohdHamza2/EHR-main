@@ -143,7 +143,7 @@ export async function decideDeath(actor: Actor, rawId: unknown, raw: unknown, no
     const operations = (await tx.operation.updateMany({ where: { patientId, status: "BOOKED" }, data: { status: "CANCELLED", cancelledAt: now, cancelledByName: actor.name, cancelReason: DEATH_CANCEL } })).count;
     // nobody is asked to tell the patient about a printed sheet on how to prepare any more
     // shortcut: the mark is not kept for a death that is later taken back (whoever confirms that is told in words), keep it on the death record if clinics need it
-    await tx.operation.updateMany({ where: { patientId, preparationPrintedAt: { not: null } }, data: { preparationPrintedAt: null, preparationHanded: false, preparationOpenedBy: [] } });
+    await tx.operation.updateMany({ where: { patientId, preparationPrintedAt: { not: null } }, data: { preparationPrintedAt: null, preparationHanded: false, preparationOpenedBy: [], preparationPriorAt: null, preparationPriorHanded: false } });
     await tx.deathRecord.update({ where: { id }, data: { ...end, closedUserIds, cancelledVisitIds } });
     return { kind: r.kind, effect: `${plural(closedUserIds.length, "portal account")} closed, ${plural(cancelledVisitIds.length, "visit")} cancelled${operations ? `, ${plural(operations, "operation")} called off` : ""}`, ids: `accounts ${closedUserIds.join(",") || "none"}; visits ${cancelledVisitIds.join(",") || "none"}` };
   });

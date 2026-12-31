@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canCount, canImplant, countState, countWords, implantExpired, stampAfter } from "./theatre";
-import { asaLabel, canCancel, canMove, canPrepare, noneAsk, openedBy, paperNote, paperOld, plannedAs, stampPast, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
+import { asaLabel, canCancel, canMove, canPrepare, noneAsk, openedBy, openingsSeen, paperNote, paperOld, plannedAs, stampPast, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -146,13 +146,14 @@ describe("a printed sheet of the instructions", () => {
     expect(paperOld({ ...op, preparationAt: t(5) }), "the same instant is not after: the two stamps are never equal, see below").toBe(false);
   });
   it("speaks of a paper as handed over only when someone said so, and otherwise asks", () => {
-    expect(paperNote(true, "1 Jan", false)).toBe("The patient was handed a printed sheet on how to prepare (recorded 1 Jan). The instructions or the time changed after that, so that paper is now out of date: tell the patient. If that was recorded by mistake, it can be taken back.");
+    expect(paperNote(true, "1 Jan", false)).toBe("The patient was handed a printed sheet on how to prepare (recorded 1 Jan). The instructions or the time changed after that, so that paper is now out of date: tell the patient.");
+    expect(openingsSeen({ preparationOpenedBy: ["Asha"], preparationPrintedAt: t(1) }), "one opening again, after an answer: not the same").not.toBe(openingsSeen({ preparationOpenedBy: ["Ravi"], preparationPrintedAt: t(2) }));
     expect(openedBy(["Asha", "Ravi", "Asha"]), "one name for each opening, each shown once").toBe("Asha, Ravi");
     expect(paperNote(false, "1 Jan", false, "see the chart", "Asha, Ravi")).toBe("A sheet on how to prepare was opened for printing by Asha, Ravi, first on 1 Jan, and nobody has said whether the patient was given it. The instructions or the time changed after that. If the patient holds it, that paper is now out of date: see the chart. If no sheet was handed over, say so.");
     expect(paperNote(false, "1 Jan", false)).toContain("opened for printing, first on 1 Jan,");
     expect(noneAsk("Asha, Ravi")).toBe("Record that nobody handed a printed sheet to the patient? It was opened by Asha, Ravi: ask first. This cannot be undone.");
     expect(noneAsk("")).toBe("Record that nobody handed a printed sheet to the patient? This cannot be undone.");
-    expect(paperNote(true, "1 Jan", true)).toContain("(recorded 1 Jan). Tell them the operation is called off. If that was recorded by mistake");
+    expect(paperNote(true, "1 Jan", true)).toMatch(/\(recorded 1 Jan\)\. Tell them the operation is called off\.$/);
     expect(paperNote(false, "1 Jan", true)).toMatch(/If the patient holds it, tell them the operation is called off\. If no sheet was handed over, say so\.$/);
   });
   it("stamps one after the other whatever the clock does, so the later of the two is never in doubt", () => {

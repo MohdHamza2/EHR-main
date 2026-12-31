@@ -144,7 +144,9 @@ export const stampPast = (other: Date | null, now = Date.now()) => new Date(Math
 export const paperNote = (handed: boolean, when: string, calledOff: boolean, todo = "tell the patient", by = "") =>
   (handed ? `The patient was handed a printed sheet on how to prepare (recorded ${when}). ` : `A sheet on how to prepare was opened for printing${by ? ` by ${by}` : ""}, first on ${when}, and nobody has said whether the patient was given it. `) +
   (calledOff ? `${handed ? "Tell them" : "If the patient holds it, tell them"} the operation is called off.` : `The instructions or the time changed after that${handed ? ", so" : ". If the patient holds it,"} that paper is now out of date: ${todo}.`) +
-  (handed ? " If that was recorded by mistake, it can be taken back." : " If no sheet was handed over, say so.");
+  (handed ? "" : " If no sheet was handed over, say so.");
+/** What a page knew of the openings when it offered "No sheet was handed over": how many, and of which opened mark, so that a count reached again after an answer is not taken for the same. */
+export const openingsSeen = (o: { preparationOpenedBy: string[]; preparationPrintedAt: Date | null }) => `${o.preparationOpenedBy.length}.${o.preparationPrintedAt?.getTime() ?? 0}`;
 /** Who opened a sheet, each name once, from the list that holds one name for every opening. */
 export const openedBy = (names: string[]) => [...new Set(names)].join(", ");
 /** What "No sheet was handed over" asks before it is recorded: it speaks for everyone who opened the sheet, so it names them. */

@@ -1,5 +1,7 @@
 -- AlterTable
-ALTER TABLE "Operation" ADD COLUMN     "preparationOpenedBy" TEXT[] DEFAULT ARRAY[]::TEXT[];
+ALTER TABLE "Operation" ADD COLUMN     "preparationOpenedBy" TEXT[] DEFAULT ARRAY[]::TEXT[],
+ADD COLUMN     "preparationPriorAt" TIMESTAMP(3),
+ADD COLUMN     "preparationPriorHanded" BOOLEAN NOT NULL DEFAULT false;
 
 
 -- Backfill: until this version, who opened a sheet since its note was last answered was read from the audit trail; write those openings onto the operation, one name each, in order
