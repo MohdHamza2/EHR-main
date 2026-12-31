@@ -49,6 +49,9 @@ describe("role permissions", () => {
     expect(holders("patients:restrict")).toEqual(["PHYSICIAN"]);
     expect(holders("inpatient:manage")).toEqual(["PHYSICIAN", "NURSE"]);
     expect(holders("billing:manage")).toEqual(["FRONT_DESK"]);
+    // the desk hands over the printed sheet on how to prepare, and nothing else of the theatre
+    expect(holders("theatre:paper")).toEqual(["PHYSICIAN", "NURSE", "FRONT_DESK"]);
+    for (const p of ["theatre:read", "theatre:manage", "theatre:note"] as const) expect(hasPermission("FRONT_DESK", p), p).toBe(false);
     expect(holders("stock:manage")).toEqual(["PHARMACIST"]);
     // Administrators set up wards and prices, and still see no patient in a bed and no invoice
     expect(holders("wards:manage")).toEqual(["ADMIN"]);

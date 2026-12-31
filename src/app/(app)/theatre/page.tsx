@@ -3,7 +3,7 @@ import { authorize, can, requireUser } from "@/lib/auth/session";
 import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill, type Tone } from "@/components/tone";
-import { cancelOperationAction, createTheatreAction, moveOperationAction, operationStepAction, setAnaesthetistAction, setTheatreActiveAction } from "@/app/actions";
+import { cancelOperationAction, paperToldOnListAction, createTheatreAction, moveOperationAction, operationStepAction, setAnaesthetistAction, setTheatreActiveAction } from "@/app/actions";
 import { ANAESTHESIA, OP_STATUS, SIDES, SIGN_OUT_DIFFERS, STEPS, type Anaesthesia, type Side, needsAnaesthetist } from "@/lib/theatre";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
 import { surgeonChoices, theatreList, theatres } from "@/server/theatre";
@@ -89,6 +89,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                       {o.note && <p className="hint whitespace-pre-wrap break-words">{o.note}</p>}
                       {o.signInAt && <p className="hint">Sign in {formatTime(o.signInAt)} by {o.signInByName}{o.timeOutAt ? ` · time out ${formatTime(o.timeOutAt)} by ${o.timeOutByName}` : ""}{o.signOutAt ? ` · sign out ${formatTime(o.signOutAt)} by ${o.signOutByName}` : ""}</p>}
                       {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}{o.preparationPrintedAt ? ` · a sheet on how to prepare was printed or handed over on ${formatDateTime(o.preparationPrintedAt)}: if the patient holds it, tell them the operation is called off` : ""}</p>}
+                      {o.status === "CANCELLED" && o.preparationPrintedAt && manage && <ActionButton action={paperToldOnListAction.bind(null, o.id)} confirm="Record that the patient was told? This cannot be undone.">The patient was told<span className="sr-only">: {o.patient.firstName} {o.patient.lastName}, the operation is called off</span></ActionButton>}
                       {!o.closed && <><CountSheet op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /><ImplantList op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /></>}
                       {o.closed ? (o.next && <p className="text-sm"><Link href={`/patients/${o.patient.id}`} className={link}>Open chart, with a reason</Link></p>) : manage && (
                         <div className="no-print space-y-2">

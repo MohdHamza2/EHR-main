@@ -33,7 +33,7 @@ import { reportsFor, unfiledHistory, unfiledResults } from "@/server/lab";
 import { REPORT_TESTS } from "@/lib/labReport";
 import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
-import { operationsOf, surgeonChoices, theatres } from "@/server/theatre";
+import { operationsOf, papersOf, surgeonChoices, theatres } from "@/server/theatre";
 import { PreparationForm } from "@/components/chart/preparation-form";
 import { AnaestheticRecordForm, OperationNoteForm } from "@/components/chart/operation-note";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
@@ -98,6 +98,7 @@ export default async function ChartPage({ params, searchParams }: { params: Prom
             ? <><ActionForm action={act.updatePatientAction.bind(null, id)} submit="Save details" keepValues><PatientFields d={defaults(p)} /></ActionForm><Abha p={p} /><MessageConsent patientId={id} phone={phoneOf(p, "PHONE")} dateOfBirth={p.dateOfBirth} answers={p.messageConsents} className="mt-4 space-y-3 border-t pt-3" /><div className="mt-4 border-t pt-3"><OwnPhysician actor={actor} patient={p} /></div></>
             : <Empty>You do not have permission to edit this record.</Empty>}
           <DeathRecord patient={p} steps={p.deathRecords} me={me} canWrite={can(actor, "patients:write")} className="mt-4 space-y-3 border-t pt-3" />
+          {can(actor, "theatre:paper") && <DeskPapers actor={actor} patientId={id} />}
 
         </div>
         {can(actor, "users:manage") && <ActionButton action={act.archivePatientAction.bind(null, id)} variant="destructive" confirm="Archive this patient? The record is kept but hidden from lists and search.">Archive patient</ActionButton>}
@@ -604,7 +605,13 @@ async function CareTab({ chart, actor }: TabProps) {
                           {book && <ActionButton action={act.paperToldAction.bind(null, chart.id, o.id)} confirm="Record that the patient was told that the printed sheet no longer holds? This cannot be undone.">The patient was told</ActionButton>}
                         </div>
                       )}
-                      {o.canPrepare && o.preparation && !o.prepStale && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
+                      {o.canPrepare && o.preparation && !o.prepStale && dayOf(o.start) >= dayOf(new Date()) && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
+                      {o.status === "CANCELLED" && o.preparationPrintedAt && (
+                        <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                          <p>A sheet of these instructions was printed or handed over on {formatDateTime(o.preparationPrintedAt)}. If the patient holds it, tell them the operation is called off.</p>
+                          {book && <ActionButton action={act.paperToldAction.bind(null, chart.id, o.id)} confirm="Record that the patient was told? This cannot be undone.">The patient was told</ActionButton>}
+                        </div>
+                      )}
                       {book && o.canPrepare ? (
                         <PreparationForm save={act.setPreparationAction.bind(null, chart.id, o.id)} id={o.id} words={o.preparation ?? ""} seen={o.preparationAt?.toISOString() ?? ""} planned={plannedAs(o)} />
                       ) : <p className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">{o.preparation}</p>}
@@ -835,5 +842,32 @@ async function RecordTab({ chart, actor }: TabProps) {
         </section>
       )}
     </div>
+  );
+}
+
+/** For the front desk, which does not open the chart: the sheets on how to prepare that can be handed over, and papers that are out of date. The list says when and where; the sheet is the patient's paper and names the operation. */
+async function DeskPapers({ actor, patientId }: { actor: Actor; patientId: string }) {
+  const { closed, rows } = await papersOf(actor, patientId);
+  return (
+    <section className="mt-4 space-y-3 border-t pt-3" aria-labelledby="papers">
+      <h2 id="papers" className="text-base font-semibold">Sheets on how to prepare for an operation</h2>
+      {closed ? <p className="hint">This record is restricted: its care team hands over any sheet.</p> : rows.length === 0 ? <p className="hint">No coming operation of this patient has instructions to print.</p> : (
+        <ul className="space-y-3">
+          <li className="hint">The sheet names the operation and what the patient is asked to do. Open it to hand it over: each opening is recorded, the patient can see who opened it, and the clinic then counts a paper as being with the patient.</li>
+          {rows.map((o) => (
+            <li key={o.id} className="space-y-2 text-sm">
+              <p className="font-medium">{o.calledOff ? "Called off: was planned for" : "Planned start in theatre:"} {formatDateTime(o.start)} · {o.theatre}</p>
+              {o.calledOff ? <p className="text-amber-900">A sheet on how to prepare was printed or handed over on {formatDateTime(o.paperAt)}. If the patient holds it, tell them the operation is called off.</p>
+                : o.paperOld ? <p className="text-amber-900">A sheet printed or handed over on {formatDateTime(o.paperAt)} is out of date: the instructions or the time changed after it. {o.printable ? "Open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient." : "Tell the patient. A new sheet can be printed once the theatre team has written the instructions for the planned time."}</p>
+                : !o.printable && <p className="hint">The instructions were written before this operation was moved. A sheet can be printed once the theatre team has saved them for the new time.</p>}
+              <div className="flex flex-wrap items-center gap-3">
+                {o.printable && <Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="font-medium text-primary hover:underline">Print the sheet on how to prepare<span className="sr-only"> for the operation of {formatDateTime(o.start)}</span></Link>}
+                {(o.calledOff || o.paperOld) && <ActionButton action={act.paperToldAction.bind(null, patientId, o.id)} confirm="Record that the patient was told? This cannot be undone.">The patient was told</ActionButton>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

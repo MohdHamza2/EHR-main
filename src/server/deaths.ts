@@ -123,7 +123,7 @@ export async function decideDeath(actor: Actor, rawId: unknown, raw: unknown, no
       await tx.deathRecord.update({ where: { id }, data: { ...end, cancelledVisitIds } }); // kept on this row too, so the desk is shown what to book again
       // operations the death called off are not put back (their times may be taken): the person confirming is told how many to book again
       const lost = await tx.operation.count({ where: { patientId, status: "CANCELLED", cancelReason: DEATH_CANCEL, ...(since ? { cancelledAt: { gt: since } } : {}) } });
-      return { kind: r.kind, effect: `${plural(reopened, "portal account")} reopened${lost ? `, ${plural(lost, "operation")} called off at the death to book again` : ""}`, ids: `accounts ${accounts.join(",") || "none"}` };
+      return { kind: r.kind, effect: `${plural(reopened, "portal account")} reopened${lost ? `, ${plural(lost, "operation")} called off at the death to book again (if a printed sheet on how to prepare was handed over for one, it is no longer tracked: tell the patient)` : ""}`, ids: `accounts ${accounts.join(",") || "none"}` };
     }
     // a visit may have been attended, or the day may have been wrong, since the step was recorded
     await assertPossible(tx, r.patient, { diedAt: r.diedAt!, timeKnown: r.timeKnown }, dayOf(r.diedAt!), now);
@@ -141,6 +141,9 @@ export async function decideDeath(actor: Actor, rawId: unknown, raw: unknown, no
     await tx.appointment.updateMany({ where: { id: { in: cancelledVisitIds } }, data: { status: "CANCELLED" } });
     // an operation still to come is called off too; one already in theatre is finished or cancelled by the team there
     const operations = (await tx.operation.updateMany({ where: { patientId, status: "BOOKED" }, data: { status: "CANCELLED", cancelledAt: now, cancelledByName: actor.name, cancelReason: DEATH_CANCEL } })).count;
+    // nobody is asked to tell the patient about a printed sheet on how to prepare any more
+    // shortcut: the mark is not kept for a death that is later taken back (whoever confirms that is told in words), keep it on the death record if clinics need it
+    await tx.operation.updateMany({ where: { patientId, preparationPrintedAt: { not: null } }, data: { preparationPrintedAt: null } });
     await tx.deathRecord.update({ where: { id }, data: { ...end, closedUserIds, cancelledVisitIds } });
     return { kind: r.kind, effect: `${plural(closedUserIds.length, "portal account")} closed, ${plural(cancelledVisitIds.length, "visit")} cancelled${operations ? `, ${plural(operations, "operation")} called off` : ""}`, ids: `accounts ${closedUserIds.join(",") || "none"}; visits ${cancelledVisitIds.join(",") || "none"}` };
   });

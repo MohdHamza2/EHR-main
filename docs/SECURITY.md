@@ -651,6 +651,18 @@ Three independent reads: a security read of the first commit, a second reader on
 - **Known limits.** The page writes on a GET: once, the first stamp, guarded. The system knows a sheet was opened, not that it was handed over. A restricted record shows the general error page here, as on the other printed theatre papers. The refusal of the sheet's button has a database test and no browser test.
 - Not read by anyone independent: the changes made after the third reader.
 
+### Thirty-sixth review, version 1.31.0
+
+Two independent reads: a security read of the first commit, then a second reader on the fixes. Neither ran the tests.
+
+- **What changed.** A permission `theatre:paper` (physician, nurse, front desk) now gates `preparationSheet` and `settlePaper` in `src/server/theatre.ts`, and a new `papersOf`, which gives the front desk a patient's sheets by planned start and theatre. `settlePaper` accepts "told" for an operation called off with a paper out. This widens what the front desk reads: on the sheet, the name of a coming operation, its surgeon and the instructions, for records that are not restricted. Each opening is audited and shown to the patient.
+- **Found sound by the first read:** the permission gates only those three functions; administrator, pharmacist, laboratory, medical assistant and patient gain nothing; `closedRecords` is the right check for the desk, which cannot state a reason, and the function returns before its query and its audit row, so a restricted record gives no signal; "sheet" is refused on a called-off operation and both answers on one in theatre or done.
+- **Medium, fixed:** the code and a test said the desk never sees what is being done, untrue of the sheet; the words are corrected and the desk's page says what the sheet shows and that opening it is recorded. After a confirmed death the desk was still asked to tell the patient; the confirmation now clears the mark.
+- **Medium, fixed (second read):** a booked operation whose day had passed stayed on the desk's list with a hint that was untrue. It is no longer listed, and no sheet is made for it.
+- **Low, fixed:** the sheet's address told the desk a restricted record from an unknown operation (an error page against "not found"); it answers "not found" for both. A refusal page offered the desk links it cannot open. A paper was chased without limit; a called-off one is now listed for a month.
+- **Known limits.** Opening the sheet counts as a paper out, also for a look. A death taken back does not restore the mark; the person confirming is told in words (marked `// shortcut:` in `src/server/deaths.ts`).
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.
