@@ -152,9 +152,12 @@ export async function importHl7(actor: Actor, raw: unknown) {
     const known = knownTest(o.name, o.system === "LN" ? o.code : undefined);
     const early = o.preliminary ? "Preliminary: the laboratory has not marked this result final." : undefined;
     if (!known || sameUnit(o.unit, known.unit)) return [{ ...o, notes: early }];
-    const c = convertToCatalogue(known, o.value, o.unit); // only pairs on the published list; the original value goes into the note
-    if (c) return [{ ...o, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: [early, c.note].filter(Boolean).join(" ") }];
-    const why = `reported in "${o.unit || "no unit"}", this record uses ${known.unit} and that unit is not converted; enter it by hand`;
+    // A code for another test under the same name (white cells in spinal fluid, creatinine in urine) is never converted:
+    // the name matched, and the unit is then the only sign that the result is not this record's test.
+    const other = o.system === "LN" && !!o.code && o.code !== known.loinc;
+    const c = other ? null : convertToCatalogue(known, o.value, o.unit); // only pairs on the published list; the original value goes into the note
+    if (c) return [{ ...o, value: c.value, unit: known.unit, low: c.renamed ? o.low : undefined, high: c.renamed ? o.high : undefined, notes: [early, c.note].filter(Boolean).join(" ") }];
+    const why = `reported in "${o.unit || "no unit"}"${other ? ` under the code ${o.code.slice(0, 20)}, which is not this record's ${known.name} (${known.loinc}), so it is not converted` : `, this record uses ${known.unit || "no unit"} and that unit is not converted`}; enter it by hand`;
     skipped.push(`${o.name}: ${why}`);
     notFiled.push({ name: o.name, reason: why, order: o.order });
     return [];

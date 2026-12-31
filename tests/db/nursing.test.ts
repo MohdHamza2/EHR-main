@@ -298,6 +298,11 @@ describe("outside results in another unit", () => {
     expect(platelets.notes).toBe("Reported as 2.5 lakhs/cumm; converted to 250 10^3/uL (× 100).");
     const inr = await addLabResult(who["dr.rao"], asha, { testName: "INR", value: "1.1", unit: "INR", collectedAt: new Date().toISOString() });
     expect(inr).toMatchObject({ value: 1.1, unit: "", interpretation: "normal" });
+    // a unit that is only renamed keeps the range typed from the laboratory's report; a converted one does not
+    const renamed = await addLabResult(who["dr.rao"], asha, { testName: "Platelets", value: "420", unit: "10^9/L", low: "150", high: "400", collectedAt: new Date().toISOString() });
+    expect(renamed).toMatchObject({ value: 420, unit: "10^3/uL", referenceHigh: 400, interpretation: "high" });
+    const shifted = await addLabResult(who["dr.rao"], asha, { testName: "Platelets", value: "420000", unit: "/cumm", low: "150000", high: "400000", collectedAt: new Date().toISOString() });
+    expect(shifted).toMatchObject({ value: 420, unit: "10^3/uL", referenceLow: 150, referenceHigh: 450, interpretation: "normal" });
     await expect(addLabResult(who["dr.rao"], asha, { testName: "Hemoglobin", value: "8.4", unit: "mmol/L", collectedAt: new Date().toISOString() }), "two conventions, a factor of four apart").rejects.toEqual(status(400));
   });
 
@@ -315,5 +320,24 @@ describe("outside results in another unit", () => {
     const glucose = await db.labResult.findFirstOrThrow({ where: { sourceMessageId: "UNITCONV1" } });
     expect(glucose).toMatchObject({ value: 130, unit: "mg/dL", referenceHigh: 99, interpretation: "high" });
     expect(glucose.notes).toContain("7.2 mmol/L");
+  });
+
+  it("converts a count sent per cubic millimetre, keeps the sender's range when the unit is only renamed, and never converts another test's code", async () => {
+    const msg = [
+      "MSH|^~\\&|LIS|Unit Test Lab|EHR|SANATIVA|20261223090000||ORU^R01|UNITCONV2|P|2.5.1",
+      "PID|1||SH0000000001^^^SH^MR||Verma^Asha||19680314|F",
+      "OBR|1|||HAEM^Haematology",
+      "OBX|1|NM|6690-2^WBC^LN||7500|cells/cumm|4000-11000||||F|||20261223083000",
+      "OBX|2|NM|777-3^Platelets^LN||420|10*9/L|150-400||||F|||20261223083000",
+      "OBX|3|NM|26465-5^WBC^LN||8000|/uL|0-5||||F|||20261223083000", // the same name under a code that is not this record's blood count
+    ].join("\r");
+    const r = await importHl7(who.lab, { message: msg });
+    expect(r.imported).toBe(2);
+    expect(r.skipped.join(" ")).toMatch(/WBC.*26465-5.*not converted/);
+    const filed = await db.labResult.findMany({ where: { sourceMessageId: "UNITCONV2" }, orderBy: { testName: "asc" } });
+    expect(filed.map((l) => [l.testName, l.value, l.unit, l.referenceLow, l.referenceHigh, l.interpretation])).toEqual([
+      ["Platelets", 420, "10^3/uL", 150, 400, "high"], // only renamed: judged by the laboratory's own range, as it would be in 10^3/uL
+      ["WBC", 7.5, "10^3/uL", 4, 11, "normal"], // converted: the laboratory's range was per cubic millimetre, so the record's applies
+    ]);
   });
 });

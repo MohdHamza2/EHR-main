@@ -246,7 +246,7 @@ export async function addLabResult(actor: Actor, patientId: string, raw: unknown
     // A unit on the conversion list is converted and the original kept in the note; anything else is refused.
     const c = convertToCatalogue(known, i.value, i.unit);
     if (!c) throw new AppError(`${known.name} is recorded here in ${known.unit}, and "${i.unit}" is not a unit this system converts. Convert the value and enter it in ${known.unit}, or leave the unit empty.`, 400);
-    entry = { ...i, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: c.note }; // the sender's range was in the sender's unit
+    entry = { ...i, value: c.value, unit: known.unit, low: c.renamed ? i.low : undefined, high: c.renamed ? i.high : undefined, notes: c.note }; // a converted value leaves the sender's range behind: it was in the sender's unit
   }
   await ensurePatient(patientId);
   await assertChartAccess(actor, patientId);

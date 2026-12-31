@@ -25,7 +25,13 @@ it("keeps every digit when only the decimal point moves, so a critical value sta
 });
 
 it("writes a note that reads well when the test has no unit of its own", () => {
-  expect(convertToCatalogue(t("INR"), 2.5, "{INR}")).toEqual({ value: 2.5, note: "Reported as 2.5 {INR}; converted to 2.5 (same quantity, another name for the unit)." });
+  expect(convertToCatalogue(t("INR"), 2.5, "{INR}")).toEqual({ value: 2.5, renamed: true, note: "Reported as 2.5 {INR}; converted to 2.5 (same quantity, another name for the unit)." });
+});
+
+it("says when the unit was only renamed, so the callers know the sender's range still fits", () => {
+  expect(convertToCatalogue(t("Platelets"), 420, "10^9/L")?.renamed).toBe(true);
+  expect(convertToCatalogue(t("Platelets"), 420000, "/uL")?.renamed).toBe(false);
+  expect(convertToCatalogue(t("Creatinine"), 168, "umol/L")?.renamed).toBe(false);
 });
 
 describe("converting outside results", () => {
@@ -63,6 +69,12 @@ describe("converting outside results", () => {
     ["Urine ACR", 30, "µg/mg", 30],
     ["Urine ACR", 3.4, "mg/mmol{creat}", 30.1],
     ["eGFR", 58, "mL/min/1.73 m^2", 58],
+    ["INR", 2.5, "1", 2.5],
+    ["WBC", 7500, "10^6/L", 7.5],
+    ["HbA1c", 6.5, "%{Hemoglobin}", 6.5],
+    ["Urine ACR", 30, "ug/mg{creat}", 30],
+    ["Platelets", 2.5, "lakh/uL", 250],
+    ["Platelets", 2.5, "Lakhs/mm3", 250],
   ])("%s %s %s -> %s", (name, value, unit, expected) => {
     const r = convertToCatalogue(t(name), value, unit);
     expect(r?.value).toBeCloseTo(expected, 1);
