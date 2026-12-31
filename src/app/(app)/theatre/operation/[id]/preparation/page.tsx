@@ -16,6 +16,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   const actor = await requireUser();
   const op = await preparationSheet(actor, id).catch((e) => {
     if (e instanceof AppError && (e.status === 404 || e.status === 403)) notFound(); // no permission to hand papers over: the page does not exist for this person
+    if (e instanceof AppError && e.status === 423 && !can(actor, "clinical:read")) notFound(); // a restricted record, for someone who cannot state a reason: the same answer as for no operation at all
     if (e instanceof AppError && e.status === 409) return e.message; // moved since the words were written: no paper is made, and the page says why
     throw e;
   });
@@ -23,7 +24,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
     <div className="panel mx-auto max-w-3xl space-y-3">
       <h1 className="text-lg font-semibold">No sheet was made</h1>
       <p role="alert">{op}</p>
-      <Link href="/theatre" className="text-sm font-medium text-primary hover:underline">Go to the theatre list</Link>
+      {can(actor, "theatre:read") ? <Link href="/theatre" className="text-sm font-medium text-primary hover:underline">Go to the theatre list</Link> : <Link href="/patients" className="text-sm font-medium text-primary hover:underline">Go to the patients</Link>}
     </div>
   );
   return (

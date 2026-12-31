@@ -141,6 +141,8 @@ export async function decideDeath(actor: Actor, rawId: unknown, raw: unknown, no
     await tx.appointment.updateMany({ where: { id: { in: cancelledVisitIds } }, data: { status: "CANCELLED" } });
     // an operation still to come is called off too; one already in theatre is finished or cancelled by the team there
     const operations = (await tx.operation.updateMany({ where: { patientId, status: "BOOKED" }, data: { status: "CANCELLED", cancelledAt: now, cancelledByName: actor.name, cancelReason: DEATH_CANCEL } })).count;
+    // nobody is asked to tell the patient about a printed sheet on how to prepare any more
+    await tx.operation.updateMany({ where: { patientId, preparationPrintedAt: { not: null } }, data: { preparationPrintedAt: null } });
     await tx.deathRecord.update({ where: { id }, data: { ...end, closedUserIds, cancelledVisitIds } });
     return { kind: r.kind, effect: `${plural(closedUserIds.length, "portal account")} closed, ${plural(cancelledVisitIds.length, "visit")} cancelled${operations ? `, ${plural(operations, "operation")} called off` : ""}`, ids: `accounts ${closedUserIds.join(",") || "none"}; visits ${cancelledVisitIds.join(",") || "none"}` };
   });

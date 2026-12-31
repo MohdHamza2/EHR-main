@@ -632,7 +632,7 @@ export async function preparationSheet(actor: Actor, id: string) {
   if (!op) throw notFound("Operation not found.");
   await assertChartAccess(actor, op.patientId);
   if (!canPrepare(op) || !op.preparation) throw notFound("Nothing is written on how to prepare for this operation.");
-  if (preparationStale(op)) throw new AppError("These instructions were written before the operation was moved. Read them on the chart and save them for the new time before printing.", 409);
+  if (preparationStale(op)) throw new AppError("These instructions were written before the operation was moved. The theatre team reads them again on the chart and saves them for the new time; then a sheet can be printed.", 409);
   // a paper already out keeps its stamp, whether it is this one again or an earlier one now out of date; a change under such a sheet is after that stamp, so it is flagged
   const paperOut = paperOld(op), stampedAt = op.preparationPrintedAt ?? stampPast(op.preparationAt);
   if (!op.preparationPrintedAt) {
@@ -668,19 +668,22 @@ export async function settlePaper(actor: Actor, id: string, raw: unknown) {
 
 /**
  * For whoever hands papers over without opening the chart (the front desk): this patient's operations that have a sheet to hand over, or a paper that is
- * out of date or belongs to an operation since called off. When, where and what to do about the paper; not what is being done, and none of the words.
+ * out of date or belongs to an operation since called off. This list gives when, where and what to do about the paper. The sheet it leads to is the
+ * patient's own paper and does name the operation and carry the instructions: opening it is recorded, and the patient sees who did.
  */
 export async function papersOf(actor: Actor, patientId: string) {
   authorize(actor, "theatre:paper");
   mustBeIds(patientId);
   const id = z.string().parse(patientId);
   if ((await closedRecords(actor, [id])).has(id)) return { closed: true, rows: [] }; // not even whether an operation is planned
+  // to come with words written, or with a paper out and planned within the last month: an old paper is not chased for ever
+  const today = dayRange(undefined).from, since = new Date(today.getTime() - 30 * 24 * 3_600_000);
   const ops = await db.operation.findMany({
-    where: { patientId: id, patient: { deletedAt: null }, OR: [{ status: "BOOKED", start: { gte: dayRange(undefined).from }, preparation: { not: null } }, { status: { in: ["BOOKED", "CANCELLED"] }, preparationPrintedAt: { not: null } }] },
+    where: { patientId: id, patient: { deletedAt: null }, OR: [{ status: "BOOKED", start: { gte: today }, preparation: { not: null } }, { status: { in: ["BOOKED", "CANCELLED"] }, start: { gte: since }, preparationPrintedAt: { not: null } }] },
     orderBy: { start: "asc" }, take: 20, select: { ...OP, theatre: { select: { name: true } } },
   });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.papers.view", resourceType: "Patient", resourceId: id, patientId: id });
-  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o), paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt })) };
+  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o) && o.start >= today, paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt })) };
 }
 
 /**

@@ -341,7 +341,9 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await front.screenshot({ path: "test-results/evidence/desk-papers.png", fullPage: true });
   expect(await quality(front)).toEqual({ serious: [], overflow: 0 });
   await papers.getByRole("link", { name: /Print the sheet on how to prepare/ }).click();
+  await expect(papers).toContainText("each opening is recorded");
   await expect(front.getByRole("article", { name: "How to prepare for your operation" })).toContainText("Come to the ward at 14:00.");
+  await expect(front.getByRole("article"), "the patient's paper names the operation, and the desk reads it").toContainText("Fixation of a fractured ankle");
   await expect(front.getByRole("link", { name: "← Back to the patient" })).toBeVisible();
   await expect(front.getByRole("button", { name: "The patient has this sheet" }), "the paper that is out is this one").toHaveCount(0);
   await front.context().close();

@@ -845,7 +845,7 @@ async function RecordTab({ chart, actor }: TabProps) {
   );
 }
 
-/** For the front desk, which does not open the chart: the sheets on how to prepare that can be handed over, and papers that are out of date. When and where, never what is being done. */
+/** For the front desk, which does not open the chart: the sheets on how to prepare that can be handed over, and papers that are out of date. The list says when and where; the sheet is the patient's paper and names the operation. */
 async function DeskPapers({ actor, patientId }: { actor: Actor; patientId: string }) {
   const { closed, rows } = await papersOf(actor, patientId);
   return (
@@ -853,11 +853,12 @@ async function DeskPapers({ actor, patientId }: { actor: Actor; patientId: strin
       <h2 id="papers" className="text-base font-semibold">Sheets on how to prepare for an operation</h2>
       {closed ? <p className="hint">This record is restricted: its care team hands over any sheet.</p> : rows.length === 0 ? <p className="hint">No coming operation of this patient has instructions to print.</p> : (
         <ul className="space-y-3">
+          <li className="hint">The sheet names the operation and what the patient is asked to do. Open it to hand it over: each opening is recorded, the patient can see who opened it, and the clinic then counts a paper as being with the patient.</li>
           {rows.map((o) => (
             <li key={o.id} className="space-y-2 text-sm">
               <p className="font-medium">{o.calledOff ? "Called off: was planned for" : "Planned start in theatre:"} {formatDateTime(o.start)} · {o.theatre}</p>
               {o.calledOff ? <p className="text-amber-900">A sheet on how to prepare was printed or handed over on {formatDateTime(o.paperAt)}. If the patient holds it, tell them the operation is called off.</p>
-                : o.paperOld ? <p className="text-amber-900">A sheet printed or handed over on {formatDateTime(o.paperAt)} is out of date: the instructions or the time changed after it. {o.printable ? "Open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient." : "Tell the patient; a new sheet can be printed once the theatre team has saved the instructions for the new time."}</p>
+                : o.paperOld ? <p className="text-amber-900">A sheet printed or handed over on {formatDateTime(o.paperAt)} is out of date: the instructions or the time changed after it. {o.printable ? "Open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient." : "Tell the patient. A new sheet can be printed once the theatre team has written the instructions for the planned time."}</p>
                 : !o.printable && <p className="hint">The instructions were written before this operation was moved. A sheet can be printed once the theatre team has saved them for the new time.</p>}
               <div className="flex flex-wrap items-center gap-3">
                 {o.printable && <Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="font-medium text-primary hover:underline">Print the sheet on how to prepare<span className="sr-only"> for the operation of {formatDateTime(o.start)}</span></Link>}
