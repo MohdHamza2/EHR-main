@@ -713,10 +713,12 @@ export async function preparationWorklist(actor: Actor) {
     // a patient recorded as having died is not chased, as with reminders: that stops before anyone confirms
     where: { status: "BOOKED", start: { gte: from, lt: to }, patient: { deletedAt: null, deceasedBoolean: false }, ...(team ? {} : { OR: [{ preparation: { not: null } }, { preparationPrintedAt: { not: null } }] }) },
     orderBy: { start: "asc" }, take: 500,
-    select: { id: true, patientId: true, procedure: true, start: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, theatre: { select: { name: true } }, patient: { select: { firstName: true, lastName: true, mrn: true, portalUser: { where: { isActive: true, lastLoginAt: { not: null } }, take: 1, select: { id: true } } } } },
+    select: { id: true, patientId: true, procedure: true, start: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, theatre: { select: { name: true } }, patient: { select: { firstName: true, lastName: true, mrn: true, portalUser: { where: { isActive: true, mustChangePassword: false, lastLoginAt: { not: null } }, select: { lastLoginAt: true } } } } },
   });
   const closed = await closedRecords(actor, ops.map((o) => o.patientId));
-  const rows = ops.map(({ patient: { portalUser, ...patient }, theatre, ...o }) => ({ id: o.id, patientId: o.patientId, patient, start: o.start, theatre: theatre.name, procedure: team ? o.procedure : null, needs: prepNeeds(o, portalUser.length > 0), printable: !!o.preparation && !preparationStale(o), closed: closed.has(o.patientId) }))
+  // reached by the portal: an account in use (not one still on its temporary password, which shows nothing) signed in to since the words were last saved.
+  // A session that began before them does not count, which errs towards a sheet being handed over.
+  const rows = ops.map(({ patient: { portalUser, ...patient }, theatre, ...o }) => ({ id: o.id, patientId: o.patientId, patient, start: o.start, theatre: theatre.name, procedure: team ? o.procedure : null, needs: prepNeeds(o, portalUser.some((u) => !!o.preparationAt && u.lastLoginAt! >= o.preparationAt)), printable: !!o.preparation && !preparationStale(o), closed: closed.has(o.patientId) }))
     .filter((r) => r.needs.length && (team || !r.closed))
     .map((r) => (r.closed ? { ...r, procedure: NOT_SHOWN, needs: [] as PrepNeed[], printable: false } : r));
   await audit(actor, { type: "read", action: "theatre.preparation.worklist", resourceType: "Operation", detail: `${rows.length} listed` });

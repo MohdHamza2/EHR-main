@@ -141,12 +141,12 @@ export const PREP_NEEDS = {
   NONE: "No instructions are written yet.",
   STALE: "The time or the theatre changed after the instructions were written: the theatre team must check them and save them again.",
   PAPER: "A printed sheet may be out of date: see the note on the patient's page.",
-  NOT_GIVEN: "The patient has not signed in to the portal and nobody has said a sheet was handed over: print the sheet and hand it over.",
+  NOT_GIVEN: "The patient has not signed in to the portal since the instructions were written and nobody has said a sheet was handed over: print the sheet and hand it over.",
 } as const;
 export type PrepNeed = keyof typeof PREP_NEEDS;
 /**
  * What a booked operation still lacks before its patient is known to have how to prepare; empty when nothing is known to be missing.
- * A portal account that has been signed in to counts as reached, since the portal shows the words; nothing says they were read.
+ * `portal`: the patient has signed in to the portal since the words were last saved. That counts as reached, since the portal shows them; nothing says they were read.
  */
 export const prepNeeds = (op: Parameters<typeof paperOld>[0] & { preparationHanded: boolean }, portal: boolean): PrepNeed[] => {
   const stale = preparationStale(op);
