@@ -302,6 +302,15 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await ops.getByLabel("Minutes").fill("30");
   await ops.getByRole("button", { name: "Book operation" }).click();
   await done(doctor, /Operation booked/);
+  // Version 1.29: how to prepare, in the clinic's own words, for the patient to read on the portal
+  const prep = ops.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
+  await expect(prep).toContainText("nothing written");
+  await prep.getByLabel(/When to come and what to do before/).fill("Come to the ward at 14:00.\nNothing to eat after 08:00.");
+  await prep.getByRole("button", { name: "Save for the patient" }).click();
+  await expect(prep.getByRole("status")).toContainText("Saved.");
+  await expect(prep).toContainText("on the portal");
+  await expect(prep).toContainText("Written by Dr. Meera Rao");
+  await doctor.screenshot({ path: "test-results/evidence/operation-preparation.png", fullPage: true });
   // Version 1.25: two more bookings, one called off for a reason and one that was a mistake
   for (const [procedure, time] of [["Release of a trigger finger", "18:00"], ["Removal of a wrist plate", "19:00"]]) {
     await ops.getByLabel("Operation", { exact: true }).fill(procedure);
@@ -313,6 +322,13 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
     await expect(ops.getByText(procedure)).toBeVisible();
   }
   await doctor.goto("/theatre");
+  // moved by half an hour: the instructions stay, and the list says they were written for the earlier time
+  const fixation = doctor.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Fixation of a fractured ankle" });
+  await expect(fixation).not.toContainText("written for an earlier time");
+  await fixation.getByText(/^Move .*Verma/).click();
+  await fixation.getByLabel("New start").fill(`${today}T16:30`);
+  await fixation.getByRole("button", { name: "Move operation" }).click();
+  await expect(fixation).toContainText("written for an earlier time");
   for (const [procedure, mistake] of [["Release of a trigger finger", false], ["Removal of a wrist plate", true]] as const) {
     const booked = doctor.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: procedure });
     await booked.getByText(/Cancel the operation of .*Verma/).click();
@@ -336,6 +352,11 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(planned).toContainText(/Planned start in theatre: .* · Fixation of a fractured ankle, left side · Theatre 1/);
   await expect(planned).toContainText("Surgeon Dr. Meera Rao · planned anaesthesia: local");
   await expect(planned.getByText("booked", { exact: true })).toBeVisible();
+  const how = planned.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
+  await expect(how).toContainText("Come to the ward at 14:00.");
+  await expect(how).toContainText("Nothing to eat after 08:00.");
+  await expect(how.getByRole("note")).toContainText(/written when the operation was planned for .*The time has changed since/);
+  await expect(planned.getByRole("group", { name: /How to prepare/ }), "none for the one called off").toHaveCount(1);
   await expect(planned).not.toContainText("Excision of a lipoma");
   await waiting.screenshot({ path: "test-results/evidence/portal-operation.png", fullPage: true });
   expect(await quality(waiting)).toEqual({ serious: [], overflow: 0 });

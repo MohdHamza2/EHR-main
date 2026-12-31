@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canPrepare, preparationStale, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 import { mustBeFlags, mustBeIds } from "@/lib/bound";
@@ -143,7 +143,7 @@ export async function bookOperation(actor: Actor, patientId: string, raw: unknow
   return row;
 }
 
-const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true } as const;
+const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true } as const;
 /** The operation, after the check that this person may open the patient's chart. Every change below starts with it. */
 async function operationOf(actor: Actor, id: string) {
   const op = await db.operation.findFirst({ where: { id: z.string().parse(id), patient: { deletedAt: null } }, select: OP });
@@ -217,6 +217,34 @@ export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
   const { count } = await db.operation.updateMany({ where: { id: op.id, OR: [{ status: "BOOKED" }, { status: "IN_THEATRE", timeOutAt: null }] }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledByName: actor.name, cancelReason: reason, bookedInError: mistake } });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
   await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: mistake ? "booked by mistake" : undefined });
+}
+
+const prepInput = z.object({
+  preparation: z.string().max(4000).transform((v) => v.replace(/\r\n?/g, "\n").trim()).pipe(z.string().max(2000, "Keep the instructions under 2,000 characters")).default(""),
+  seen: z.string().max(40).default(""), // when the instructions this form was filled from were written; empty if there were none
+});
+
+/**
+ * Write, change or clear what the patient is told to do before a booked operation: when to come, eating and drinking, medicines, what to bring.
+ * These are the clinic's own words, shown to the patient on the portal exactly as written. No model drafts them and no rule is applied to them.
+ * Saving the same words after a move says they hold for the new time.
+ */
+export async function setPreparation(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "theatre:manage");
+  mustBeIds(id);
+  const { preparation, seen } = prepInput.parse(raw);
+  const op = await operationOf(actor, id);
+  if (!canPrepare(op)) throw new AppError("Preparation instructions are written while the operation is still to come.", 409);
+  // the form sends the whole text, so one filled from an older copy would wipe what a colleague has written since
+  if ((op.preparationAt?.toISOString() ?? "") !== seen) throw new AppError(`${op.preparationByName ?? "A colleague"} changed these instructions after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);
+  const stale = preparationStale(op);
+  if (preparation === (op.preparation ?? "") && !stale) return; // nothing to change
+  const data = preparation ? { preparation, preparationAt: new Date(), preparationByName: actor.name, preparationFor: op.start } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null };
+  // only if nothing moved meanwhile: the start they are written for and the copy they replace are the ones this person saw
+  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, preparationAt: op.preparationAt }, data });
+  if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
+  // what was done, never the words: they are on the operation, and the trail is read by people who may not open the chart
+  await audit(actor, { type: op.preparation ? "update" : "create", action: "theatre.operation.preparation", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: !preparation ? "removed" : !op.preparation ? "written" : preparation === op.preparation ? "kept for the new time" : "changed" });
 }
 
 const stepInput = z.object({ step: z.enum(STEP_KEYS), confirmed: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()), counts: z.string().max(10).optional() });
@@ -395,12 +423,12 @@ export async function implantRegister(actor: Actor, raw: unknown) {
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
 // shortcut: the "booked by mistake" tick cannot be changed once the operation is cancelled; staff see it on the list and the chart. Add a correction step if clinics tick it wrongly.
-const ROW = { bookedInError: true, id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } }, counts: { orderBy: { at: "asc" }, select: COUNT }, implants: { orderBy: { at: "asc" }, select: IMPLANT } } as const;
+const ROW = { bookedInError: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } }, counts: { orderBy: { at: "asc" }, select: COUNT }, implants: { orderBy: { at: "asc" }, select: IMPLANT } } as const;
 type Row = Prisma.OperationGetPayload<{ select: typeof ROW }>;
 const shown = ({ opNote, anaesthetic, counts, implants, ...o }: Row, closed: boolean) => ({
-  ...o, closed, canCount: canCount(o), canImplant: canImplant(o), count: countState(closed ? [] : counts), counts: closed ? [] : counts, implants: closed ? [] : implants.map((m) => ({ ...m, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start) })), next: nextStep(o), canCancel: canCancel(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
+  ...o, closed, canCount: canCount(o), canImplant: canImplant(o), count: countState(closed ? [] : counts), counts: closed ? [] : counts, implants: closed ? [] : implants.map((m) => ({ ...m, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start) })), next: nextStep(o), canCancel: canCancel(o), canPrepare: canPrepare(o), prepStale: !closed && preparationStale(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
   // a record this person may not open without a reason: who is on the list and when, not what is being done
-  ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null, bookedInError: false } : {}),
+  ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null, bookedInError: false, preparation: null, preparationByName: null } : {}),
 });
 
 /** One day's list, theatre by theatre, in the order the operations are planned. */
@@ -616,10 +644,14 @@ export async function ownComingOperations(actor: Actor) {
   const ops = await db.operation.findMany({
     where: { patientId, patient: { deletedAt: null }, start: { gte: dayRange(undefined).from }, OR: [{ status: "BOOKED" }, { status: "CANCELLED", signInAt: null, bookedInError: false }] }, // a booking that was itself a mistake was never the patient's plan
     orderBy: { start: "asc" }, take: 20,
-    select: { id: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistName: true, start: true, status: true, cancelledAt: true, theatre: { select: { name: true } } },
+    select: { id: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistName: true, start: true, status: true, cancelledAt: true, preparation: true, preparationAt: true, preparationFor: true, theatre: { select: { name: true } } },
   });
   if (ops.length) await audit(actor, { type: "read", action: "portal.operations.view", resourceType: "Operation", patientId });
-  return ops.map(({ theatre, ...o }) => ({ ...o, theatre: theatre.name }));
+  // how to prepare, in the clinic's words, for one still booked; with the time it was written for when the operation has moved since
+  return ops.map(({ theatre, preparation, preparationAt, preparationFor, ...o }) => {
+    const told = o.status === "BOOKED" && !!preparation, moved = told && preparationStale({ preparation, preparationFor, start: o.start });
+    return { ...o, theatre: theatre.name, preparation: told ? preparation : null, preparationAt: told ? preparationAt : null, preparationMoved: moved, preparationFor: moved ? preparationFor : null };
+  });
 }
 
 /** My own implant card. An empty one is not an error: most people have no implant. Like the rest of the portal it shows what is finished: an implant appears once its operation is signed out. */

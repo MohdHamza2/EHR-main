@@ -241,6 +241,72 @@ describe("reading the list", () => {
 });
 
 describe("the patient's own coming operations", () => {
+  it("shows the patient how to prepare, in the clinic's own words, and says when they were written for another time", async () => {
+    const person = await db.patient.create({ data: { mrn: "SHTHEATRE61", firstName: "Mina", lastName: "Preptest", dateOfBirth: new Date("1980-01-01"), gender: "FEMALE" } });
+    const u = await db.user.create({ data: { email: "mina.portal@test.invalid", name: "Mina Preptest", role: "PATIENT", password: "x", patientId: person.id } });
+    const mina: Actor = { id: u.id, name: u.name, role: "PATIENT", patientId: person.id }, nurse = who["nurse.priya"], doctor = who["dr.rao"];
+    const op = await theatre.bookOperation(nurse, person.id, { ...hernia(), surgeonId: fourth.id, start: local(at(11, 5)) });
+    const mine = async (id = op.id) => (await theatre.ownComingOperations(mina)).find((o) => o.id === id)!;
+    const row = () => db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparation: true, preparationAt: true, preparationByName: true, start: true } });
+    const seen = async () => (await row()).preparationAt?.toISOString() ?? "";
+    const trail = async () => (await db.auditEvent.findMany({ where: { action: "theatre.operation.preparation", patientId: person.id } })).map((e) => e.outcomeDescription).sort();
+    const onChart = async () => (await theatre.operationsOf(nurse, person.id)).find((o) => o.id === op.id)!;
+    expect(await mine()).toMatchObject({ preparation: null, preparationAt: null, preparationFor: null, preparationMoved: false });
+    // written by those who run the theatre list: not the desk, the administrator, this patient or another
+    for (const actor of [who.frontdesk, who.admin, mina, who["asha.verma"]]) await expect(theatre.setPreparation(actor, op.id, { preparation: "Come at 7" }), actor.role).rejects.toEqual(status(403));
+    expect(await trail()).toEqual([]);
+
+    const words = "Come to the ward at 7:00.\nNothing to eat after midnight; water until 5:00.\nदवाइयाँ साथ लाएँ।";
+    await theatre.setPreparation(nurse, op.id, { preparation: `  ${words.replace(/\n/g, "\r\n")}  `, seen: "" });
+    expect(await mine(), "as written, in any language, with the line breaks").toMatchObject({ preparation: words, preparationMoved: false, preparationFor: null, preparationAt: (await row()).preparationAt });
+    expect(await onChart()).toMatchObject({ preparation: words, preparationByName: nurse.name, prepStale: false, canPrepare: true });
+    expect(JSON.stringify(await theatre.ownComingOperations(who["asha.verma"])), "another patient reads none of it").not.toContain("Come to the ward");
+    // a form filled from an older copy does not wipe what a colleague wrote since
+    await expect(theatre.setPreparation(doctor, op.id, { preparation: "Come at 8", seen: "" })).rejects.toThrow(new RegExp(`${nurse.name} changed these instructions`));
+    expect((await row()).preparation).toBe(words);
+    // the same words again change nothing and leave no entry; other words do
+    const first = await seen();
+    await theatre.setPreparation(doctor, op.id, { preparation: words, seen: first });
+    expect([await seen(), (await row()).preparationByName]).toEqual([first, nurse.name]);
+    const more = `${words}\nBring your reports.`;
+    await theatre.setPreparation(doctor, op.id, { preparation: more, seen: first });
+    expect((await row()).preparationByName).toBe(doctor.name);
+    await expect(theatre.setPreparation(nurse, op.id, { preparation: "x".repeat(2001), seen: await seen() })).rejects.toThrow(/under 2,000/);
+
+    // moved: the words stay, and the patient and the team are told they were written for the earlier time
+    const was = (await row()).start;
+    await theatre.moveOperation(nurse, op.id, { theatreId: one, start: local(at(15, 6)), minutes: "60" });
+    expect(await mine()).toMatchObject({ preparation: more, preparationMoved: true, preparationFor: was });
+    expect(await onChart()).toMatchObject({ prepStale: true, preparationFor: was });
+    // saving the same words says they hold for the new time
+    await theatre.setPreparation(nurse, op.id, { preparation: more, seen: await seen() });
+    expect(await mine()).toMatchObject({ preparation: more, preparationMoved: false, preparationFor: null });
+    expect(await onChart()).toMatchObject({ prepStale: false, preparationByName: nurse.name });
+    // emptied: off the portal
+    await theatre.setPreparation(nurse, op.id, { preparation: "   ", seen: await seen() });
+    expect(await mine()).toMatchObject({ preparation: null, preparationAt: null, preparationMoved: false });
+    expect(await trail()).toEqual(["changed", "kept for the new time", "removed", "written"]);
+    expect(JSON.stringify(await db.auditEvent.findMany({ where: { patientId: person.id } })), "the trail says what was done, never the words").not.toMatch(/midnight|reports/);
+
+    // a made-up id reaches nothing
+    for (const bad of [{ not: "" }, undefined, 7]) await expect(theatre.setPreparation(nurse, bad as never, { preparation: "Come at 7" })).rejects.toThrow(/not understood/);
+    // a restricted record: the words are not on the day's list, and changing them asks for a reason first; the patient still reads their own
+    await theatre.setPreparation(nurse, op.id, { preparation: "Come at 6:30", seen: "" });
+    await db.patient.update({ where: { id: person.id }, data: { restricted: true } });
+    try {
+      await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 9", seen: await seen() })).rejects.toEqual(status(423));
+      const day = await theatre.theatreList(nurse, dayOf(at(15, 6)));
+      expect(day.theatres.flatMap((t) => t.operations).find((o) => o.id === op.id)).toMatchObject({ closed: true, preparation: null, preparationByName: null, prepStale: false });
+      expect(JSON.stringify(day)).not.toContain("Come at 6:30");
+      expect((await mine()).preparation).toBe("Come at 6:30");
+    } finally { await db.patient.update({ where: { id: person.id }, data: { restricted: false } }); }
+    // called off: the patient is no longer told how to prepare, nothing more is written, and the chart keeps what they had been told
+    await theatre.cancelOperation(nurse, op.id, { reason: "Patient unwell" });
+    expect(await mine()).toMatchObject({ status: "CANCELLED", preparation: null, preparationAt: null, preparationMoved: false });
+    await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 8", seen: await seen() })).rejects.toEqual(status(409));
+    expect(await onChart()).toMatchObject({ preparation: "Come at 6:30", canPrepare: false });
+  });
+
   it("shows the patient what is booked and what was called off before theatre, and nothing the team wrote for itself", async () => {
     const person = await db.patient.create({ data: { mrn: "SHTHEATRE31", firstName: "Lata", lastName: "Theatretest", dateOfBirth: new Date("1975-01-01"), gender: "FEMALE" } });
     const u = await db.user.create({ data: { email: "lata.portal@test.invalid", name: "Lata Theatretest", role: "PATIENT", password: "x", patientId: person.id } });
@@ -257,7 +323,7 @@ describe("the patient's own coming operations", () => {
       [soon.id, "BOOKED", "Repair of inguinal hernia", "RIGHT", "SPINAL", fourth.name, "Theatre Test 1"],
       [later.id, "BOOKED", "Removal of a skin lesion", "NONE", "LOCAL", fourth.name, "Theatre Test 1"],
     ]);
-    expect(Object.keys(mine[0]).sort(), "no booking remark, no reason, nobody's name but the surgeon's and anaesthetist's").toEqual(["anaesthesia", "anaesthetistName", "cancelledAt", "id", "procedure", "side", "start", "status", "surgeonName", "theatre"]);
+    expect(Object.keys(mine[0]).sort(), "no booking remark, no reason, nobody's name but the surgeon's and anaesthetist's").toEqual(["anaesthesia", "anaesthetistName", "cancelledAt", "id", "preparation", "preparationAt", "preparationFor", "preparationMoved", "procedure", "side", "start", "status", "surgeonName", "theatre"]);
     expect(await views()).toBe(1);
     expect((await theatre.ownComingOperations(who["asha.verma"])).map((o) => o.id), "another patient sees none of them").not.toContain(soon.id);
 

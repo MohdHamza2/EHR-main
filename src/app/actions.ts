@@ -192,6 +192,7 @@ export const bookOperationAction = async (patientId: string, _: S, fd: FormData)
 export const moveOperationAction = async (id: string, _: S, fd: FormData): Promise<S> => refused(id) ?? attempt((a) => theatre.moveOperation(a, id, fields(fd)), { revalidate: "/theatre", message: "Operation moved." });
 export const setAnaesthetistAction = async (id: string, _: S, fd: FormData): Promise<S> => refused(id) ?? attempt((a) => theatre.setAnaesthetist(a, id, fields(fd)), { revalidate: "/theatre", message: "Anaesthetist saved." });
 export const cancelOperationAction = async (id: string, _: S, fd: FormData): Promise<S> => refused(id) ?? attempt((a) => theatre.cancelOperation(a, id, fields(fd)), { revalidate: "/theatre", message: "Operation cancelled." });
+export const setPreparationAction = async (patientId: string, id: string, _: S, fd: FormData): Promise<S> => refused(patientId, id) ?? attempt((a) => theatre.setPreparation(a, id, fields(fd)), { revalidate: chart(patientId), message: "Saved. The patient sees on the portal what is in the box now." });
 export const saveOperationNoteAction = async (patientId: string, id: string, _: S, fd: FormData): Promise<ActionState<string>> => {
   const no = refused(patientId, id);
   if (no) return no;

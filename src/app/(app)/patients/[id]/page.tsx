@@ -593,6 +593,19 @@ async function CareTab({ chart, actor }: TabProps) {
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}</span>
                   <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link>{(o.noteState === "SIGNED" || o.recordState === "SIGNED") && <Link href={`/theatre/operation/${o.id}`} className="font-medium text-primary hover:underline">Print<span className="sr-only"> the signed papers of {o.procedure}</span></Link>}</span>
+                  {(o.preparation || (book && o.canPrepare)) && (
+                    <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`How to prepare, ${o.procedure}`}>
+                      <p className="font-medium">How the patient should prepare {o.canPrepare && (!o.preparation ? <Pill tone="slate">nothing written</Pill> : o.prepStale ? <Pill tone="amber">written for an earlier time</Pill> : <Pill tone="green">on the portal</Pill>)}</p>
+                      {o.preparation && <p className="hint">Written by {o.preparationByName} on {o.preparationAt ? formatDateTime(o.preparationAt) : "an unknown day"}{o.prepStale && o.preparationFor ? `, for a start of ${formatDateTime(o.preparationFor)}. The operation has moved since, and the patient sees these with a warning: read them again and save, also if nothing needs changing` : ""}.</p>}
+                      {book && o.canPrepare ? (
+                        <ActionForm action={act.setPreparationAction.bind(null, chart.id, o.id)} submit="Save for the patient" variant="outline" keepValues>
+                          <input type="hidden" name="seen" value={o.preparationAt?.toISOString() ?? ""} />
+                          <div><label className="label" htmlFor={`prep-${o.id}`}>When to come and what to do before</label><textarea id={`prep-${o.id}`} name="preparation" rows={5} maxLength={2000} className="field" defaultValue={o.preparation ?? ""} aria-describedby={`prep-hint-${o.id}`} /></div>
+                          <p className="hint" id={`prep-hint-${o.id}`}>The patient reads this on the portal exactly as written, in whatever language you write it: when to arrive, eating and drinking, which medicines to take or leave out, what to bring. The system checks and adds nothing. No message is sent, so tell the patient too. Empty the box and save to take it off the portal.</p>
+                        </ActionForm>
+                      ) : <p className="whitespace-pre-wrap break-words">{o.preparation}</p>}
+                    </div>
+                  )}
                   {(o.counts.length > 0 || o.implants.length > 0) && <div className="w-full space-y-2"><CountSheet op={o} who={o.procedure} manage={false} /><ImplantList op={o} who={o.procedure} manage={false} /><p className="hint">Counts and implants are entered and corrected on the theatre list of the day.</p></div>}
                   {o.noteState && (
                     <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`Operation note, ${o.procedure}`}>

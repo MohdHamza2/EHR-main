@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canCount, canImplant, countState, countWords, implantExpired, stampAfter } from "./theatre";
-import { asaLabel, canCancel, canMove, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
+import { asaLabel, canCancel, canMove, canPrepare, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -11,6 +11,14 @@ describe("the three pauses of an operation", () => {
     expect(nextStep({ status: "IN_THEATRE", signInAt: at(9), timeOutAt: at(9, 20) })).toBe("SIGN_OUT");
     expect(nextStep({ status: "DONE", signInAt: at(9), timeOutAt: at(9, 20), signOutAt: at(10) })).toBeNull();
     expect(nextStep({ status: "CANCELLED" })).toBeNull();
+  });
+  it("lets the patient be told how to prepare while the operation is to come, and knows words written for another time", () => {
+    expect(["BOOKED", "IN_THEATRE", "DONE", "CANCELLED"].filter((status) => canPrepare({ status }))).toEqual(["BOOKED"]);
+    const words = { preparation: "Come at 7", preparationFor: at(9), start: at(9) };
+    expect(preparationStale(words)).toBe(false);
+    expect(preparationStale({ ...words, start: at(9, 1) }), "moved by a minute").toBe(true);
+    expect(preparationStale({ ...words, preparationFor: null }), "no record of the time they were written for: not vouched for").toBe(true);
+    expect(preparationStale({ preparation: null, preparationFor: null, start: at(9) }), "nothing written is not out of date").toBe(false);
   });
   it("lets an operation be called off until the first cut, and moved only before it starts", () => {
     expect(canCancel({ status: "BOOKED" })).toBe(true);

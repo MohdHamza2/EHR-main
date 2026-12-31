@@ -45,7 +45,7 @@ export default async function PortalAppointments() {
       {operations.length > 0 && (
         <section className="panel space-y-2" aria-labelledby="operations">
           <h2 id="operations">My operation</h2>
-          {operations.some((o) => o.status === "BOOKED") && <p className="text-sm">The time below is the planned start in theatre, not when to arrive. The clinic tells you when to come and how to prepare.</p>}
+          {operations.some((o) => o.status === "BOOKED") && <p className="text-sm">The time below is the planned start in theatre, not when to arrive. When to come and how to prepare is written under each operation once the clinic has added it.</p>}
           <ul className="divide-y text-sm">
             {operations.map((o) => (
               <li key={o.id} className="space-y-1 py-2">
@@ -54,6 +54,14 @@ export default async function PortalAppointments() {
                   {o.status === "CANCELLED" ? <Pill tone="amber">called off</Pill> : <Pill tone="green">booked</Pill>}
                 </p>
                 <p className="hint break-words">Surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}{o.anaesthesia === "NONE" ? "" : ` · planned anaesthesia: ${(ANAESTHESIA[o.anaesthesia as Anaesthesia] ?? o.anaesthesia).toLowerCase()}`}</p>
+                {o.status === "BOOKED" && (o.preparation ? (
+                  <div className="space-y-2 rounded-md border p-3" role="group" aria-label={`How to prepare, ${o.procedure}`}>
+                    <p className="font-medium">How to prepare</p>
+                    {o.preparationMoved && <p role="note" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">These instructions were written{o.preparationFor ? ` when the operation was planned for ${formatDateTime(o.preparationFor)}` : " for an earlier time"}. The time has changed since, so any time in them may be wrong. Send the clinic a message or call before you rely on them.</p>}
+                    <p className="whitespace-pre-wrap break-words">{o.preparation}</p>
+                    <p className="hint">Written by the clinic{o.preparationAt ? ` on ${formatDateTime(o.preparationAt)}` : ""}. If anything is unclear, or you cannot do what it says, send the clinic a message or call.</p>
+                  </div>
+                ) : <p className="hint">The clinic has not written here how to prepare. It tells you when to come and what to do before; if nobody has, send a message or call.</p>)}
                 {o.status === "CANCELLED" && <p>This operation was called off{o.cancelledAt ? ` on ${formatDate(o.cancelledAt)}` : ""}. If nobody has told you why, or what happens next, send the clinic a message.</p>}
               </li>
             ))}
