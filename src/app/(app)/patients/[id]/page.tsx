@@ -605,7 +605,7 @@ async function CareTab({ chart, actor }: TabProps) {
                           {book && <ActionButton action={act.paperToldAction.bind(null, chart.id, o.id)} confirm="Record that the patient was told that the printed sheet no longer holds? This cannot be undone.">The patient was told</ActionButton>}
                         </div>
                       )}
-                      {o.canPrepare && o.preparation && !o.prepStale && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
+                      {o.canPrepare && o.preparation && !o.prepStale && dayOf(o.start) >= dayOf(new Date()) && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
                       {o.status === "CANCELLED" && o.preparationPrintedAt && (
                         <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                           <p>A sheet of these instructions was printed or handed over on {formatDateTime(o.preparationPrintedAt)}. If the patient holds it, tell them the operation is called off.</p>

@@ -631,7 +631,8 @@ export async function preparationSheet(actor: Actor, id: string) {
   });
   if (!op) throw notFound("Operation not found.");
   await assertChartAccess(actor, op.patientId);
-  if (!canPrepare(op) || !op.preparation) throw notFound("Nothing is written on how to prepare for this operation.");
+  // one whose day has passed without it starting is not to come either: no paper is made for it
+  if (!canPrepare(op) || !op.preparation || op.start < dayRange(undefined).from) throw notFound("Nothing is written on how to prepare for this operation.");
   if (preparationStale(op)) throw new AppError("These instructions were written before the operation was moved. The theatre team reads them again on the chart and saves them for the new time; then a sheet can be printed.", 409);
   // a paper already out keeps its stamp, whether it is this one again or an earlier one now out of date; a change under such a sheet is after that stamp, so it is flagged
   const paperOut = paperOld(op), stampedAt = op.preparationPrintedAt ?? stampPast(op.preparationAt);
@@ -676,14 +677,14 @@ export async function papersOf(actor: Actor, patientId: string) {
   mustBeIds(patientId);
   const id = z.string().parse(patientId);
   if ((await closedRecords(actor, [id])).has(id)) return { closed: true, rows: [] }; // not even whether an operation is planned
-  // to come with words written, or with a paper out and planned within the last month: an old paper is not chased for ever
+  // to come, with words written or a paper out; or called off within the last month with a paper out: an old paper is not chased for ever
   const today = dayRange(undefined).from, since = new Date(today.getTime() - 30 * 24 * 3_600_000);
   const ops = await db.operation.findMany({
-    where: { patientId: id, patient: { deletedAt: null }, OR: [{ status: "BOOKED", start: { gte: today }, preparation: { not: null } }, { status: { in: ["BOOKED", "CANCELLED"] }, start: { gte: since }, preparationPrintedAt: { not: null } }] },
+    where: { patientId: id, patient: { deletedAt: null }, OR: [{ status: "BOOKED", start: { gte: today }, OR: [{ preparation: { not: null } }, { preparationPrintedAt: { not: null } }] }, { status: "CANCELLED", start: { gte: since }, preparationPrintedAt: { not: null } }] },
     orderBy: { start: "asc" }, take: 20, select: { ...OP, theatre: { select: { name: true } } },
   });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.papers.view", resourceType: "Patient", resourceId: id, patientId: id });
-  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o) && o.start >= today, paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt })) };
+  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o), paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt })) };
 }
 
 /**

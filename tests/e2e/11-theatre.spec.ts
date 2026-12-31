@@ -332,7 +332,7 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await paper.getByRole("link", { name: "+ हिन्दी" }).click();
   await expect(paper.getByRole("article")).toContainText("अपने ऑपरेशन की तैयारी कैसे करें");
   await expect(paper.getByRole("article")).toContainText("Come to the ward at 14:00.");
-  // Version 1.31: the front desk, which does not open the chart, hands the same sheet over: it is shown when and where, not what is being done
+  // Version 1.31: the front desk, which does not open the chart, hands the same sheet over: its list says when and where; the sheet is the patient's paper and names the operation
   const front = await as(browser, "frontdesk");
   await front.goto(new URL(doctor.url()).pathname);
   const papers = front.getByRole("region", { name: "Sheets on how to prepare for an operation" });
@@ -340,8 +340,8 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(front.getByRole("main")).not.toContainText("Fixation of a fractured ankle");
   await front.screenshot({ path: "test-results/evidence/desk-papers.png", fullPage: true });
   expect(await quality(front)).toEqual({ serious: [], overflow: 0 });
-  await papers.getByRole("link", { name: /Print the sheet on how to prepare/ }).click();
   await expect(papers).toContainText("each opening is recorded");
+  await papers.getByRole("link", { name: /Print the sheet on how to prepare/ }).click();
   await expect(front.getByRole("article", { name: "How to prepare for your operation" })).toContainText("Come to the ward at 14:00.");
   await expect(front.getByRole("article"), "the patient's paper names the operation, and the desk reads it").toContainText("Fixation of a fractured ankle");
   await expect(front.getByRole("link", { name: "← Back to the patient" })).toBeVisible();

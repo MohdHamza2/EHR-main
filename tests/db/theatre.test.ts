@@ -590,8 +590,15 @@ describe("the patient's own coming operations", () => {
     // a paper of long ago is not chased for ever, and a sheet is not printed for a day that has passed
     const old = await db.operation.create({ data: { patientId: person.id, theatreId: one, procedure: "Old", side: "NONE", anaesthesia: "LOCAL", surgeonId: fourth.id, surgeonName: fourth.name, start: at(9, -40), minutes: 30, status: "BOOKED", bookedByName: "test", preparation: "Come at 7", preparationAt: at(9, -45), preparationFor: at(9, -40), preparationTheatreId: one, preparationPrintedAt: at(10, -45) } });
     expect(await papers()).toEqual([]);
+    // nor is one whose day passed without it starting: there is nothing to print or to say, and no sheet is made of it for anyone
     await db.operation.update({ where: { id: old.id }, data: { start: at(9, -3), preparationFor: at(9, -3) } });
-    expect(await papers(), "three days ago, never started: the paper is still listed, with nothing to print").toMatchObject([{ id: old.id, printable: false, paperOld: false, paperAt: expect.any(Date) }]);
+    expect(await papers()).toEqual([]);
+    for (const actor of [desk, nurse]) await expect(theatre.preparationSheet(actor, old.id), actor.role).rejects.toEqual(status(404));
+    // called off three days ago with that paper out: the desk is still reminded; forty days ago, no longer
+    await db.operation.update({ where: { id: old.id }, data: { status: "CANCELLED" } });
+    expect(await papers()).toMatchObject([{ id: old.id, calledOff: true, printable: false, paperOld: false }]);
+    await db.operation.update({ where: { id: old.id }, data: { start: at(9, -40) } });
+    expect(await papers()).toEqual([]);
     await db.operation.delete({ where: { id: old.id } });
     // a made-up id reaches nothing, and the trail never holds the words
     expect(await theatre.papersOf(desk, "none")).toEqual({ closed: false, rows: [] });
