@@ -226,10 +226,11 @@ describe("reading the list", () => {
     const table = await db.operation.create({ data: { patientId: c, theatreId: two, procedure: "Under way", side: "NONE", anaesthesia: "GENERAL", surgeonId: second.id, surgeonName: second.name, start: at(18, 3), minutes: 30, status: "IN_THEATRE", bookedByName: "test", signInAt: new Date(), signInByName: "test" } });
     // a printed sheet on how to prepare is out for the one waiting; nothing about a paper is answered for one already in theatre
     await db.operation.updateMany({ where: { id: { in: [waiting.id, table.id] } }, data: { preparationPrintedAt: new Date() } });
-    for (const how of ["told", "sheet"]) await expect(theatre.settlePaper(who["nurse.priya"], table.id, { how }), how).rejects.toEqual(status(409));
+    for (const how of ["told", "sheet", "none"]) await expect(theatre.settlePaper(who["nurse.priya"], table.id, { how }), how).rejects.toEqual(status(409));
+    await db.operation.update({ where: { id: waiting.id }, data: { preparationHanded: true } });
     expect((await deaths.decideDeath(who["nurse.priya"], reported.id, "CONFIRMED")).message, "the person confirming is told").toMatch(/2 operations called off/);
     // and nobody is asked to tell the patient about that paper
-    expect(await db.operation.count({ where: { patientId: c, preparationPrintedAt: { not: null } } })).toBe(0);
+    expect(await db.operation.count({ where: { patientId: c, OR: [{ preparationPrintedAt: { not: null } }, { preparationHanded: true }] } })).toBe(0);
     expect(await theatre.papersOf(who.frontdesk, c)).toEqual({ closed: false, rows: [] });
     expect(await db.operation.findUniqueOrThrow({ where: { id: waiting.id } })).toMatchObject({ status: "CANCELLED", cancelReason: "The patient's death was confirmed", cancelledByName: who["nurse.priya"].name });
     await expect(theatre.bookOperation(who["dr.rao"], c, { ...hernia(), start: local(at(14)) })).rejects.toThrow(/recorded as having died/);
@@ -370,7 +371,7 @@ describe("the patient's own coming operations", () => {
     const person = await db.patient.create({ data: { mrn: "SHTHEATRE62", firstName: "Nila", lastName: "Papertest", dateOfBirth: new Date("1975-01-01"), gender: "FEMALE" } });
     const nurse = who["nurse.priya"], doctor = who["dr.rao"];
     const op = await theatre.bookOperation(nurse, person.id, { ...hernia(), surgeonId: fourth.id, start: local(at(11, 7)), note: "Staff remark: latex" });
-    const row = () => db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparationAt: true, preparationPrintedAt: true, start: true, theatreId: true } });
+    const row = () => db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparationAt: true, preparationPrintedAt: true, preparationHanded: true, start: true, theatreId: true } });
     const write = async (preparation: string) => { const r = await row(); return theatre.setPreparation(nurse, op.id, { preparation, seen: r.preparationAt?.toISOString() ?? "", planned: `${r.start.toISOString()} ${r.theatreId}` }); };
     const onChart = async () => (await theatre.operationsOf(nurse, person.id)).find((o) => o.id === op.id)!;
     const onList = async (d: Date) => (await theatre.theatreList(nurse, dayOf(d))).theatres.flatMap((t) => t.operations).find((o) => o.id === op.id)!;
@@ -417,7 +418,8 @@ describe("the patient's own coming operations", () => {
     expect(sheet.stampedAt.getTime()).toBeGreaterThan((await row()).preparationAt!.getTime());
     expect(await prints()).toBe(1);
     expect(await onChart()).toMatchObject({ prepStale: false, prepPaperOld: false });
-    await expect(theatre.settlePaper(nurse, op.id, { how: "sheet", ...of(sheet) }), "the paper that is out is the current one").rejects.toEqual(status(409));
+    expect(await row(), "opened, which is not handed over").toMatchObject({ preparationHanded: false });
+    expect(sheet.preparationHanded).toBe(false);
     // opened again while nothing changed, also by two people at once: the same paper keeps its stamp
     for (const again of await Promise.all([theatre.preparationSheet(nurse, op.id), theatre.preparationSheet(doctor, op.id)])) expect(again.stampedAt.getTime()).toBe(sheet.stampedAt.getTime());
     const out = (await row()).preparationPrintedAt!;
@@ -440,6 +442,11 @@ describe("the patient's own coming operations", () => {
     await expect(theatre.settlePaper(nurse, op.id, { how: "sheet", ...of(await row()), planned: "elsewhere" }), "the words it showed, but not the plan").rejects.toEqual(status(409));
     expect(await onChart(), "still said").toMatchObject({ prepPaperOld: true });
     await theatre.settlePaper(nurse, op.id, { how: "sheet", ...of(await theatre.preparationSheet(nurse, op.id)) });
+    // said once: now the patient counts as holding this sheet, and nobody can say that none was handed over
+    expect(await row()).toMatchObject({ preparationHanded: true });
+    expect(await onChart()).toMatchObject({ preparationHanded: true });
+    await expect(theatre.settlePaper(nurse, op.id, { how: "sheet", ...of(await row()) }), "already said").rejects.toEqual(status(409));
+    await expect(theatre.settlePaper(nurse, op.id, { how: "none" }), "someone said the patient has it").rejects.toEqual(status(409));
     expect(await onChart()).toMatchObject({ prepPaperOld: false });
     expect((await row()).preparationPrintedAt!.getTime()).toBeGreaterThan((await row()).preparationAt!.getTime());
 
@@ -497,7 +504,7 @@ describe("the patient's own coming operations", () => {
     try {
       await expect(theatre.preparationSheet(nurse, op.id)).rejects.toEqual(status(423));
       await expect(theatre.settlePaper(nurse, op.id, { how: "told" })).rejects.toEqual(status(423));
-      expect(await onList(at(9, 7))).toMatchObject({ closed: true, preparationPrintedAt: null, prepPaperOld: false });
+      expect(await onList(at(9, 7))).toMatchObject({ closed: true, preparationPrintedAt: null, preparationHanded: false, prepPaperOld: false });
     } finally { await db.patient.update({ where: { id: person.id }, data: { restricted: false } }); }
     expect(await onChart(), "open again: it was hidden, not cleared").toMatchObject({ prepPaperOld: true });
 
@@ -507,7 +514,7 @@ describe("the patient's own coming operations", () => {
       await expect(theatre.preparationSheet(nurse, bad as never)).rejects.toThrow(/not understood/);
       await expect(theatre.settlePaper(nurse, bad as never, { how: "told" })).rejects.toThrow(/not understood/);
     }
-    expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.paper", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["new sheet handed over", "new sheet handed over", "patient told", "patient told"]);
+    expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.paper", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["patient told", "patient told", "sheet handed over", "sheet handed over"]);
     expect(JSON.stringify(await db.auditEvent.findMany({ where: { patientId: person.id } }))).not.toMatch(/midnight|6:30|6:15|6:45|6:50|5:00|4:00/);
     // called off: nothing is to come, so there is no sheet; the day's list still knows a paper was out, to remind whoever tells the patient
     const before = await prints();
@@ -528,7 +535,7 @@ describe("the patient's own coming operations", () => {
     const person = await db.patient.create({ data: { mrn: "SHTHEATRE63", firstName: "Oma", lastName: "Desktest", dateOfBirth: new Date("1982-01-01"), gender: "FEMALE" } });
     const nurse = who["nurse.priya"], desk = who.frontdesk;
     const op = await theatre.bookOperation(nurse, person.id, { ...hernia(), surgeonId: fourth.id, start: local(at(11, 8)), note: "Staff remark: latex" });
-    const row = () => db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparationAt: true, preparationPrintedAt: true, start: true, theatreId: true } });
+    const row = () => db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparationAt: true, preparationPrintedAt: true, preparationHanded: true, start: true, theatreId: true } });
     const of = (s: { preparationAt: Date | null; start: Date; theatreId: string }) => ({ seen: s.preparationAt!.toISOString(), planned: `${s.start.toISOString()} ${s.theatreId}` });
     const write = async (preparation: string) => { const r = await row(); return theatre.setPreparation(nurse, op.id, { preparation, seen: r.preparationAt?.toISOString() ?? "", planned: `${r.start.toISOString()} ${r.theatreId}` }); };
     const papers = async () => (await theatre.papersOf(desk, person.id)).rows;
@@ -540,7 +547,7 @@ describe("the patient's own coming operations", () => {
     await write("Come to the ward at 7:00.");
     // the desk is told when and where, and what to do about the paper: not the operation, the words or the team's remark
     const first = await papers();
-    expect(first).toEqual([{ id: op.id, start: at(11, 8), theatre: expect.any(String), calledOff: false, printable: true, paperOld: false, paperAt: null }]);
+    expect(first).toEqual([{ id: op.id, start: at(11, 8), theatre: expect.any(String), calledOff: false, printable: true, paperOld: false, paperAt: null, handed: false }]);
     expect(JSON.stringify(first)).not.toMatch(/hernia|ward at 7|latex/i);
     expect(await looked()).toBe(1);
     // the sheet itself is what the patient is given, so the desk may open it, operation and words included, and that is in the trail; the chart, the list and writing stay with the theatre team
@@ -554,21 +561,29 @@ describe("the patient's own coming operations", () => {
     await expect(theatre.theatreList(desk, dayOf(at(11, 8)))).rejects.toEqual(status(403));
     await expect(theatre.setPreparation(desk, op.id, { preparation: "Come at 9", ...of(await row()) })).rejects.toEqual(status(403));
     await expect(theatre.moveOperation(desk, op.id, { theatreId: one, start: local(at(9, 8)), minutes: "60" })).rejects.toEqual(status(403));
-    expect(await papers()).toMatchObject([{ printable: true, paperOld: false, paperAt: expect.any(Date) }]);
+    expect(await papers(), "opened, which is not handed over").toMatchObject([{ printable: true, paperOld: false, paperAt: expect.any(Date), handed: false }]);
 
-    // the words change: the desk is told the paper is out of date, opens the new sheet and says the patient has it
+    // the words change: the desk is asked about the sheet that was opened before; nobody handed it over, and the desk says so, once
     await write("Come to the ward at 6:30.");
-    expect(await papers()).toMatchObject([{ printable: true, paperOld: true }]);
+    expect(await papers()).toMatchObject([{ printable: true, paperOld: true, handed: false }]);
+    await theatre.settlePaper(desk, op.id, { how: "none" });
+    expect(await papers()).toMatchObject([{ printable: true, paperOld: false, paperAt: null, handed: false }]);
+    await expect(theatre.settlePaper(desk, op.id, { how: "none" }), "once").rejects.toEqual(status(409));
+    // it opens the new sheet, hands it over and says so: only now does the clinic count the patient as holding a paper
     const second = await theatre.preparationSheet(desk, op.id);
-    expect(second).toMatchObject({ preparation: "Come to the ward at 6:30.", paperOut: true });
+    expect(second).toMatchObject({ preparation: "Come to the ward at 6:30.", paperOut: false, preparationHanded: false });
+    expect(await papers()).toMatchObject([{ paperOld: false, paperAt: expect.any(Date), handed: false }]);
     await theatre.settlePaper(desk, op.id, { how: "sheet", ...of(second) });
-    expect(await papers()).toMatchObject([{ printable: true, paperOld: false }]);
+    expect(await papers()).toMatchObject([{ printable: true, paperOld: false, handed: true }]);
+    expect(await theatre.preparationSheet(desk, op.id)).toMatchObject({ paperOut: false, preparationHanded: true });
+    await expect(theatre.settlePaper(desk, op.id, { how: "sheet", ...of(second) }), "already said").rejects.toEqual(status(409));
+    await expect(theatre.settlePaper(desk, op.id, { how: "none" }), "someone said the patient has it").rejects.toEqual(status(409));
     // moved: no sheet can be printed, and the desk says the patient was told
     await theatre.moveOperation(nurse, op.id, { theatreId: one, start: local(at(9, 8)), minutes: "60" });
     expect(await papers()).toMatchObject([{ printable: false, paperOld: true }]);
     await expect(theatre.preparationSheet(desk, op.id)).rejects.toEqual(status(409));
     await theatre.settlePaper(desk, op.id, { how: "told" });
-    expect(await papers()).toEqual([{ id: op.id, start: at(9, 8), theatre: expect.any(String), calledOff: false, printable: false, paperOld: false, paperAt: null }]);
+    expect(await papers()).toEqual([{ id: op.id, start: at(9, 8), theatre: expect.any(String), calledOff: false, printable: false, paperOld: false, paperAt: null, handed: false }]);
 
     // a restricted record: the desk cannot state a reason, so its care team hands the sheet over; not even whether an operation is planned
     await write("Come to the ward at 6:30.");
@@ -582,9 +597,11 @@ describe("the patient's own coming operations", () => {
     // called off with a paper out: the desk is reminded, says the patient was told, and the row is gone
     await theatre.preparationSheet(desk, op.id);
     await theatre.cancelOperation(nurse, op.id, { reason: "Patient unwell" });
-    expect(await papers()).toEqual([{ id: op.id, start: at(9, 8), theatre: expect.any(String), calledOff: true, printable: false, paperOld: false, paperAt: expect.any(Date) }]);
+    expect(await papers()).toEqual([{ id: op.id, start: at(9, 8), theatre: expect.any(String), calledOff: true, printable: false, paperOld: false, paperAt: expect.any(Date), handed: false }]);
     await expect(theatre.preparationSheet(desk, op.id)).rejects.toEqual(status(404));
-    await theatre.settlePaper(desk, op.id, { how: "told" });
+    // that sheet was only opened: the desk can say truthfully that none was handed over, and is not made to say the patient was told
+    await expect(theatre.settlePaper(desk, op.id, { how: "sheet", ...of(await row()) }), "nothing to hand over").rejects.toEqual(status(409));
+    await theatre.settlePaper(desk, op.id, { how: "none" });
     expect(await papers()).toEqual([]);
 
     // a paper of long ago is not chased for ever, and a sheet is not printed for a day that has passed
@@ -603,7 +620,7 @@ describe("the patient's own coming operations", () => {
     // a made-up id reaches nothing, and the trail never holds the words
     expect(await theatre.papersOf(desk, "none")).toEqual({ closed: false, rows: [] });
     for (const bad of [{ not: "" }, undefined, 7]) await expect(theatre.papersOf(desk, bad as never)).rejects.toThrow(/not understood/);
-    expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.paper", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["new sheet handed over", "patient told", "patient told it is called off"]);
+    expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.paper", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["no sheet was handed over", "no sheet was handed over", "patient told", "sheet handed over"]);
     expect(JSON.stringify(await db.auditEvent.findMany({ where: { patientId: person.id } }))).not.toMatch(/ward at|latex/);
   });
 

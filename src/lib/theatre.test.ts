@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canCount, canImplant, countState, countWords, implantExpired, stampAfter } from "./theatre";
-import { asaLabel, canCancel, canMove, canPrepare, paperOld, plannedAs, stampPast, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
+import { asaLabel, canCancel, canMove, canPrepare, paperNote, paperOld, plannedAs, stampPast, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -144,6 +144,12 @@ describe("a printed sheet of the instructions", () => {
     expect(paperOld({ ...op, theatreId: "t2" }), "moved to another theatre").toBe(true);
     expect(paperOld({ ...op, preparationAt: t(6), preparationPrintedAt: t(7) }), "printed again after the change").toBe(false);
     expect(paperOld({ ...op, preparationAt: t(5) }), "the same instant is not after: the two stamps are never equal, see below").toBe(false);
+  });
+  it("speaks of a paper as handed over only when someone said so, and otherwise asks", () => {
+    expect(paperNote(true, "1 Jan", false)).toBe("The patient was handed a printed sheet on how to prepare (recorded 1 Jan). The instructions or the time changed after that, so that paper is now out of date: tell the patient.");
+    expect(paperNote(false, "1 Jan", false, "see the chart")).toBe("A sheet on how to prepare was opened for printing on 1 Jan, and nobody has said whether the patient was given it. The instructions or the time changed after that: if the patient holds it, that paper is now out of date: see the chart. If no sheet was handed over, say so.");
+    expect(paperNote(true, "1 Jan", true)).toMatch(/\(recorded 1 Jan\)\. Tell them the operation is called off\.$/);
+    expect(paperNote(false, "1 Jan", true)).toMatch(/If the patient holds it, tell them the operation is called off\. If no sheet was handed over, say so\.$/);
   });
   it("stamps one after the other whatever the clock does, so the later of the two is never in doubt", () => {
     const now = t(5).getTime();

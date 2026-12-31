@@ -37,7 +37,7 @@ import { operationsOf, papersOf, surgeonChoices, theatres } from "@/server/theat
 import { PreparationForm } from "@/components/chart/preparation-form";
 import { AnaestheticRecordForm, OperationNoteForm } from "@/components/chart/operation-note";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
-import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, plannedAs, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, paperNote, paperState, plannedAs, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
@@ -601,15 +601,16 @@ async function CareTab({ chart, actor }: TabProps) {
                       {o.preparation && <p className="hint">Written by {o.preparationByName} on {o.preparationAt ? formatDateTime(o.preparationAt) : "an unknown day"}{o.prepStale ? `, for ${[o.preparationFor?.getTime() !== o.start.getTime() && (o.preparationFor ? `a start of ${formatDateTime(o.preparationFor)}` : "an earlier plan"), o.preparationTheatreId !== o.theatreId && "another theatre"].filter(Boolean).join(" in ")}. The operation has been moved since, and the patient sees these with a warning: read them again and save, also if nothing needs changing` : ""}.</p>}
                       {o.prepPaperOld && (
                         <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                          <p>A sheet of these instructions was printed or handed over on {formatDateTime(o.preparationPrintedAt)}, before the last change. If the patient holds it, that paper is now out of date: {o.preparation && !o.prepStale ? "open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient" : "tell the patient"}. Opening a sheet does not clear this note.</p>
-                          {book && <ActionButton action={act.paperToldAction.bind(null, chart.id, o.id)} confirm="Record that the patient was told that the printed sheet no longer holds? This cannot be undone.">The patient was told</ActionButton>}
+                          <p>{paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), false, o.preparation && !o.prepStale ? "open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient" : "tell the patient")} Opening a sheet does not clear this note.</p>
+                          {book && <div className="flex flex-wrap gap-2"><ActionButton action={act.paperToldAction.bind(null, chart.id, o.id)} confirm="Record that the patient was told that the printed sheet no longer holds? This cannot be undone.">The patient was told</ActionButton>{!o.preparationHanded && <ActionButton action={act.paperNoneAction.bind(null, chart.id, o.id)} confirm="Record that no printed sheet was handed to the patient? This cannot be undone.">No sheet was handed over</ActionButton>}</div>}
                         </div>
                       )}
                       {o.canPrepare && o.preparation && !o.prepStale && dayOf(o.start) >= dayOf(new Date()) && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
+                      {o.canPrepare && o.preparationPrintedAt && !o.prepPaperOld && <p className="hint">{paperState(o.preparationHanded, formatDateTime(o.preparationPrintedAt))}</p>}
                       {o.status === "CANCELLED" && o.preparationPrintedAt && (
                         <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                          <p>A sheet of these instructions was printed or handed over on {formatDateTime(o.preparationPrintedAt)}. If the patient holds it, tell them the operation is called off.</p>
-                          {book && <ActionButton action={act.paperToldAction.bind(null, chart.id, o.id)} confirm="Record that the patient was told? This cannot be undone.">The patient was told</ActionButton>}
+                          <p>{paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), true)}</p>
+                          {book && <div className="flex flex-wrap gap-2"><ActionButton action={act.paperToldAction.bind(null, chart.id, o.id)} confirm="Record that the patient was told? This cannot be undone.">The patient was told</ActionButton>{!o.preparationHanded && <ActionButton action={act.paperNoneAction.bind(null, chart.id, o.id)} confirm="Record that no printed sheet was handed to the patient? This cannot be undone.">No sheet was handed over</ActionButton>}</div>}
                         </div>
                       )}
                       {book && o.canPrepare ? (
@@ -853,16 +854,18 @@ async function DeskPapers({ actor, patientId }: { actor: Actor; patientId: strin
       <h2 id="papers" className="text-base font-semibold">Sheets on how to prepare for an operation</h2>
       {closed ? <p className="hint">This record is restricted: its care team hands over any sheet.</p> : rows.length === 0 ? <p className="hint">No coming operation of this patient has instructions to print.</p> : (
         <ul className="space-y-3">
-          <li className="hint">The sheet names the operation and what the patient is asked to do. Open it to hand it over: each opening is recorded, the patient can see who opened it, and the clinic then counts a paper as being with the patient.</li>
+          <li className="hint">The sheet names the operation and what the patient is asked to do. Open it to print it: each opening is recorded, and the patient can see who opened it. Opening it does not say the patient has it: when you hand it over, press &quot;The patient has this sheet&quot; on it.</li>
           {rows.map((o) => (
             <li key={o.id} className="space-y-2 text-sm">
               <p className="font-medium">{o.calledOff ? "Called off: was planned for" : "Planned start in theatre:"} {formatDateTime(o.start)} · {o.theatre}</p>
-              {o.calledOff ? <p className="text-amber-900">A sheet on how to prepare was printed or handed over on {formatDateTime(o.paperAt)}. If the patient holds it, tell them the operation is called off.</p>
-                : o.paperOld ? <p className="text-amber-900">A sheet printed or handed over on {formatDateTime(o.paperAt)} is out of date: the instructions or the time changed after it. {o.printable ? "Open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient." : "Tell the patient. A new sheet can be printed once the theatre team has written the instructions for the planned time."}</p>
+              {o.calledOff ? <p className="text-amber-900">{paperNote(o.handed, formatDateTime(o.paperAt), true)}</p>
+                : o.paperOld ? <p className="text-amber-900">{paperNote(o.handed, formatDateTime(o.paperAt), false, o.printable ? "open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient" : "tell the patient; a new sheet can be printed once the theatre team has written the instructions for the planned time")}</p>
+                : o.paperAt ? <p className="hint">{paperState(o.handed, formatDateTime(o.paperAt))}</p>
                 : !o.printable && <p className="hint">The instructions were written before this operation was moved. A sheet can be printed once the theatre team has saved them for the new time.</p>}
               <div className="flex flex-wrap items-center gap-3">
                 {o.printable && <Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="font-medium text-primary hover:underline">Print the sheet on how to prepare<span className="sr-only"> for the operation of {formatDateTime(o.start)}</span></Link>}
                 {(o.calledOff || o.paperOld) && <ActionButton action={act.paperToldAction.bind(null, patientId, o.id)} confirm="Record that the patient was told? This cannot be undone.">The patient was told</ActionButton>}
+                {(o.calledOff || o.paperOld) && !o.handed && <ActionButton action={act.paperNoneAction.bind(null, patientId, o.id)} confirm="Record that no printed sheet was handed to the patient? This cannot be undone.">No sheet was handed over</ActionButton>}
               </div>
             </li>
           ))}
