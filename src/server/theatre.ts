@@ -480,18 +480,28 @@ export async function theatreList(actor: Actor, day?: string) {
 }
 
 /** A patient's operations, newest first, for the chart. */
+const CALL = { outcome: true, note: true, byName: true, at: true } as const;
+/**
+ * The calls about preparing as a patient's page shows them: the last five, the newest first, each kept in view after the operation has left the preparation list.
+ * One made before things came to stand as they do is marked, since it says nothing of the instructions as they are now.
+ */
+const callsFor = <C extends { at: Date }>(calls: C[], o: Parameters<typeof standingSince>[0]) => {
+  const since = standingSince(o);
+  return calls.slice(0, 5).map((c) => ({ ...c, earlier: !since || c.at <= since }));
+};
+
 export async function operationsOf(actor: Actor, patientId: string) {
   authorize(actor, "theatre:read");
   mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
-  const ops = await db.operation.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { start: "desc" }, take: 50, select: { ...ROW, theatre: { select: { name: true } } } });
+  const ops = await db.operation.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { start: "desc" }, take: 50, select: { ...ROW, preparationUnsetAt: true, preparationCalls: { orderBy: { at: "desc" }, take: 5, select: CALL }, theatre: { select: { name: true } } } });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.operations.view", resourceType: "Operation", patientId }); // the chart's own entry covers an empty list
   const of = { where: { operationId: { in: ops.map((o) => o.id) } }, include: { addenda: { orderBy: { at: "asc" as const } } } };
   const [notes, records] = await Promise.all([db.operationNote.findMany(of), db.anaestheticRecord.findMany(of)]);
   const writes = can(actor, "theatre:note");
   // a draft is not yet part of the record: those who cannot write one are told only that it exists
   const forReader = <T extends { authorName: string; signedAt: Date | null }>(n: T | undefined) => (!n ? null : n.signedAt || writes ? n : { authorName: n.authorName, signedAt: null });
-  return ops.map(({ theatre, ...o }) => ({ ...shown(o, false), theatre: theatre.name, opNote: forReader(notes.find((x) => x.operationId === o.id)), anaesthetic: forReader(records.find((x) => x.operationId === o.id)) }));
+  return ops.map(({ theatre, preparationUnsetAt, preparationCalls, ...o }) => ({ ...shown(o, false), theatre: theatre.name, calls: callsFor(preparationCalls, { preparationAt: o.preparationAt, preparationUnsetAt }), opNote: forReader(notes.find((x) => x.operationId === o.id)), anaesthetic: forReader(records.find((x) => x.operationId === o.id)) }));
 }
 
 const text = (max: number) => z.string().trim().max(max).default("");
@@ -696,7 +706,7 @@ export async function papersOf(actor: Actor, patientId: string) {
   const today = dayRange(undefined).from, since = new Date(today.getTime() - 30 * 24 * 3_600_000);
   const ops = await db.operation.findMany({
     where: { patientId: id, patient: { deletedAt: null }, OR: [{ status: "BOOKED", start: { gte: today }, OR: [{ preparation: { not: null } }, { preparationPrintedAt: { not: null } }] }, { status: "CANCELLED", start: { gte: since }, preparationPrintedAt: { not: null } }] },
-    orderBy: { start: "asc" }, take: 20, select: { ...OP, preparationReadAt: true, preparationReadByName: true, preparationReadById: true, theatre: { select: { name: true } }, patient: { select: { deceasedBoolean: true } } },
+    orderBy: { start: "asc" }, take: 20, select: { ...OP, preparationReadAt: true, preparationReadByName: true, preparationReadById: true, preparationCalls: { orderBy: { at: "desc" }, take: 5, select: CALL }, theatre: { select: { name: true } }, patient: { select: { deceasedBoolean: true } } },
   });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.papers.view", resourceType: "Patient", resourceId: id, patientId: id });
   return { closed: false, rows: ops.map((o) => {
@@ -706,6 +716,7 @@ export async function papersOf(actor: Actor, patientId: string) {
       // the patient's word on the words as they stand: whether it can be recorded now, and a record already there, with whether it is this person's own to take back
       seen: o.preparationAt?.toISOString() ?? "",
       sayable: printable && !o.preparationHanded && !o.preparationReadAt && !o.patient.deceasedBoolean,
+      calls: callsFor(o.preparationCalls, o),
       said: printable && o.preparationReadAt ? { at: o.preparationReadAt, byName: o.preparationReadByName, mine: !!o.preparationReadById && o.preparationReadById === actor.id } : null,
     };
   }) };

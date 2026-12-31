@@ -347,6 +347,10 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(ring).toContainText(/Telephoned .*: No answer · Kavya Reddy · Rang twice/);
   await clerk.screenshot({ path: "test-results/evidence/preparation-call.png", fullPage: true });
   expect(await quality(clerk)).toEqual({ serious: [], overflow: 0 });
+  // Version 1.39: the call stays on the patient's page, for the desk and on the chart
+  await ring.getByRole("link", { name: /Open patient/ }).click();
+  await expect(clerk.getByRole("region", { name: "Sheets on how to prepare for an operation" })).toContainText(/Telephoned .*: No answer · Kavya Reddy · Rang twice/);
+  await clerk.screenshot({ path: "test-results/evidence/desk-preparation-calls.png", fullPage: true });
   await clerk.context().close();
   // Version 1.35: the patient says on the portal that she has read them, and the team sees that on the chart
   const told = await as(browser, "asha");
@@ -360,6 +364,7 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await told.context().close();
   await doctor.reload();
   await expect(prep).toContainText(/The patient said on the portal on .* that they have read these instructions\./);
+  await expect(prep, "the desk's call, kept on the chart after the patient confirmed").toContainText(/Telephoned .*: No answer · Kavya Reddy · Rang twice/);
   // Version 1.30: the same words on a sheet to print, for a patient who does not use the portal
   const paper = await doctor.context().newPage();
   await paper.goto((await prep.getByRole("link", { name: /Print for a patient without the portal/ }).getAttribute("href"))!);
