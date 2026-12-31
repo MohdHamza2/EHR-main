@@ -1591,6 +1591,7 @@ model Operation {
   preparationReadAt    DateTime? // when the patient said, on the portal or to staff, that they have the words as they stand; saving the words again clears it
   preparationReadByName String? // who recorded it, when the patient said so to staff by phone or in person; empty when the patient pressed it on the portal
   preparationReadById   String? // that person's account: the front desk takes back only what it recorded itself
+  preparationCalls      PreparationCall[]
     preparationOpenedBy  String[]  @default([]) // the name of whoever opened that sheet, once for each opening since the note about it was last answered: who to ask, and how many openings
       preparationPriorAt     DateTime? // what "The patient has this sheet" replaced: the stamp before it, so that taking the answer back puts it back
       preparationPriorHanded Boolean   @default(false) // and whether the patient was said to hold that earlier sheet
@@ -1714,6 +1715,21 @@ model OperationCount {
 }
 
 /// Something left in the patient on purpose. The maker, lot and serial number are what a recall is traced by.
+// One telephone call to a patient about how to prepare for a coming operation. Added, never edited.
+// No SMS or WhatsApp: what patients agreed to for messages covers appointments and visits that are due, not an operation.
+model PreparationCall {
+  id          String    @id @default(cuid())
+  operationId String
+  operation   Operation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  outcome     String // REACHED | MESSAGE_LEFT | NO_ANSWER
+  note        String?
+  byId        String?
+  byName      String
+  at          DateTime  @default(now())
+
+  @@index([operationId, at])
+}
+
 model OperationImplant {
   id           String    @id @default(cuid())
   operationId  String

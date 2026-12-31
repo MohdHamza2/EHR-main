@@ -147,6 +147,8 @@ export const PREP_NEEDS = {
 export type PrepNeed = keyof typeof PREP_NEEDS;
 /** Asked before staff record the patient's word: it stands for the patient's own "I have read this". */
 export const saidAsk = (who = "the patient") => `Record that ${who} told you, by phone or in person, that they have these instructions as they are written now? Record it only if they have read them, or you went through them together, and they understood.`;
+/** A need a telephone call can help with: there are instructions for the planned time that the patient is not known to have, or a paper they hold is out of date. */
+export const callHelps = (needs: readonly PrepNeed[]) => needs.some((n) => n === "PAPER" || n === "NOT_GIVEN" || n === "UNCONFIRMED");
 /** A need that the patient's word, given to staff, settles. */
 export const saidSettles = (needs: readonly PrepNeed[]) => needs.some((n) => n === "NOT_GIVEN" || n === "UNCONFIRMED");
 /**

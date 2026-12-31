@@ -337,6 +337,16 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await word.getByRole("button", { name: /Recorded by mistake/ }).click();
   await expect(word.getByRole("button", { name: /The patient says they have the instructions/ })).toBeVisible();
   await expect(word).not.toContainText("You recorded on");
+  // Version 1.38: the desk rings the patient about preparing and records the call on the preparation list
+  await clerk.goto("/theatre/preparation");
+  const ring = clerk.getByRole("region", { name: /to see to/ }).getByRole("listitem").filter({ hasText: "Asha Verma" });
+  await expect(ring).toContainText("Telephone +91 90000 10001");
+  await ring.getByLabel("Outcome of the call to Asha Verma").selectOption("NO_ANSWER");
+  await ring.getByLabel("Note on the call to Asha Verma").fill("Rang twice");
+  await ring.getByRole("button", { name: "Record call" }).click();
+  await expect(ring).toContainText(/Telephoned .*: No answer · Kavya Reddy · Rang twice/);
+  await clerk.screenshot({ path: "test-results/evidence/preparation-call.png", fullPage: true });
+  expect(await quality(clerk)).toEqual({ serious: [], overflow: 0 });
   await clerk.context().close();
   // Version 1.35: the patient says on the portal that she has read them, and the team sees that on the chart
   const told = await as(browser, "asha");
