@@ -663,6 +663,18 @@ Two independent reads: a security read of the first commit, then a second reader
 - **Known limits.** Opening the sheet counts as a paper out, also for a look. A death taken back does not restore the mark; the person confirming is told in words (marked `// shortcut:` in `src/server/deaths.ts`).
 - Not read by anyone independent: the changes made after the second reader.
 
+### Thirty-seventh review, version 1.32.0
+
+Two independent reads: a security read of the first commit, then a second reader on the fixes. Neither ran the tests.
+
+- **What changed.** `Operation.preparationHanded` says that staff said the patient has the sheet (`settlePaper` "sheet"). Opening a sheet still stamps `preparationPrintedAt`, which now means "opened". A new answer "none" clears the stamp of a sheet that was only opened. `openersOf` reads who opened a sheet from the audit trail.
+- **High, fixed.** "None" answered for every opening, while the note named only the time of the first. A nurse who had only looked could truthfully clear a note under a sheet a colleague had handed over without saying so. Now the note names everyone who opened the sheet since the note was last answered, the confirmation names them again, and the answer carries the number of the last opening its page showed.
+- **Medium, fixed.** "None" was accepted for a sheet that was not out of date, which no screen offers; it is now accepted only for an out-of-date sheet or an operation called off. After the upgrade, hand-overs said before 1.32 read as "opened"; the migration now keeps them, and a database test runs its statement.
+- **Medium, fixed (second read).** The answer was first bound to the openers' names: a re-opening by someone already named, or by a namesake, passed, and names beyond 200 characters could not be sent. It is now bound to the number of the last opening; names are for reading only.
+- **Found sound:** every other combination of status, answer and state; the guarded writes (`preparationHanded` is in `settlePaper`'s guard; a flag without a stamp cannot arise); no new exposure (names reach only staff who may open that sheet; closed rows are blank; the portal does not carry them); the audit detail for each answer, free of the instructions' words.
+- **Known limits.** A mistaken "The patient has this sheet" cannot be taken back while that sheet is current. An opening in the instant between the check and the write of "none" is not seen, and who opened a sheet depends on the audit trail (both marked `// shortcut:`). A death taken back does not restore a hand-over that was said.
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.
