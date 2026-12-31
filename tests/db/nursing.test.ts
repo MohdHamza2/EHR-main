@@ -291,7 +291,14 @@ describe("outside results in another unit", () => {
     const lab = await addLabResult(who["dr.rao"], asha, { testName: "Creatinine", value: "168", unit: "µmol/L", collectedAt: new Date().toISOString() });
     expect(lab).toMatchObject({ value: 1.9, unit: "mg/dL", interpretation: "high", referenceHigh: 1.3 });
     expect(lab.notes).toContain("Reported as 168 µmol/L");
-    await expect(addLabResult(who["dr.rao"], asha, { testName: "Creatinine", value: "12", unit: "mg/L", collectedAt: new Date().toISOString() })).rejects.toEqual(status(400));
+    await expect(addLabResult(who["dr.rao"], asha, { testName: "Creatinine", value: "12", unit: "g/L", collectedAt: new Date().toISOString() })).rejects.toEqual(status(400));
+    // 1.40: a count as an Indian laboratory prints it, and an INR sent with "INR" as its unit
+    const platelets = await addLabResult(who["dr.rao"], asha, { testName: "Platelets", value: "2.5", unit: "lakhs/cumm", collectedAt: new Date().toISOString() });
+    expect(platelets).toMatchObject({ value: 250, unit: "10^3/uL", interpretation: "normal", referenceLow: 150 });
+    expect(platelets.notes).toBe("Reported as 2.5 lakhs/cumm; converted to 250 10^3/uL (× 100).");
+    const inr = await addLabResult(who["dr.rao"], asha, { testName: "INR", value: "1.1", unit: "INR", collectedAt: new Date().toISOString() });
+    expect(inr).toMatchObject({ value: 1.1, unit: "", interpretation: "normal" });
+    await expect(addLabResult(who["dr.rao"], asha, { testName: "Hemoglobin", value: "8.4", unit: "mmol/L", collectedAt: new Date().toISOString() }), "two conventions, a factor of four apart").rejects.toEqual(status(400));
   });
 
   it("does the same for a laboratory message, and still skips a unit that is not on the list", async () => {
