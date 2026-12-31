@@ -792,10 +792,10 @@ export async function recordPreparationSaid(actor: Actor, id: string, raw: unkno
     if (!count) throw new AppError("There is nothing recorded by staff to take back here, or it changed since this page was loaded. Reload to see how it stands.", 409);
   } else {
     if (!canPrepare(op) || !op.preparation || preparationStale(op) || op.preparationAt?.toISOString() !== seen) throw new AppError("These instructions, or the plan they were written for, changed after this page was loaded. Reload, and ask the patient about the instructions as they are now.", 409);
-    if (dayOf(op.start) < dayOf(new Date())) throw new AppError("This operation was planned for a day that has passed. Move it or call it off first.", 409);
+    if (dayOf(op.start) < dayOf(new Date())) throw new AppError("This operation was planned for a day that has passed, so nothing is recorded about preparing for it. The theatre team moves it or calls it off.", 409);
     // and not of a patient recorded as having died, whom the list no longer shows either
     const { count } = await db.operation.updateMany({ where: { ...plan, preparationReadAt: null, patient: { deceasedBoolean: false } }, data: { preparationReadAt: new Date(), preparationReadByName: actor.name } });
-    if (!count) throw new AppError("This is already recorded, or the operation changed while you were working. Reload to see how it stands.", 409);
+    if (!count) throw new AppError("This is already recorded, the operation changed while you were working, or the patient is recorded as having died. Reload to see how it stands.", 409);
   }
   await audit(actor, { type: "update", action: "theatre.preparation.said", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: how === "said" ? "the patient said they have the instructions" : "taken back" });
 }

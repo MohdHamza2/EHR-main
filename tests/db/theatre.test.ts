@@ -1631,7 +1631,7 @@ describe("the list of coming operations whose patient still needs how to prepare
     const recorded = (await mark(a1.id)).token;
     await expect(said(nurse, a1.id, "mistake", "0"), "not the record the page showed").rejects.toEqual(status(409));
     await expect(said(nurse, a1.id, "mistake", "abc")).rejects.toEqual(status(409));
-    await expect(said(nurse, a1.id, "undo", recorded), "an answer the form does not have").rejects.toThrow();
+    await expect(said(nurse, a1.id, "undo", recorded), "an answer the form does not have").rejects.toBeInstanceOf(ZodError);
     await expect(said(desk, a1.id, "mistake", recorded), "taken back on the chart, which the desk does not open").rejects.toEqual(status(403));
     await expect(said(nurse, a2.id, "mistake", (await mark(a2.id)).token), "the patient's own press").rejects.toEqual(status(409));
     expect((await mark(a2.id)).at).toBeInstanceOf(Date);
@@ -1698,5 +1698,10 @@ describe("the list of coming operations whose patient still needs how to prepare
     expect((await theatre.preparationWorklist(nurse)).rows.some((r) => r.id === a4.id)).toBe(false);
     await theatre.moveOperation(nurse, a4.id, { theatreId: one, start: local(at(13, 14)), minutes: "60" });
     expect((await list(nurse)).find((r) => r.id === a4.id)?.needs).toEqual(["NONE"]);
+    // booked for a day that has passed and never started: nothing is recorded about preparing for it
+    await write(a4.id, "Come at 9:00.");
+    const yesterday = at(13, -1);
+    await db.operation.update({ where: { id: a4.id }, data: { start: yesterday, preparationFor: yesterday } });
+    await expect(said(nurse, a4.id, "said", (await shown(a4.id)).seen)).rejects.toThrow(/a day that has passed/);
   });
 });
