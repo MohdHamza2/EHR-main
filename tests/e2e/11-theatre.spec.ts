@@ -349,7 +349,7 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(front.getByRole("note")).toContainText("does not say the patient has it");
   await expect(front.getByRole("button", { name: "The patient has this sheet" })).toBeVisible();
   await front.context().close();
-  // the words change after the paper: the chart says a paper is out of date, opening the new sheet does not clear that, saying the patient has it does
+  // the words change after two people opened the sheet: the chart asks whether it was handed over, and names them
   await box.fill("Come to the ward at 14:00.\nNothing to eat after 08:00.\nBring your medicines.");
   await savePrep.click();
   await expect(prep).toContainText("that paper is now out of date");
@@ -357,13 +357,21 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(prep.getByRole("button", { name: "No sheet was handed over" })).toBeVisible();
   await expect(prep, "the note names everyone to ask").toContainText(/opened for printing by Dr\. Meera Rao, [^,]+, first on/);
   await doctor.screenshot({ path: "test-results/evidence/paper-not-handed.png", fullPage: true });
-  // nobody handed that sheet over, and the chart can say so: the note is answered without anyone claiming the patient was told
-  await prep.getByRole("button", { name: "No sheet was handed over" }).click();
-  await expect(prep).not.toContainText("that paper is now out of date");
-  // the new sheet is opened, handed over, and only then said to be with the patient
+  // opening the new sheet does not clear that note: looking is not handing over
   paper.on("dialog", (d) => void d.accept());
   await paper.goto(new URL(paper.url()).pathname);
   await expect(paper.getByRole("article")).toContainText("Bring your medicines.");
+  await expect(paper.getByRole("note")).toContainText("does not clear the note on the chart");
+  // the chart was read before that opening, so its answer is refused until it is read again
+  await prep.getByRole("button", { name: "No sheet was handed over" }).click();
+  await expect(prep.getByRole("alert").filter({ hasText: "opened again" })).toBeVisible();
+  await doctor.reload();
+  await expect(prep, "looked at, not handed over").toContainText("that paper is now out of date");
+  // nobody handed a sheet over, and the chart can say so: the note is answered without anyone claiming the patient was told
+  await prep.getByRole("button", { name: "No sheet was handed over" }).click();
+  await expect(prep).not.toContainText("that paper is now out of date");
+  // the sheet is opened again, handed over, and only then said to be with the patient
+  await paper.reload();
   await expect(paper.getByRole("note")).toContainText("does not say the patient has it");
   await doctor.reload();
   await expect(prep).toContainText("nobody has said that the patient was given it");
@@ -372,7 +380,6 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(paper.getByRole("note")).toContainText("Recorded: the patient has this sheet");
   await doctor.reload();
   await expect(prep).toContainText("Bring your medicines.");
-  await expect(prep).not.toContainText("that paper is now out of date");
   await expect(prep).toContainText("The patient has this sheet (recorded");
   // another tab moves the operation by half an hour while this one still shows the old time
   const tab = await doctor.context().newPage();
