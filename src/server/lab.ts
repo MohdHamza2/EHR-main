@@ -9,7 +9,7 @@ import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { assertChartAccess, assertNotDied, closedRecords } from "./access";
-import { findLabTest } from "@/lib/clinical/catalog";
+import { findLabTest, interpretLab } from "@/lib/clinical/catalog";
 import { BRAND } from "@/lib/brand";
 import { buildOml, parseOru, sameUnit } from "@/lib/hl7";
 import { convertToCatalogue } from "@/lib/clinical/units";
@@ -168,10 +168,12 @@ export async function importHl7(actor: Actor, raw: unknown) {
     // pairs that were converted by name since 1.3 (creatinine in µmol/L from a laboratory that sends no LOINC code).
     const c = convertToCatalogue(known, o.value, o.unit, code); // only pairs on the published list; the original value goes into the note
     if (c) return [{ ...o, value: c.value, unit: known.unit, low: c.renamed ? o.low : undefined, high: c.renamed ? o.high : undefined, notes: notes(early, c.note, c.renamed ? foreign : undefined) }];
-    const listed = !!convertToCatalogue(known, o.value, o.unit); // the unit is one this record converts: it was the code that stopped it
+    const would = convertToCatalogue(known, o.value, o.unit); // what it would be as this record's test: set when the unit is listed and it was the code that stopped it
     const sample = "check with the laboratory which test and sample this is before entering it";
-    const why = `reported as ${o.value} "${(o.unit || "no unit").slice(0, 40)}"` + (!listed ? `, this record uses ${known.unit || "no unit"} and that unit is not converted; ${foreign ? `it was sent under the code ${code.slice(0, 20)}, not this record's ${known.name} (${known.loinc}), so ${sample}` : "enter it by hand"}`
-      : code ? ` under the code ${code.slice(0, 20)}, which is not this record's ${known.name} (${known.loinc}), so it is not converted; ${sample}`
+    // it now waits on a list, so one that would be critical says so first
+    const urgent = would && interpretLab(would.value, known) === "critical" ? `URGENT: if this is this record's ${known.name} it is ${would.value}${known.unit && ` ${known.unit}`}, a critical value. ` : "";
+    const why = `${urgent}reported as ${o.value} "${(o.unit || "no unit").slice(0, 40)}"` + (!would ? `, this record uses ${known.unit || "no unit"} and that unit is not converted; ${foreign ? `it was sent under the code ${code.slice(0, 20)}, not this record's code for ${known.name} (${known.loinc}), so ${sample}` : code ? "enter it by hand" : `it has no LOINC code to say which test and sample it is, so ${sample}`}`
+      : code ? ` under the code ${code.slice(0, 20)}, which is not this record's code for ${known.name} (${known.loinc}), so it is not converted; ${sample}`
       : ` with no LOINC code to say which test and sample it is, so it is not converted; ${sample}`);
     skipped.push(`${o.name}: ${why}`);
     notFiled.push({ name: o.name, reason: why, order: o.order });
