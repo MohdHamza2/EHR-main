@@ -142,15 +142,17 @@ export const PREP_NEEDS = {
   STALE: "The time or the theatre changed after the instructions were written: the theatre team must check them and save them again.",
   PAPER: "A printed sheet may be out of date: see the note on the patient's page.",
   NOT_GIVEN: "The patient has not signed in to the portal since the instructions were written and nobody has said a sheet was handed over: print the sheet and hand it over.",
+  UNCONFIRMED: "The patient has signed in to the portal since the instructions were written but has not said that they have read them: ask them to press \"I have read this\" on the portal, or print the sheet and hand it over.",
 } as const;
 export type PrepNeed = keyof typeof PREP_NEEDS;
 /**
  * What a booked operation still lacks before its patient is known to have how to prepare; empty when nothing is known to be missing.
- * `portal`: the patient has signed in to the portal since the words were last saved. That counts as reached, since the portal shows them; nothing says they were read.
+ * The patient is reached when they have said on the portal that they read the words as they stand, or are recorded as holding the printed sheet.
+ * `signedIn`: they have signed in to the portal since the words were last saved, so the portal has shown them the words, which is not yet reading them.
  */
-export const prepNeeds = (op: Parameters<typeof paperOld>[0] & { preparationHanded: boolean }, portal: boolean): PrepNeed[] => {
-  const stale = preparationStale(op);
-  return ([[!op.preparation, "NONE"], [stale, "STALE"], [paperOld(op), "PAPER"], [!!op.preparation && !stale && !portal && !op.preparationHanded, "NOT_GIVEN"]] as const).filter(([is]) => is).map(([, need]) => need);
+export const prepNeeds = (op: Parameters<typeof paperOld>[0] & { preparationHanded: boolean; preparationReadAt: Date | null }, signedIn: boolean): PrepNeed[] => {
+  const stale = preparationStale(op), open = !!op.preparation && !stale && !op.preparationHanded && !op.preparationReadAt;
+  return ([[!op.preparation, "NONE"], [stale, "STALE"], [paperOld(op), "PAPER"], [open && !signedIn, "NOT_GIVEN"], [open && signedIn, "UNCONFIRMED"]] as const).filter(([is]) => is).map(([, need]) => need);
 };
 /** Now, and always after the other stamp it is compared with, whatever the clock did. */
 export const stampPast = (other: Date | null, now = Date.now()) => new Date(Math.max(now, (other?.getTime() ?? 0) + 1));

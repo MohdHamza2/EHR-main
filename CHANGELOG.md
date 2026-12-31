@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.35.0 (31 December 2026): the patient says on the portal that they have read how to prepare
+
+### Added
+
+- **"I have read this" on the portal,** under the clinic's instructions for a coming operation. The patient presses it once; the page then says when they told the clinic.
+- **The team sees it on the chart:** "The patient said on the portal on … that they have read these instructions."
+- One database column, `Operation.preparationReadAt`.
+
+### Changed
+
+- **The preparation list waits for it.** A patient who has signed in to the portal since the instructions were written, but has not said they read them, stays on the list with a note to ask them to press the button or to hand over the sheet. They leave it when they say so or a sheet is handed over.
+- **On upgrade,** patients who had left the list only by signing in come back onto it until they confirm.
+
+### Safety
+
+- The confirmation is for the words as they stand on the page it was pressed on. Saving the instructions again clears it, and so does a new time or theatre. A change of the operation's length alone does not.
+- Instructions written for another time cannot be confirmed.
+- A patient confirms only their own operation; staff cannot say it for them. Another patient's operation and an unknown one answer alike.
+- The mark is not on the printed sheet, in the front desk's lists or in the export, and is blank for a record closed to the reader.
+
+### Fixed
+
+- An older test searched the audit trail for clock times, which the trail's own timestamps can contain, so it could fail by the time of day. It now searches for the instruction's words.
+
+### Not done, and limits
+
+- Staff cannot record that a patient confirmed by phone; the list sends them to the button or the sheet.
+- No reminder is sent to a patient who has not confirmed.
+- The server would accept a confirmation for an operation of a past day that was never started; the page never offers it.
+
 ## 1.34.0 (31 December 2026): a list of coming operations whose patient still needs how to prepare
 
 ### Added

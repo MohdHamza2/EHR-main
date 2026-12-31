@@ -2,7 +2,7 @@ import { requireUser } from "@/lib/auth/session";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Empty, Pill } from "@/components/tone";
-import { cancelOwnAppointmentAction, requestAppointmentAction, setOwnMessageConsentAction } from "@/app/actions";
+import { cancelOwnAppointmentAction, confirmPreparationReadAction, requestAppointmentAction, setOwnMessageConsentAction } from "@/app/actions";
 import { ageOn, loadOwnChart } from "@/server/chart";
 import { ownComingOperations } from "@/server/theatre";
 import { ANAESTHESIA, type Anaesthesia } from "@/lib/theatre";
@@ -60,6 +60,9 @@ export default async function PortalAppointments() {
                     {o.preparationMoved && <p role="note" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">These instructions were written when the operation was planned {[o.preparationFor && `for ${formatDateTime(o.preparationFor)}`, o.preparationElsewhere && "in another theatre"].filter(Boolean).join(", ") || "differently"}. A time or place in them may now be wrong.{o.preparationFor ? " If the operation is now earlier, anything to be done by a certain time may need to be done earlier." : ""} Send the clinic a message or call before you rely on them.</p>}
                     <p className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">{o.preparation}</p>
                     <p className="hint">Written by the clinic{o.preparationAt ? ` on ${formatDateTime(o.preparationAt)}` : ""}. If anything is unclear, or you cannot do what it says, send the clinic a message or call.</p>
+                    {!o.preparationMoved && (o.preparationReadAt
+                      ? <p className="hint">You told the clinic on {formatDateTime(o.preparationReadAt)} that you have read this.</p>
+                      : <div className="flex flex-wrap items-center gap-2"><ActionButton action={confirmPreparationReadAction.bind(null, o.id, o.preparationAt?.toISOString() ?? "")}>I have read this<span className="sr-only">: how to prepare for {o.procedure}</span></ActionButton><span className="hint">This tells the clinic that the instructions have reached you.</span></div>)}
                   </div>
                 ) : <p className="hint">The clinic has not written here how to prepare. It tells you when to come and what to do before; if nobody has, send a message or call.</p>)}
                 {o.status === "CANCELLED" && <p>This operation was called off{o.cancelledAt ? ` on ${formatDate(o.cancelledAt)}` : ""}. If nobody has told you why, or what happens next, send the clinic a message.</p>}

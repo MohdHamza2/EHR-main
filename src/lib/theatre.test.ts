@@ -169,10 +169,14 @@ describe("a printed sheet of the instructions", () => {
 
 describe("what a coming operation still needs before its patient knows how to prepare", () => {
   const t = (minute: number) => new Date(2027, 0, 10, 9, minute), start = new Date(2027, 0, 20, 8, 0);
-  const op = (over: object = {}) => ({ preparation: "Come at 7", preparationAt: t(1), preparationFor: start, preparationTheatreId: "one", preparationPrintedAt: null as Date | null, preparationHanded: false, start, theatreId: "one", ...over });
+  const op = (over: object = {}) => ({ preparation: "Come at 7", preparationAt: t(1), preparationFor: start, preparationTheatreId: "one", preparationPrintedAt: null as Date | null, preparationHanded: false, preparationReadAt: null as Date | null, start, theatreId: "one", ...over });
   it("names each thing missing, and nothing once the words have a way to the patient", () => {
     expect(prepNeeds(op({ preparation: null, preparationAt: null, preparationFor: null, preparationTheatreId: null }), true)).toEqual(["NONE"]);
-    expect(prepNeeds(op(), true), "the portal shows the words").toEqual([]);
+    expect(prepNeeds(op(), true), "shown by the portal is not read").toEqual(["UNCONFIRMED"]);
+    expect(prepNeeds(op({ preparationReadAt: t(2) }), true), "the patient said they have read them").toEqual([]);
+    expect(prepNeeds(op({ preparationReadAt: t(2), start: new Date(2027, 0, 21, 8, 0) }), true), "read, for another time").toEqual(["STALE"]);
+    expect(prepNeeds(op({ preparationReadAt: t(2) }), false)).toEqual([]);
+    expect(prepNeeds(op({ preparationReadAt: t(2), preparationPrintedAt: t(0) }), true), "read on the portal, with an older sheet that may be in hand").toEqual(["PAPER"]);
     expect(prepNeeds(op(), false), "no portal, and no sheet said to be handed over").toEqual(["NOT_GIVEN"]);
     expect(prepNeeds(op({ preparationPrintedAt: t(2) }), false), "opened is not handed over").toEqual(["NOT_GIVEN"]);
     expect(prepNeeds(op({ preparationPrintedAt: t(2), preparationHanded: true }), false)).toEqual([]);

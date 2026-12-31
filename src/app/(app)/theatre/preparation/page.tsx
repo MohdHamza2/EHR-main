@@ -15,7 +15,7 @@ export default async function PreparationListPage() {
     <div className="mx-auto max-w-5xl space-y-4">
       <header>
         <h1>Preparation list</h1>
-        <p className="hint">Operations booked for the next {days} days whose patient is not yet known to have how to prepare, the soonest first. One leaves this list when its instructions are written for the planned time, no printed sheet is out of date, and the patient either has signed in to the portal since they were written or is recorded as holding the printed sheet. Nothing here says the patient has read them. <Link href={team ? "/theatre" : "/schedule"} className={link}>{team ? "Back to the theatre list" : "Back to the schedule"}</Link></p>
+        <p className="hint">Operations booked for the next {days} days whose patient is not yet known to have how to prepare, the soonest first. One leaves this list when its instructions are written for the planned time, no printed sheet is out of date, and the patient either has said on the portal that they have read them or is recorded as holding the printed sheet. <Link href={team ? "/theatre" : "/schedule"} className={link}>{team ? "Back to the theatre list" : "Back to the schedule"}</Link></p>
       </header>
       <section className="panel space-y-2" aria-labelledby="todo">
         <h2 id="todo">{rows.length}{more && rows.length ? " or more" : ""} to see to</h2>

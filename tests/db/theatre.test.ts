@@ -545,7 +545,7 @@ describe("the patient's own coming operations", () => {
       await expect(theatre.settlePaper(nurse, bad as never, { how: "told" })).rejects.toThrow(/not understood/);
     }
     expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.paper", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["hand-over taken back", "patient told", "patient told", "sheet handed over", "sheet handed over", "sheet handed over", "sheet handed over"]);
-    expect(JSON.stringify(await db.auditEvent.findMany({ where: { patientId: person.id } }))).not.toMatch(/midnight|6:30|6:15|6:45|6:50|5:00|4:00/);
+    expect(JSON.stringify(await db.auditEvent.findMany({ where: { patientId: person.id } }))).not.toMatch(/midnight|Come to the ward|Come at/); // the words, not their clock times: the trail's own timestamps hold times too
     // called off: nothing is to come, so there is no sheet; the day's list still knows a paper was out, to remind whoever tells the patient
     const before = await prints();
     await theatre.cancelOperation(nurse, op.id, { reason: "Patient unwell" });
@@ -720,7 +720,7 @@ describe("the patient's own coming operations", () => {
       [soon.id, "BOOKED", "Repair of inguinal hernia", "RIGHT", "SPINAL", fourth.name, "Theatre Test 1"],
       [later.id, "BOOKED", "Removal of a skin lesion", "NONE", "LOCAL", fourth.name, "Theatre Test 1"],
     ]);
-    expect(Object.keys(mine[0]).sort(), "no booking remark, no reason, nobody's name but the surgeon's and anaesthetist's").toEqual(["anaesthesia", "anaesthetistName", "cancelledAt", "id", "preparation", "preparationAt", "preparationElsewhere", "preparationFor", "preparationMoved", "procedure", "side", "start", "status", "surgeonName", "theatre"]);
+    expect(Object.keys(mine[0]).sort(), "no booking remark, no reason, nobody's name but the surgeon's and anaesthetist's").toEqual(["anaesthesia", "anaesthetistName", "cancelledAt", "id", "preparation", "preparationAt", "preparationElsewhere", "preparationFor", "preparationMoved", "preparationReadAt", "procedure", "side", "start", "status", "surgeonName", "theatre"]);
     expect(await views()).toBe(1);
     expect((await theatre.ownComingOperations(who["asha.verma"])).map((o) => o.id), "another patient sees none of them").not.toContain(soon.id);
 
@@ -1580,12 +1580,36 @@ describe("the list of coming operations whose patient still needs how to prepare
     await signIn({ lastLoginAt: new Date(Date.now() - 24 * HOUR) });
     expect((await list(nurse)).map((r) => r.id), "signed in yesterday, written today").toEqual([a1.id, a2.id, a3.id]);
     await signIn({ lastLoginAt: new Date() });
-    expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
+    expect((await list(nurse)).find((r) => r.id === a2.id)?.needs, "shown by the portal, which is not read").toEqual(["UNCONFIRMED"]);
     for (const off of [{ mustChangePassword: true }, { isActive: false }]) {
       await signIn(off);
       expect((await list(nurse)).find((r) => r.id === a2.id)?.needs, JSON.stringify(off)).toEqual(["NOT_GIVEN"]);
       await signIn({ mustChangePassword: false, isActive: true });
     }
+    // the patient says on the portal that she has read them: of the words she was shown, of her own operation, and nobody says it for her
+    const ona: Actor = { id: account.id, name: account.name, role: "PATIENT", patientId: online.id };
+    const shown = async (id: string) => ({ seen: (await row(id)).preparationAt!.toISOString() });
+    await expect(theatre.confirmPreparationRead(ona, a1.id, await shown(a1.id)), "another patient's").rejects.toEqual(status(404));
+    await expect(theatre.confirmPreparationRead(ona, "no-such-operation", await shown(a1.id)), "and an unknown one answers the same").rejects.toEqual(status(404));
+    await expect(theatre.confirmPreparationRead(nurse, a2.id, await shown(a2.id)), "staff").rejects.toEqual(status(403));
+    await expect(theatre.confirmPreparationRead(ona, a2.id, { seen: new Date(0).toISOString() }), "words she was not shown").rejects.toEqual(status(409));
+    expect((await list(nurse)).find((r) => r.id === a2.id)?.needs).toEqual(["UNCONFIRMED"]);
+    await theatre.confirmPreparationRead(ona, a2.id, await shown(a2.id));
+    await theatre.confirmPreparationRead(ona, a2.id, await shown(a2.id)); // said twice is said once
+    expect(await db.auditEvent.count({ where: { action: "portal.preparation.read", patientId: online.id } })).toBe(1);
+    expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
+    expect((await theatre.ownComingOperations(ona)).find((o) => o.id === a2.id)?.preparationReadAt).toBeInstanceOf(Date);
+    expect((await theatre.operationsOf(nurse, online.id)).find((o) => o.id === a2.id)?.preparationReadAt, "the team sees it on the chart").toBeInstanceOf(Date);
+    // the words are saved again: what she read is not these, and she has not been shown them yet
+    await write(a2.id, "Come at 7:30.");
+    expect((await theatre.ownComingOperations(ona)).find((o) => o.id === a2.id)?.preparationReadAt).toBeNull();
+    expect((await list(nurse)).find((r) => r.id === a2.id)?.needs).toEqual(["NOT_GIVEN"]);
+    await signIn({ lastLoginAt: new Date() });
+    await theatre.confirmPreparationRead(ona, a2.id, await shown(a2.id));
+    expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
+    // a change of length alone is not a new plan for the patient: what she said stands
+    await theatre.moveOperation(nurse, a2.id, { theatreId: one, start: local(at(15, 4)), minutes: "90" });
+    expect((await db.operation.findUniqueOrThrow({ where: { id: a2.id } })).preparationReadAt).toBeInstanceOf(Date);
     expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
     // written: a patient who has signed in to the portal is reached; one without is not until a sheet is handed over
     expect((await list(nurse)).map((r) => [r.id, r.needs, r.printable, r.procedure])).toEqual([[a1.id, ["NOT_GIVEN"], true, "Repair of inguinal hernia"], [a3.id, ["NOT_GIVEN"], true, "Repair of inguinal hernia"]]);
@@ -1622,6 +1646,8 @@ describe("the list of coming operations whose patient still needs how to prepare
     // moved: the words were written for another time, portal or not, and there is no sheet to print until they are checked
     await theatre.moveOperation(nurse, a2.id, { theatreId: one, start: local(at(16, 4)), minutes: "60" });
     expect((await list(nurse)).find((r) => r.id === a2.id)).toMatchObject({ needs: ["STALE"], printable: false });
+    expect((await db.operation.findUniqueOrThrow({ where: { id: a2.id } })).preparationReadAt, "read for the plan before the move, also if it is moved back").toBeNull();
+    await expect(theatre.confirmPreparationRead(ona, a2.id, await shown(a2.id)), "words for another time cannot be confirmed").rejects.toEqual(status(409));
     // recorded as having died: nobody is chased, before anyone confirms
     await db.patient.update({ where: { id: plain.id }, data: { deceasedBoolean: true } });
     expect((await list(desk)).map((r) => r.id), "the moved one has words, so the desk sees it too").toEqual([a2.id]);
