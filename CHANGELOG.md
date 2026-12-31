@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.29.0 (31 December 2026): how to prepare for an operation, in the clinic's own words
+
+### Added
+
+- **The team writes how the patient should prepare.** On the chart, under each operation that is still booked, a nurse or physician writes when to come and what to do before: eating and drinking, medicines, what to bring. It can be changed, or emptied to take it off the portal. It is written in any language. The system adds nothing to it and does not check what it says, and no model drafts it.
+- **The patient reads it on the portal**, under the operation on the Appointments page, exactly as written, with the day it was written. Where nothing is written the page says so and tells the patient to ask. Once an operation is called off the instructions are no longer shown; the chart keeps what the patient had been told.
+- **After a move, both sides are told.** The instructions stay, and the patient sees above them when they were written for (the earlier time, another theatre, or both), that a time or place in them may now be wrong, and to ask the clinic. The chart and the theatre list say the same to the team. Saving the instructions again from a page that shows the new time, also unchanged, says they hold.
+- **The patient's access history** names each time the instructions were written, changed or removed. The audit entry says what was done, never the words.
+
+### Safety, from the two reviews
+
+- **A page opened before a move cannot vouch for the new time.** The form carries the time and theatre it showed, and the save is refused when the operation has moved since; what was typed stays in the box. Before this fix a nurse could save "come at 14:00" for an operation a colleague had just moved to the morning, and nobody was warned. A test proves the refusal and fails with the fix removed.
+- **A save that meets a colleague's change in the same instant is refused.** A test holds a colleague's change of theatre open while a save waits behind it; it fails with the guard removed.
+- **A box filled from an older copy does not overwrite a colleague's words**, also after the page has refreshed underneath it: the box, the copy it came from and the time it showed are fixed together when the page opens.
+- **Marks nobody can see are dropped** (control characters, zero-width spaces, marks that force an order on screen, so a time cannot be made to read backwards). The joiners Indian scripts need are kept. Text with no letter or digit is refused.
+- **A record this person may not open** shows nothing of the instructions on the theatre list, not even that they exist.
+
+### Limits
+
+- **No message is sent** when instructions are written or changed, and a patient without a portal sign-in does not see them. The form tells the team to tell the patient too.
+- **The words are the clinic's.** Nothing checks that a fasting time or an arrival time is sensible.
+- **The earlier theatre is not named** to the patient, only that it was another one. A change of the planned length alone is not flagged.
+- **Not printed, and not in the patient's downloaded record**: it is a plan, like the booking.
+- **Right-to-left text** (Urdu, Arabic) is set to keep its own order; this was not looked at in a browser.
+
+### Checked
+
+- Lint and types clean; 438 unit tests (one new); 144 of 144 database tests on a fresh database (one new, about fifty steps).
+- A fresh production build of the final code; 48 browser tests passing and 1 skipped on it (none new: the theatre test now writes the instructions twice, moves the operation from a second tab, is refused from the first, and reads the patient's page).
+- Access check 142 of 142 across the eight roles (none new: no new address); dependency audit 0 known vulnerabilities.
+- Two database changes (five columns on the operation). Upgrade test on a copy of the previous version's data (3,967 rows, none lost); Docker on an empty database (40 changes, healthy, removed afterwards); encrypted backup restored cleanly.
+
 ## 1.28.2 (30 December 2026): every server function checks what it is handed
 
 ### Fixed
