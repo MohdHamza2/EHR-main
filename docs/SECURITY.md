@@ -739,6 +739,19 @@ Two independent reads: a security read of the feature, then a second reader on t
 - **No backfill of the account for 1.36 records, on purpose:** names are not unique, so matching by name could give the take-back to the wrong person.
 - **Accepted.** Clerks who share one sign-in are one account. A booked operation whose day has passed leaves the desk's page. The chart's button is not hidden for a patient recorded as having died; the server refuses with the reason.
 
+### Forty-third review, version 1.38.0
+
+Three independent reads: a security read of the feature, then a reader on each round of fixes. None ran the tests.
+
+- **What changed.** One new write, `recordPreparationCall`, under the existing permission `theatre:paper`, through `operationOf`, so a record closed to the reader answers 423. The preparation list now returns, per row where a call can help, the patient's telephone number and whether they may be rung, and the last three calls. One audit entry per call, `theatre.preparation.call`, with the outcome and not the note, labelled in the patient's access history.
+- **Critical, high:** none.
+- **Exposure, found sound.** Nurses and physicians already read telephone numbers on the schedule and the recall list; the desk reads registration details. A veiled row and a row where no call helps carry no number. A refusal tells the desk nothing its list does not. One audit entry per view of the list, as for the recall list.
+- **No message channel, on purpose.** `MESSAGE_NOTICE` (what patients were told when they agreed to SMS or WhatsApp) covers a reminder before an appointment and a note that a visit is due. A message about an operation is outside it, and would be read by whoever holds the phone.
+- **Medium, fixed, three rounds, one theme: a call must not be shown against instructions it was not about.** (1) A call about a sheet out of date because the instructions were removed was stored but never shown, so a colleague would ring again. (2) The fix for that showed a call made before the removal as if the patient had been told about the out-of-date sheet. The operation now keeps `preparationUnsetAt`, set when the instructions are removed or the operation moves to another time or theatre, and a row shows calls made strictly after the later of that and the last save. (3) A call from a page loaded before such a change was filed under the new state; the form now sends back the stamp its page showed and the server refuses a mismatch. Operations whose instructions were removed before the stamp existed get it from the sheet's opening on upgrade.
+- **Low, fixed.** The call's time comes from the same clock as the stamps it is compared with. The page tells staff what to say to a relative or an answering machine, and that the desk reads the note.
+- **Accepted.** The note is free text. `noReminders` ("asked not to be telephoned about appointments") is read as covering this call. A double press can store a call twice. A clock stepped back could leave an earlier call showing (a marked shortcut). Calls are on no screen once the row leaves the list.
+- Not read by anyone independent: the changes made after the third reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.

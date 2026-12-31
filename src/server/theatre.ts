@@ -7,7 +7,8 @@ import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, PREP_AHEAD_DAYS, prepNeeds, type PrepNeed, canCancel, canPrepare, openedBy, openingsSeen, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { CALL_OUTCOMES, PRIMARY_PHONE } from "./appointments";
+import { ANAESTHESIA, PREP_AHEAD_DAYS, callHelps, standingSince, prepNeeds, type PrepNeed, canCancel, canPrepare, openedBy, openingsSeen, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 import { mustBeFlags, mustBeIds } from "@/lib/bound";
@@ -145,7 +146,7 @@ export async function bookOperation(actor: Actor, patientId: string, raw: unknow
 
 /** Nobody has said the patient has the words as they stand. */
 const UNREAD = { preparationReadAt: null, preparationReadByName: null, preparationReadById: null };
-const OP = { preparationPriorAt: true, preparationPriorHanded: true, id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, preparationOpenedBy: true } as const;
+const OP = { preparationUnsetAt: true, preparationPriorAt: true, preparationPriorHanded: true, id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, preparationOpenedBy: true } as const;
 /** The operation, after the check that this person may open the patient's chart. Every change below starts with it. */
 async function operationOf(actor: Actor, id: string) {
   const op = await db.operation.findFirst({ where: { id: z.string().parse(id), patient: { deletedAt: null } }, select: OP });
@@ -163,7 +164,7 @@ export async function moveOperation(actor: Actor, id: string, raw: unknown) {
   if (!canMove(op)) throw new AppError("Only an operation that has not started can be moved.", 409);
   assertTime(i.start);
   const theatre = await reserve({ ...i, patientId: op.patientId, surgeonId: op.surgeonId }, op.id, async (tx, theatre) => {
-    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes, ...((i.start.getTime() !== op.start.getTime() || i.theatreId !== op.theatreId) && UNREAD) } }); // read for the plan before this one; a change of length alone is not a new plan for the patient
+    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes, ...((i.start.getTime() !== op.start.getTime() || i.theatreId !== op.theatreId) && { ...UNREAD, preparationUnsetAt: stampPast(standingSince(op)) }) } }); // read for the plan before this one; a change of length alone is not a new plan for the patient
     if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
     return theatre;
   });
@@ -249,7 +250,7 @@ export async function setPreparation(actor: Actor, id: string, raw: unknown) {
   if ((op.preparationAt?.toISOString() ?? "") !== seen) throw new AppError(`${op.preparationByName ?? "A colleague"} changed these instructions after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);
   const stale = preparationStale(op);
   if (preparation === (op.preparation ?? "") && !stale) return seen; // nothing to change
-  const data = preparation ? { preparation, preparationAt: stampPast(op.preparationPrintedAt, stampPast(op.preparationAt).getTime()), preparationByName: actor.name, preparationFor: op.start, preparationTheatreId: op.theatreId, ...UNREAD } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null, ...UNREAD }; // what the patient said they read is not these words
+  const data = preparation ? { preparation, preparationAt: stampPast(op.preparationPrintedAt, stampPast(op.preparationAt).getTime()), preparationByName: actor.name, preparationFor: op.start, preparationTheatreId: op.theatreId, ...UNREAD } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null, preparationUnsetAt: stampPast(standingSince(op)), ...UNREAD }; // what the patient said they read is not these words
   // and only if nothing changed between that reading and this write
   const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
@@ -724,14 +725,25 @@ export async function preparationWorklist(actor: Actor) {
     // a patient recorded as having died is not chased, as with reminders: that stops before anyone confirms
     where: { status: "BOOKED", start: { gte: from, lt: to }, patient: { deletedAt: null, deceasedBoolean: false }, ...(team ? {} : { OR: [{ preparation: { not: null } }, { preparationPrintedAt: { not: null } }] }) },
     orderBy: { start: "asc" }, take: 500,
-    select: { id: true, patientId: true, procedure: true, start: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, preparationReadAt: true, theatre: { select: { name: true } }, patient: { select: { firstName: true, lastName: true, mrn: true, portalUser: { where: { isActive: true, mustChangePassword: false, lastLoginAt: { not: null } }, select: { lastLoginAt: true } } } } },
+    select: { id: true, patientId: true, procedure: true, start: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, preparationReadAt: true, preparationUnsetAt: true, theatre: { select: { name: true } }, preparationCalls: { orderBy: { at: "desc" }, take: 20, select: { outcome: true, note: true, byName: true, at: true } }, patient: { select: { firstName: true, lastName: true, mrn: true, noReminders: true, telecoms: PRIMARY_PHONE, portalUser: { where: { isActive: true, mustChangePassword: false, lastLoginAt: { not: null } }, select: { lastLoginAt: true } } } } },
   });
   const closed = await closedRecords(actor, ops.map((o) => o.patientId));
   // shown the words by the portal: an account in use (not one still on its temporary password, which shows nothing) signed in to since the words were last saved.
   // A session that began before them does not count, which errs towards a sheet being handed over. Shown is not read: the patient says that themself.
-  const rows = ops.map(({ patient: { portalUser, ...patient }, theatre, ...o }) => ({ id: o.id, patientId: o.patientId, patient, start: o.start, theatre: theatre.name, procedure: team ? o.procedure : null, needs: prepNeeds(o, portalUser.some((u) => !!o.preparationAt && u.lastLoginAt! >= o.preparationAt)), printable: !!o.preparation && !preparationStale(o), seen: o.preparationAt?.toISOString() ?? "", closed: closed.has(o.patientId) }))
+  const rows = ops.map(({ patient: { portalUser, noReminders, telecoms, ...patient }, theatre, preparationCalls, ...o }) => {
+    const needs = prepNeeds(o, portalUser.some((u) => !!o.preparationAt && u.lastLoginAt! >= o.preparationAt)), phone = telecoms[0]?.value ?? null, since = standingSince(o);
+    return {
+      id: o.id, patientId: o.patientId, patient, start: o.start, theatre: theatre.name, procedure: team ? o.procedure : null, needs, printable: !!o.preparation && !preparationStale(o), seen: o.preparationAt?.toISOString() ?? "",
+      // a telephone call about preparing, where there is something to tell: the number, and whether the patient may be rung
+      call: callHelps(needs) ? { phone, allowed: !!phone && !noReminders, noCalls: noReminders } : null,
+      // the calls made about things as they stand: after the words were last saved, removed, or left behind by a move
+      calls: since ? preparationCalls.filter((c) => c.at > since).slice(0, 3) : [],
+      since: since?.toISOString() ?? "", // sent back with a call, which is then about things as this page showed them
+      closed: closed.has(o.patientId),
+    };
+  })
     .filter((r) => r.needs.length && (team || !r.closed))
-    .map((r) => (r.closed ? { ...r, procedure: NOT_SHOWN, needs: [] as PrepNeed[], printable: false, seen: "" } : r));
+    .map((r) => (r.closed ? { ...r, procedure: NOT_SHOWN, needs: [] as PrepNeed[], printable: false, seen: "", call: null, calls: [], since: "" } : r));
   await audit(actor, { type: "read", action: "theatre.preparation.worklist", resourceType: "Operation", detail: `${rows.length} listed` });
   return { team, days: PREP_AHEAD_DAYS, more: ops.length === 500, rows };
 }
@@ -808,6 +820,29 @@ export async function recordPreparationSaid(actor: Actor, id: string, raw: unkno
     if (!count) throw new AppError("This is already recorded, the operation changed while you were working, or the patient is recorded as having died. Reload to see how it stands.", 409);
   }
   await audit(actor, { type: "update", action: "theatre.preparation.said", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: how === "said" ? "the patient said they have the instructions" : "taken back" });
+}
+
+const callInput = z.object({ seen: z.string().max(40), outcome: z.enum(CALL_OUTCOMES, { message: "Choose what happened" }), note: z.string().trim().max(200).optional().transform((v) => v || undefined) });
+/**
+ * Record one telephone call to a patient about how to prepare: it says who rang, when and what happened, so nobody rings twice in an hour and a patient not reached is seen.
+ * Only where a call can help: instructions stand for the planned time and the patient is not known to have them, or a paper they hold is out of date.
+ * A patient who asked not to be telephoned is not rung. No message is offered: what patients agreed to for SMS and WhatsApp does not cover an operation.
+ */
+export async function recordPreparationCall(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "theatre:paper");
+  mustBeIds(id);
+  const i = callInput.parse(raw);
+  const op = await operationOf(actor, id);
+  if (!canPrepare(op) || dayOf(op.start) < dayOf(new Date())) throw new AppError("This operation is no longer to come, so no call about preparing for it is recorded.", 409);
+  // as the page showed it: a call about words since changed, or a plan since moved, is not filed as if it were about the new ones
+  if ((standingSince(op)?.toISOString() ?? "") !== i.seen) throw new AppError("The instructions or the plan changed after this page was loaded. Reload, and ring about how things stand now.", 409);
+  const { preparationReadAt, patient } = await db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparationReadAt: true, patient: { select: { deceasedBoolean: true, noReminders: true, telecoms: PRIMARY_PHONE } } } });
+  if (patient.deceasedBoolean) throw new AppError("This patient has died, so no call is recorded.", 409);
+  if (!callHelps(prepNeeds({ ...op, preparationReadAt }, false))) throw new AppError("There is nothing to tell this patient by telephone now: no instructions are written for the planned time, or the patient already has them. Reload to see how it stands.", 409);
+  if (patient.noReminders) throw new AppError("This patient asked not to be telephoned.", 409);
+  if (!patient.telecoms[0]) throw new AppError("There is no telephone number on the record.", 409);
+  await db.preparationCall.create({ data: { operationId: op.id, outcome: i.outcome, note: i.note, byId: actor.id, byName: actor.name, at: stampPast(standingSince(op)) } }); // shortcut: the stamps pass the operation's own stamps, not its newest call, so a clock stepped back between a call and a later change could leave that call showing; upgrade to passing the newest call if the server's clock cannot be trusted
+  await audit(actor, { type: "create", action: "theatre.preparation.call", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: i.outcome.toLowerCase().replace("_", " ") }); // the outcome only: the note stays on the list
 }
 
 /**
