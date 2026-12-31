@@ -853,7 +853,7 @@ async function RecordTab({ chart, actor }: TabProps) {
 
 /** The telephone calls made to the patient about preparing for one operation: kept in view here after the operation has left the preparation list. */
 function PrepCalls({ calls }: { calls: { outcome: string; note: string | null; byName: string; at: Date; earlier: boolean }[] }) {
-  return <>{calls.map((c) => <p key={c.at.toISOString()} className="hint">Telephoned {formatDateTime(c.at)}: {REMINDER_OUTCOMES[c.outcome as keyof typeof REMINDER_OUTCOMES] ?? c.outcome} · {c.byName}{c.note ? ` · ${c.note}` : ""}{c.earlier ? " (before the instructions last changed)" : ""}</p>)}</>;
+  return <>{calls.map((c, i) => <p key={i} className="hint">Telephoned {formatDateTime(c.at)}: {REMINDER_OUTCOMES[c.outcome as keyof typeof REMINDER_OUTCOMES] ?? c.outcome} · {c.byName}{c.note ? ` · ${c.note}` : ""}{c.earlier ? " (before the instructions or the plan last changed)" : ""}</p>)}</>;
 }
 
 /** For the front desk, which does not open the chart: the sheets on how to prepare that can be handed over, and papers that are out of date. The list says when and where; the sheet is the patient's paper and names the operation. */

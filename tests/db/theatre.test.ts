@@ -1707,7 +1707,7 @@ describe("the list of coming operations whose patient still needs how to prepare
     expect((await rowOf(nurse, a1.id))?.calls, "a call about the words before says nothing of these").toEqual([]);
     expect(await db.preparationCall.count({ where: { operationId: a1.id } }), "but it is kept").toBe(4);
     expect(await chartOf(), "and her page marks each as made before the instructions last changed").toEqual(["NO_ANSWER earlier", "MESSAGE_LEFT earlier", "REACHED earlier", "NO_ANSWER earlier"]);
-    expect((await pageOf(desk))?.every((c) => c.endsWith(" earlier"))).toBe(true);
+    expect((await pageOf(desk))?.filter((c) => c.endsWith(" earlier")).length, "all four, each marked").toBe(4);
     expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
     expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.said", patientId: plain.id }, orderBy: { seq: "asc" } })).map((e) => e.outcomeDescription)).toEqual(["the patient said they have the instructions", "taken back", "the patient said they have the instructions", "taken back", "the patient said they have the instructions", "taken back", "the patient said they have the instructions"]);
     // written: a patient who has signed in to the portal is reached; one without is not until a sheet is handed over

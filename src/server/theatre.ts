@@ -479,17 +479,17 @@ export async function theatreList(actor: Actor, day?: string) {
   };
 }
 
-/** A patient's operations, newest first, for the chart. */
 const CALL = { outcome: true, note: true, byName: true, at: true } as const;
 /**
  * The calls about preparing as a patient's page shows them: the last five, the newest first, each kept in view after the operation has left the preparation list.
- * One made before things came to stand as they do is marked, since it says nothing of the instructions as they are now.
+ * One made before things came to stand as they do (the words saved again or removed, or the operation moved) is marked, since it says nothing of how things are now.
  */
 const callsFor = <C extends { at: Date }>(calls: C[], o: Parameters<typeof standingSince>[0]) => {
   const since = standingSince(o);
   return calls.slice(0, 5).map((c) => ({ ...c, earlier: !since || c.at <= since }));
 };
 
+/** A patient's operations, newest first, for the chart. */
 export async function operationsOf(actor: Actor, patientId: string) {
   authorize(actor, "theatre:read");
   mustBeIds(patientId);
