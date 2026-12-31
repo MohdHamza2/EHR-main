@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.36.0 (31 December 2026): staff record that the patient said they have how to prepare
+
+### Added
+
+- **"The patient says they have the instructions"** on each row of the preparation list that it settles, and on the chart. Staff press it when the patient says so by phone or in person, having read the instructions or gone through them together.
+- **It counts as the patient's own "I have read this"** and takes the patient off the list. The chart names who recorded it and when.
+- **"Recorded by mistake"** on the chart, for a nurse or physician. What the patient pressed on the portal is not staff's to take back.
+- One database column, `Operation.preparationReadByName`.
+
+### Changed
+
+- The patient's portal says "The clinic recorded on … that you told them you have these instructions. If that is not right, send the clinic a message or call." when staff recorded it. It never names the staff member.
+- The notes on the preparation list now say what staff can do: hand over the sheet, or ask the patient and record it.
+
+### Safety, from the two reviews
+
+- The list's question names the patient, their record number and the day, so a press on the wrong row is noticed before it is recorded. The page says where a wrong record is taken back.
+- The record is for the words as the page showed them. Saving the instructions again, or a new time or theatre, clears it.
+- Nothing is recorded for an operation whose day has passed, for a patient recorded as having died, or for instructions written for another time.
+- Taking a record back needs the chart's permission and the record the page showed, once.
+- The front desk can record the patient's word but cannot open a restricted record to do so.
+
+### Not done, and limits
+
+- The front desk cannot take back its own wrong record: it asks a nurse or physician, and no desk screen shows the record afterwards.
+- The system cannot know that the patient really said it; the audit trail, the chart and the patient's portal each show that it was recorded.
+- No reminder is sent to a patient who has not confirmed.
+
 ## 1.35.0 (31 December 2026): the patient says on the portal that they have read how to prepare
 
 ### Added

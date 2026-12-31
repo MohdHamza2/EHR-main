@@ -715,6 +715,19 @@ Two independent reads: a security read of the feature, then a second reader on t
 - **Accepted.** Between a death being recorded and confirmed the portal account still works, as before this change. A still-booked operation of a past day would be accepted by the server; the page never offers it. Two tabs pressing at once give the second a refusal that asks to read again.
 - Not read by anyone independent: the change made after the second reader.
 
+### Forty-first review, version 1.36.0
+
+Two independent reads: a security read of the feature, then a second reader on the fixes. Neither ran the tests.
+
+- **What changed.** One new write by staff, `recordPreparationSaid`, under the existing permission `theatre:paper` (physician, nurse, front desk), through `operationOf`, so a restricted record or one outside the care team asks for a reason first and the desk cannot open it at all. "Said" sets `preparationReadAt` and the recorder's name in one guarded write; "mistake" clears both. The audit entry is `theatre.preparation.said`, labelled in the patient's access history.
+- **Critical, high:** none.
+- **Medium, fixed (first read).** The question on the list named no patient, the row left the list at once, and no desk screen showed the record: a press on the wrong row was invisible. The question now names the patient, record number and day. The portal told the patient "you told the clinic that you have read this" when staff had recorded it; it now says the clinic recorded it and to call if that is not right, and the staff member's name never reaches the portal.
+- **Medium, fixed (second read).** The sentence on where to undo a wrong record was the row's success message, which goes with the row. It is now on the page.
+- **Low, fixed.** "Mistake" was allowed to `theatre:paper` though only the chart offers it; it now needs `theatre:manage`. "Said" was accepted for a day that has passed and for a patient recorded as having died. The take-back token is digits only.
+- **Found sound:** "mistake" cannot clear the patient's own press, a colleague's later record, or anything on an operation that was moved, re-saved, started or called off; every earlier clearing of the mark now clears the name too; the name is not in the portal's data, the desk's lists, the printed sheet or the export; the action's `how` is a zod enum.
+- **Accepted.** The system cannot know the patient said it. Three places show that it was recorded: the audit trail with the recorder, the chart, and the patient's own portal. The front desk cannot take back its own wrong record and asks a nurse or physician.
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.
