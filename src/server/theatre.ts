@@ -731,13 +731,13 @@ export async function preparationWorklist(actor: Actor) {
   // shown the words by the portal: an account in use (not one still on its temporary password, which shows nothing) signed in to since the words were last saved.
   // A session that began before them does not count, which errs towards a sheet being handed over. Shown is not read: the patient says that themself.
   const rows = ops.map(({ patient: { portalUser, noReminders, telecoms, ...patient }, theatre, preparationCalls, ...o }) => {
-    const needs = prepNeeds(o, portalUser.some((u) => !!o.preparationAt && u.lastLoginAt! >= o.preparationAt)), phone = telecoms[0]?.value ?? null;
+    const needs = prepNeeds(o, portalUser.some((u) => !!o.preparationAt && u.lastLoginAt! >= o.preparationAt)), phone = telecoms[0]?.value ?? null, since = o.preparationAt ?? o.preparationPrintedAt;
     return {
       id: o.id, patientId: o.patientId, patient, start: o.start, theatre: theatre.name, procedure: team ? o.procedure : null, needs, printable: !!o.preparation && !preparationStale(o), seen: o.preparationAt?.toISOString() ?? "",
       // a telephone call about preparing, where there is something to tell: the number, and whether the patient may be rung
       call: callHelps(needs) ? { phone, allowed: !!phone && !noReminders, noCalls: noReminders } : null,
-      // the calls made about the words as they stand: one about the words before says nothing of these
-      calls: preparationCalls.filter((c) => !!o.preparationAt && c.at >= o.preparationAt).slice(0, 3),
+      // the calls made about things as they stand: since the words were last saved, or, with the words removed, since the sheet now out of date was opened
+      calls: since ? preparationCalls.filter((c) => c.at >= since).slice(0, 3) : [],
       closed: closed.has(o.patientId),
     };
   })
@@ -838,7 +838,7 @@ export async function recordPreparationCall(actor: Actor, id: string, raw: unkno
   if (!callHelps(prepNeeds({ ...op, preparationReadAt }, false))) throw new AppError("There is nothing to tell this patient by telephone now: no instructions are written for the planned time, or the patient already has them. Reload to see how it stands.", 409);
   if (patient.noReminders) throw new AppError("This patient asked not to be telephoned.", 409);
   if (!patient.telecoms[0]) throw new AppError("There is no telephone number on the record.", 409);
-  await db.preparationCall.create({ data: { operationId: op.id, outcome: i.outcome, note: i.note, byId: actor.id, byName: actor.name } });
+  await db.preparationCall.create({ data: { operationId: op.id, outcome: i.outcome, note: i.note, byId: actor.id, byName: actor.name, at: new Date() } }); // this server's clock, as for the stamp of the words it is compared with
   await audit(actor, { type: "create", action: "theatre.preparation.call", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: i.outcome.toLowerCase().replace("_", " ") }); // the outcome only: the note stays on the list
 }
 
