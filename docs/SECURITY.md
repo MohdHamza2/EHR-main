@@ -687,6 +687,21 @@ Two independent reads: a security read of the first commit, then a second reader
 - **Known limits.** A hand-over said before 1.33 has nothing stored to put back. The list of openings has no cap (marked `// shortcut:`). A death taken back does not restore a hand-over that was said.
 - Not read by anyone independent: the changes made after the second reader.
 
+### Thirty-ninth review, version 1.34.0
+
+Two independent reads: a security read of the first commit, then a second reader on the fixes. Neither ran the tests.
+
+- **What changed.** One new read, `preparationWorklist`, under the existing permission `theatre:paper` (physician, nurse, front desk). No new table, column or permission. The front desk's rows follow the rule of its per-patient list (`papersOf`): only operations with words or a paper, with when and where, never the operation.
+- **High, fixed.** A record closed to the reader (restricted, or outside the care team with care-team access on) was dropped from every list. A restricted patient with no instructions was then on nobody's list, and the page said otherwise. The theatre team now gets the row with who, when and where, the operation not shown and no detail of what is missing; the front desk still gets nothing, not even in the count the audit trail keeps.
+- **Medium, fixed.** A portal account counted as reaching the patient once it existed (first read), and still after a sign-in with the temporary password or before the words were written (second read). It now counts only if active, past its temporary password, and signed in to since the words were last saved.
+- **Low, fixed.** A sentence that told the front desk to save instructions it cannot write; the header left out the out-of-date paper; a test that matched times against serialised dates.
+- **Accepted, and why.**
+  - A closed row tells the theatre team one thing the theatre list does not: that preparation is incomplete. It is administrative, and leaving it out is the greater risk.
+  - The front desk now sees these names clinic-wide where before it looked a patient up. The fields are the same.
+  - One audit entry per view, with no patient, as the theatre list and the recall list do. A patient's access history therefore does not show the view.
+- **Found sound:** the page offers a sheet only where `preparationSheet` would make one; the window is today and fourteen days and holds across a clock change; the source-reading rules for server functions are met.
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.

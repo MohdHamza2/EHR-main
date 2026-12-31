@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.34.0 (31 December 2026): a list of coming operations whose patient still needs how to prepare
+
+### Added
+
+- **A preparation list** at Theatre, "Preparation list", also linked from the schedule. It shows operations booked for the next 14 days whose patient is not yet known to have how to prepare, the soonest first.
+- **What it names as missing,** each in a sentence:
+  - no instructions are written;
+  - the instructions were written for another time or theatre;
+  - a printed sheet may be out of date;
+  - the patient has not signed in to the portal since the instructions were written, and nobody has said a sheet was handed over.
+- **When an operation leaves the list:** its instructions are written for the planned time, no printed sheet is out of date, and the patient has signed in to the portal since or is recorded as holding the sheet.
+- **Who sees what.** Physicians and nurses see every such operation and its name. The front desk sees only those with instructions or a paper, as on its patient page, and not what the operation is.
+
+### Safety, from the two reviews
+
+- A restricted record, or one outside the reader's care team, was at first left off every list, so nobody would have seen it. The theatre team now sees who, when and that something is missing, with a link to open the chart with a reason. The front desk is still told nothing of such a record.
+- A portal account counted as reaching the patient as soon as it existed. It now counts only if the patient signed in with their own password (not the temporary one) since the instructions were last saved.
+- A patient recorded as having died is not listed, before anyone confirms the record.
+
+### Not done, and limits
+
+- Nothing says the patient read the instructions on the portal, and no message is sent when they are written.
+- The 14 days are the clinic's choice in code, not a published standard.
+- A view of the list leaves one entry in the audit trail, not one in each listed patient's access history.
+- With care-team access on, a nurse outside a patient's team must open the chart with a reason to learn what is missing.
+- The first 500 booked operations of the period are read (marked as a shortcut in the code).
+- An operation earlier today that never started still says to print the sheet.
+
 ## 1.33.0 (31 December 2026): openings kept on the operation; a hand-over said by mistake can be taken back
 
 ### Added
