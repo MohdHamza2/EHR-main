@@ -291,7 +291,19 @@ describe("outside results in another unit", () => {
     const lab = await addLabResult(who["dr.rao"], asha, { testName: "Creatinine", value: "168", unit: "µmol/L", collectedAt: new Date().toISOString() });
     expect(lab).toMatchObject({ value: 1.9, unit: "mg/dL", interpretation: "high", referenceHigh: 1.3 });
     expect(lab.notes).toContain("Reported as 168 µmol/L");
-    await expect(addLabResult(who["dr.rao"], asha, { testName: "Creatinine", value: "12", unit: "mg/L", collectedAt: new Date().toISOString() })).rejects.toEqual(status(400));
+    await expect(addLabResult(who["dr.rao"], asha, { testName: "Creatinine", value: "12", unit: "g/L", collectedAt: new Date().toISOString() })).rejects.toEqual(status(400));
+    // 1.40: a count as an Indian laboratory prints it, and an INR sent with "INR" as its unit
+    const platelets = await addLabResult(who["dr.rao"], asha, { testName: "Platelets", value: "2.5", unit: "lakhs/cumm", collectedAt: new Date().toISOString() });
+    expect(platelets).toMatchObject({ value: 250, unit: "10^3/uL", interpretation: "normal", referenceLow: 150 });
+    expect(platelets.notes).toBe("Reported as 2.5 lakhs/cumm; converted to 250 10^3/uL (× 100).");
+    const inr = await addLabResult(who["dr.rao"], asha, { testName: "INR", value: "1.1", unit: "INR", collectedAt: new Date().toISOString() });
+    expect(inr).toMatchObject({ value: 1.1, unit: "", interpretation: "normal" });
+    // a unit that is only renamed keeps the range typed from the laboratory's report; a converted one does not
+    const renamed = await addLabResult(who["dr.rao"], asha, { testName: "Platelets", value: "420", unit: "10^9/L", low: "150", high: "400", collectedAt: new Date().toISOString() });
+    expect(renamed).toMatchObject({ value: 420, unit: "10^3/uL", referenceHigh: 400, interpretation: "high" });
+    const shifted = await addLabResult(who["dr.rao"], asha, { testName: "Platelets", value: "420000", unit: "/cumm", low: "150000", high: "400000", collectedAt: new Date().toISOString() });
+    expect(shifted).toMatchObject({ value: 420, unit: "10^3/uL", referenceLow: 150, referenceHigh: 450, interpretation: "normal" });
+    await expect(addLabResult(who["dr.rao"], asha, { testName: "Hemoglobin", value: "8.4", unit: "mmol/L", collectedAt: new Date().toISOString() }), "two conventions, a factor of four apart").rejects.toEqual(status(400));
   });
 
   it("does the same for a laboratory message, and still skips a unit that is not on the list", async () => {
@@ -308,5 +320,46 @@ describe("outside results in another unit", () => {
     const glucose = await db.labResult.findFirstOrThrow({ where: { sourceMessageId: "UNITCONV1" } });
     expect(glucose).toMatchObject({ value: 130, unit: "mg/dL", referenceHigh: 99, interpretation: "high" });
     expect(glucose.notes).toContain("7.2 mmol/L");
+  });
+
+  it("converts a count sent per cubic millimetre, keeps the sender's range when the unit is only renamed, and never converts another test's code", async () => {
+    const msg = [
+      "MSH|^~\\&|LIS|Unit Test Lab|EHR|SANATIVA|20261223090000||ORU^R01|UNITCONV2|P|2.5.1",
+      "PID|1||SH0000000001^^^SH^MR||Verma^Asha||19680314|F",
+      "OBR|1|||HAEM^Haematology",
+      "OBX|1|NM|6690-2^WBC^LN||7500|cells/cumm|4000-11000||||F|||20261223083000",
+      "OBX|2|NM|777-3^Platelets^LN||420|10*9/L|150-400||||F|||20261223083000",
+      "OBX|3|NM|26465-5^WBC^LN||8000|/uL|0-5||||F|||20261223083000", // the same name under a code that is not this record's blood count
+      "OBX|4|NM|FLUIDWBC^WBC^L||8|/uL|0-5||||F|||20261223083000", // and under the laboratory's own code: nothing says which sample
+      "OBX|5|NM|14682-9^Creatinine^LN||168|umol/L|62-106||||F|||20261223083000", // the code a result in moles properly carries
+      "OBX|6|NM|K^Potassium^L||6.8|mEq/L|3.6-5.0||||F|||20261223083000", // only another name for mmol/L: filed, and critical, as mmol/L would be
+      "OBX|7|NM|6298-4^Potassium^ln||4.4|mmol/L|||||F|||20261223083000", // another code in this record's unit: filed, and said
+      "OBX|8|NM|2161-8^Creatinine^LN||8.8|mmol/L|||||F|||20261223083000", // another code and a unit that is not converted at all
+      "OBX|9|NM|2828-2^Potassium^LN||4.3|mEq/L|||||F|||20261223083000", // another code and only another name for the unit: filed, and said
+      "OBX|10|NM|PLT^Platelets^L||8000|/cumm|||||F|||20261223083000", // not converted without a code, and it would be critical
+      "OBX|11|NM|UCR^Creatinine^L||8.8|mmol/L|||||F|||20261223083000", // no code and a unit that is not converted at all
+    ].join("\r");
+    const r = await importHl7(who.lab, { message: msg });
+    expect(r.imported).toBe(6);
+    expect(r.skipped.join(" ")).toMatch(/WBC.*26465-5.*not converted/);
+    expect(await db.unfiledResult.findMany({ where: { messageId: "UNITCONV2" }, orderBy: { position: "asc" }, select: { testName: true, reason: true } }), "both are on the clinicians' list, with what to do").toEqual([
+      { testName: "WBC", reason: 'reported as 8000 "/uL" under the code 26465-5, which is not this record\'s code for WBC (6690-2), so it is not converted; check with the laboratory which test and sample this is before entering it' },
+      { testName: "WBC", reason: 'reported as 8 "/uL" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory which test and sample this is before entering it' },
+      { testName: "Creatinine", reason: 'reported as 8.8 "mmol/L", this record uses mg/dL and that unit is not converted; it was sent under the code 2161-8, not this record\'s code for Creatinine (2160-0), so check with the laboratory which test and sample this is before entering it' },
+      { testName: "Platelets", reason: 'URGENT: if this is this record\'s Platelets it is 8 10^3/uL, a critical value. reported as 8000 "/cumm" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory which test and sample this is before entering it' },
+      { testName: "Creatinine", reason: 'reported as 8.8 "mmol/L", this record uses mg/dL and that unit is not converted; it has no LOINC code to say which test and sample it is, so check with the laboratory which test and sample this is before entering it' },
+    ]);
+    const filed = await db.labResult.findMany({ where: { sourceMessageId: "UNITCONV2" }, orderBy: [{ testName: "asc" }, { value: "asc" }] });
+    expect(filed.map((l) => [l.testName, l.value, l.unit, l.referenceLow, l.referenceHigh, l.interpretation])).toEqual([
+      ["Creatinine", 1.9, "mg/dL", 0.6, 1.3, "high"],
+      ["Platelets", 420, "10^3/uL", 150, 400, "high"], // only renamed: judged by the laboratory's own range, as it would be in 10^3/uL
+      ["Potassium", 4.3, "mmol/L", 3.5, 5.1, "normal"],
+      ["Potassium", 4.4, "mmol/L", 3.5, 5.1, "normal"],
+      ["Potassium", 6.8, "mmol/L", 3.6, 5, "critical"], // the laboratory's own range kept, and the record's critical limit applied
+      ["WBC", 7.5, "10^3/uL", 4, 11, "normal"], // converted: the laboratory's range was per cubic millimetre, so the record's applies
+    ]);
+    expect(filed.map((l) => l.notes?.includes("Sent under the code") ?? false), "only the results under another code say so").toEqual([false, false, true, true, false, false]);
+    expect(filed[2].notes).toBe("Reported as 4.3 mEq/L; converted to 4.3 mmol/L (same quantity, another name for the unit). Sent under the code 2828-2, which is not this record's code for Potassium (2823-3): check that it is the same test and sample.");
+    expect(filed[3].notes).toBe("Sent under the code 6298-4, which is not this record's code for Potassium (2823-3): check that it is the same test and sample.");
   });
 });

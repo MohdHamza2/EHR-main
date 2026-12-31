@@ -9,7 +9,7 @@ import { audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { assertChartAccess, assertNotDied, closedRecords } from "./access";
-import { findLabTest } from "@/lib/clinical/catalog";
+import { findLabTest, interpretLab } from "@/lib/clinical/catalog";
 import { BRAND } from "@/lib/brand";
 import { buildOml, parseOru, sameUnit } from "@/lib/hl7";
 import { convertToCatalogue } from "@/lib/clinical/units";
@@ -130,6 +130,9 @@ export async function enterResults(actor: Actor, id: string, raw: Record<string,
  * lib/clinical/units.ts, and the original value is kept in the note. Any other unit is refused: creatinine in
  * µmol/L read as mg/dL would drive kidney function and drug-dose alerts from a wrong number.
  */
+/** The LOINC code a result line carries, or "" when it gives a local code or none. */
+const loincOf = (o: { system: string; code: string }) => (o.system.trim().toUpperCase() === "LN" ? o.code.trim() : "");
+
 export async function importHl7(actor: Actor, raw: unknown) {
   authorize(actor, "labs:process");
   const { message } = z.object({ message: z.string().min(20, "Paste the whole message").max(200_000) }).parse(raw);
@@ -149,12 +152,29 @@ export async function importHl7(actor: Actor, raw: unknown) {
   }
   const skipped = [...m.skipped], notFiled = [...m.notFiled];
   const usable = m.observations.flatMap((o) => {
-    const known = knownTest(o.name, o.system === "LN" ? o.code : undefined);
+    const code = loincOf(o);
+    const known = knownTest(o.name, code || undefined);
     const early = o.preliminary ? "Preliminary: the laboratory has not marked this result final." : undefined;
-    if (!known || sameUnit(o.unit, known.unit)) return [{ ...o, notes: early }];
-    const c = convertToCatalogue(known, o.value, o.unit); // only pairs on the published list; the original value goes into the note
-    if (c) return [{ ...o, value: c.value, unit: known.unit, low: undefined, high: undefined, notes: [early, c.note].filter(Boolean).join(" ") }];
-    const why = `reported in "${o.unit || "no unit"}", this record uses ${known.unit} and that unit is not converted; enter it by hand`;
+    if (!known) return [{ ...o, notes: early }];
+    // The name matched, and a name does not say which sample was measured (white cells in spinal fluid, creatinine in urine).
+    // shortcut: a result under another code that is in this record's unit, or in one that is only another name for it, is still
+    // filed as this record's test, as since 1.2: refusing it would drop the critical limits for the other common codes of the same
+    // test (potassium in blood). It carries a note naming the code. Upgrade when a laboratory lead has listed the codes to trust.
+    const foreign = code && code !== known.loinc ? `Sent under the code ${code.slice(0, 20)}, which is not this record's code for ${known.name} (${known.loinc}): check that it is the same test and sample.` : undefined;
+    const notes = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" ") || undefined;
+    if (sameUnit(o.unit, known.unit)) return [{ ...o, notes: notes(early, foreign) }];
+    // A unit that needs arithmetic is converted only when the code confirms the test: there the unit was the only sign that the
+    // result is not this record's. Under another code, a local code or none it is left for a person, which also holds for the
+    // pairs that were converted by name since 1.3 (creatinine in µmol/L from a laboratory that sends no LOINC code).
+    const c = convertToCatalogue(known, o.value, o.unit, code); // only pairs on the published list; the original value goes into the note
+    if (c) return [{ ...o, value: c.value, unit: known.unit, low: c.renamed ? o.low : undefined, high: c.renamed ? o.high : undefined, notes: notes(early, c.note, c.renamed ? foreign : undefined) }];
+    const would = convertToCatalogue(known, o.value, o.unit); // what it would be as this record's test: set when the unit is listed and it was the code that stopped it
+    const sample = "check with the laboratory which test and sample this is before entering it";
+    // it now waits on a list, so one that would be critical says so first
+    const urgent = would && interpretLab(would.value, known) === "critical" ? `URGENT: if this is this record's ${known.name} it is ${would.value}${known.unit && ` ${known.unit}`}, a critical value. ` : "";
+    const why = `${urgent}reported as ${o.value} "${(o.unit || "no unit").slice(0, 40)}"` + (!would ? `, this record uses ${known.unit || "no unit"} and that unit is not converted; ${foreign ? `it was sent under the code ${code.slice(0, 20)}, not this record's code for ${known.name} (${known.loinc}), so ${sample}` : code ? "enter it by hand" : `it has no LOINC code to say which test and sample it is, so ${sample}`}`
+      : code ? ` under the code ${code.slice(0, 20)}, which is not this record's code for ${known.name} (${known.loinc}), so it is not converted; ${sample}`
+      : ` with no LOINC code to say which test and sample it is, so it is not converted; ${sample}`);
     skipped.push(`${o.name}: ${why}`);
     notFiled.push({ name: o.name, reason: why, order: o.order });
     return [];
@@ -183,7 +203,7 @@ export async function importHl7(actor: Actor, raw: unknown) {
     if (unfiled.length) await tx.unfiledResult.createMany({ data: unfiled, skipDuplicates: true }); // unique: a second copy of this message fails here and nothing of it is saved
     if (reports.length) await tx.labReport.createMany({ data: reports });
     const saved = await Promise.all(usable.map((o) => tx.labResult.create({
-      data: labResultData(patient.id, actor.id, { testName: o.name, loinc: o.system === "LN" ? o.code : undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: orderFor(o.order), performingLab: m.facility || undefined, sourceMessageId: m.controlId, notes: o.notes }),
+      data: labResultData(patient.id, actor.id, { testName: o.name, loinc: loincOf(o) || undefined, value: o.value, unit: o.unit, low: o.low, high: o.high, collectedAt: o.at && o.at <= now ? o.at : now, orderId: orderFor(o.order), performingLab: m.facility || undefined, sourceMessageId: m.controlId, notes: o.notes }),
     })));
     for (const order of orders) {
       // An order closes only when every test it asked for has a result; a partial message leaves the rest on the bench queue.

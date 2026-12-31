@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.40.0 (1 January 2027): more units are converted for results from outside laboratories
+
+### Added
+
+- **Cell counts as Indian laboratories print them.** White cells and platelets per microlitre or cubic millimetre ("/cumm", "cells/cumm", "/µL") and platelets in lakh ("2.5 lakhs/cumm") are converted to this record's 10^3/µL.
+- **Decimal-point units.** Glucose and cholesterol in g/L, creatinine in mg/L.
+- **Other names for the same unit,** from the international unit-code tables: INR sent with "INR" or "ratio" as its unit, urine ACR as "mg/g creat" or "µg/mg", haemoglobin as "g%", HbA1c as "%{Hb}", and written-out forms of the cell-count units.
+- **A laboratory message in moles is converted under its own standard code** (creatinine 14682-9, fasting glucose 14771-0, cholesterol 14647-2, LDL 39469-2), as well as under this record's code.
+- **A result filed under another standard code carries a note naming it,** so a clinician can check it is the same test and sample.
+
+### Changed
+
+- **Moving the decimal point keeps every digit.** A platelet count of 19,960 per cubic millimetre is stored as 19.96 and stays critical; haemoglobin 69.96 g/L is 6.996 g/dL. Before, haemoglobin in g/L was rounded to three figures.
+- **A unit that is only another name keeps the range the laboratory sent.** Before, the range was dropped for any unit but this record's own.
+- **A laboratory message's result in a unit that needs arithmetic is converted only when its standard (LOINC) code confirms the test.** The test is matched by name, and a name does not say which sample was measured: white cells in spinal fluid arrive per microlitre too. With another code, a laboratory's own code or none, the result is left on the clinicians' list, with its value, its unit and advice to check the sample with the laboratory. **This also applies to the units converted by name since 1.3**: a laboratory that sends creatinine in µmol/L with no LOINC code is no longer converted automatically.
+- **A result left on that list that would be critical says so first** ("URGENT: if this is this record's Platelets it is 8 10^3/uL, a critical value").
+- **A coding system written "ln" is read as LOINC,** as "LN" is.
+- A result typed by a clinician is converted as before.
+
+### Refused on purpose
+
+- **Haemoglobin in mmol/L.** Two conventions are in use, a factor of four apart, and the unit does not say which.
+- **eGFR in plain mL/min:** not adjusted to body surface.
+- **Spellings with no source to cite:** "gm%", "gm/dL", "lac", "K/uL".
+
+### From the reviews
+
+- First: a result named like one of this record's tests but under another test's code could have been converted and filed as the blood test. Fixed.
+- Second: that fix caught a foreign code only when it was labelled one exact way. The rule now asks the code to confirm the test.
+- Third: the stricter rule left a potassium of 6.8 mEq/L under a local code unfiled and unflagged. A renamed unit now follows the path of the unit itself.
+- Fourth: approved; a critical value left on the list now says so, and one note gained a test.
+
+### Not done, and limits
+
+- A result under another code that arrives in this record's own unit (or a renamed one) is still filed as this record's test, now with a note. Marked as a shortcut; a laboratory lead should list which codes to trust.
+- The codes for HbA1c in mmol/mol and urine ACR in mg/mmol were not confirmed, so a message converts those only under this record's own code.
+- "cumm" and "lakh" are in no standard; the source is how Indian laboratories print them. A laboratory lead should confirm.
+- A factor conversion still rounds to three figures, so a value within rounding of a limit can land on it.
+- No database change.
+
 ## 1.39.0 (31 December 2026): calls about preparing stay on the patient's page
 
 ### Added
