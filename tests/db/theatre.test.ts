@@ -246,64 +246,93 @@ describe("the patient's own coming operations", () => {
     const u = await db.user.create({ data: { email: "mina.portal@test.invalid", name: "Mina Preptest", role: "PATIENT", password: "x", patientId: person.id } });
     const mina: Actor = { id: u.id, name: u.name, role: "PATIENT", patientId: person.id }, nurse = who["nurse.priya"], doctor = who["dr.rao"];
     const op = await theatre.bookOperation(nurse, person.id, { ...hernia(), surgeonId: fourth.id, start: local(at(11, 5)) });
-    const mine = async (id = op.id) => (await theatre.ownComingOperations(mina)).find((o) => o.id === id)!;
-    const row = () => db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparation: true, preparationAt: true, preparationByName: true, start: true } });
-    const seen = async () => (await row()).preparationAt?.toISOString() ?? "";
+    const mine = async () => (await theatre.ownComingOperations(mina)).find((o) => o.id === op.id)!;
+    const row = () => db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparation: true, preparationAt: true, preparationByName: true, start: true, theatreId: true } });
+    // what a page opened now holds: the copy it shows, and the time and theatre it shows
+    const page = async () => { const r = await row(); return { seen: r.preparationAt?.toISOString() ?? "", planned: `${r.start.toISOString()} ${r.theatreId}` }; };
+    const write = async (actor: Actor, preparation: unknown, from?: { seen: string; planned: string }) => theatre.setPreparation(actor, op.id, { preparation, ...(from ?? await page()) });
     const trail = async () => (await db.auditEvent.findMany({ where: { action: "theatre.operation.preparation", patientId: person.id } })).map((e) => e.outcomeDescription).sort();
     const onChart = async () => (await theatre.operationsOf(nurse, person.id)).find((o) => o.id === op.id)!;
     expect(await mine()).toMatchObject({ preparation: null, preparationAt: null, preparationFor: null, preparationMoved: false });
     // written by those who run the theatre list: not the desk, the administrator, this patient or another
-    for (const actor of [who.frontdesk, who.admin, mina, who["asha.verma"]]) await expect(theatre.setPreparation(actor, op.id, { preparation: "Come at 7" }), actor.role).rejects.toEqual(status(403));
+    for (const actor of [who.frontdesk, who.admin, mina, who["asha.verma"]]) await expect(write(actor, "Come at 7"), actor.role).rejects.toEqual(status(403));
     expect(await trail()).toEqual([]);
 
     const words = "Come to the ward at 7:00.\nNothing to eat after midnight; water until 5:00.\nदवाइयाँ साथ लाएँ।";
-    await theatre.setPreparation(nurse, op.id, { preparation: `  ${words.replace(/\n/g, "\r\n")}  `, seen: "" });
+    const saved = await write(nurse, `  ${words.replace(/\n/g, "\r\n")}  `);
+    expect(saved, "the form is told which copy it now holds").toBe((await page()).seen);
     expect(await mine(), "as written, in any language, with the line breaks").toMatchObject({ preparation: words, preparationMoved: false, preparationFor: null, preparationAt: (await row()).preparationAt });
     expect(await onChart()).toMatchObject({ preparation: words, preparationByName: nurse.name, prepStale: false, canPrepare: true });
     expect(JSON.stringify(await theatre.ownComingOperations(who["asha.verma"])), "another patient reads none of it").not.toContain("Come to the ward");
     // a form filled from an older copy does not wipe what a colleague wrote since
-    await expect(theatre.setPreparation(doctor, op.id, { preparation: "Come at 8", seen: "" })).rejects.toThrow(new RegExp(`${nurse.name} changed these instructions`));
+    await expect(write(doctor, "Come at 8", { ...(await page()), seen: "" })).rejects.toThrow(new RegExp(`${nurse.name} changed these instructions`));
     expect((await row()).preparation).toBe(words);
     // the same words again change nothing and leave no entry; other words do
-    const first = await seen();
-    await theatre.setPreparation(doctor, op.id, { preparation: words, seen: first });
-    expect([await seen(), (await row()).preparationByName]).toEqual([first, nurse.name]);
+    const first = (await page()).seen;
+    expect(await write(doctor, words)).toBe(first);
+    expect([(await page()).seen, (await row()).preparationByName]).toEqual([first, nurse.name]);
     const more = `${words}\nBring your reports.`;
-    await theatre.setPreparation(doctor, op.id, { preparation: more, seen: first });
+    await write(doctor, more);
     expect((await row()).preparationByName).toBe(doctor.name);
-    await expect(theatre.setPreparation(nurse, op.id, { preparation: "x".repeat(2001), seen: await seen() })).rejects.toThrow(/under 2,000/);
+    // refused: too long, nothing a person can read, the words left out, something that is not text, a form that does not say what it was filled from
+    await expect(write(nurse, "x".repeat(2001))).rejects.toThrow(/under 2,000/);
+    await expect(write(nurse, "\u200B\u200D \u202E")).rejects.toThrow(/in words/);
+    for (const bad of [undefined, ["Come at 7"], { not: "" }, 7]) await expect(write(nurse, bad), String(bad)).rejects.toThrow();
+    await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 7" })).rejects.toThrow();
+    await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 7", seen: (await page()).seen })).rejects.toThrow();
+    expect((await row()).preparation).toBe(more);
+    // marks that hide in text or reorder it on screen are dropped; the joiner an Indian script needs stays
+    await write(nurse, "Come at \u202E7:00\u200B\u0000. क्\u200Dष");
+    expect((await row()).preparation).toBe("Come at 7:00. क्\u200Dष");
+    // two people saving in the same instant: one is saved and the other is told
+    const both = await page();
+    const outcome = await Promise.allSettled([write(nurse, `${more}\nA`, both), write(doctor, `${more}\nB`, both)]);
+    expect(outcome.map((o) => o.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect((outcome.find((o) => o.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ status: 409 });
+    const told = (await row()).preparation!;
 
     // moved: the words stay, and the patient and the team are told they were written for the earlier time
-    const was = (await row()).start;
+    const old = await page(), was = (await row()).start;
     await theatre.moveOperation(nurse, op.id, { theatreId: one, start: local(at(15, 6)), minutes: "60" });
-    expect(await mine()).toMatchObject({ preparation: more, preparationMoved: true, preparationFor: was });
+    expect(await mine()).toMatchObject({ preparation: told, preparationMoved: true, preparationFor: was });
     expect(await onChart()).toMatchObject({ prepStale: true, preparationFor: was });
-    // saving the same words says they hold for the new time
-    await theatre.setPreparation(nurse, op.id, { preparation: more, seen: await seen() });
-    expect(await mine()).toMatchObject({ preparation: more, preparationMoved: false, preparationFor: null });
+    // a page still showing the old time cannot save new words, nor say the old ones hold: its writer never saw the new time
+    await expect(write(doctor, "Come at 14:00", old)).rejects.toThrow(/was moved after you opened this page/);
+    await expect(write(doctor, told, old)).rejects.toEqual(status(409));
+    expect(await mine()).toMatchObject({ preparation: told, preparationMoved: true });
+    // from a page that shows the new time, the same words say they hold
+    await write(nurse, told);
+    expect(await mine()).toMatchObject({ preparation: told, preparationMoved: false, preparationFor: null });
     expect(await onChart()).toMatchObject({ prepStale: false, preparationByName: nurse.name });
+    // another theatre at the same time is a move too
+    const here = await page();
+    await theatre.moveOperation(nurse, op.id, { theatreId: two, start: local(at(15, 6)), minutes: "60" });
+    expect(await mine()).toMatchObject({ preparation: told, preparationMoved: true, preparationFor: null });
+    await expect(write(doctor, told, here)).rejects.toThrow(/was moved after you opened this page/);
+
+    // a restricted record: nothing of the instructions is on the day's list, not even that they are out of date, and changing them asks for a reason first
+    await db.patient.update({ where: { id: person.id }, data: { restricted: true } });
+    try {
+      await expect(write(nurse, "Come at 9")).rejects.toEqual(status(423));
+      const day = await theatre.theatreList(nurse, dayOf(at(15, 6)));
+      expect(day.theatres.flatMap((t) => t.operations).find((o) => o.id === op.id)).toMatchObject({ closed: true, preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, prepStale: false });
+      expect(JSON.stringify(day)).not.toContain("Come to the ward");
+      expect(await mine(), "the patient still reads their own, with the warning").toMatchObject({ preparation: told, preparationMoved: true });
+    } finally { await db.patient.update({ where: { id: person.id }, data: { restricted: false } }); }
+    expect(await onChart(), "open again: it was hidden, not cleared").toMatchObject({ preparation: told, prepStale: true });
     // emptied: off the portal
-    await theatre.setPreparation(nurse, op.id, { preparation: "   ", seen: await seen() });
+    await write(nurse, "   ");
     expect(await mine()).toMatchObject({ preparation: null, preparationAt: null, preparationMoved: false });
-    expect(await trail()).toEqual(["changed", "kept for the new time", "removed", "written"]);
+    expect(await trail()).toEqual(["changed", "changed", "changed", "kept for the new time", "removed", "written"]);
     expect(JSON.stringify(await db.auditEvent.findMany({ where: { patientId: person.id } })), "the trail says what was done, never the words").not.toMatch(/midnight|reports/);
 
     // a made-up id reaches nothing
-    for (const bad of [{ not: "" }, undefined, 7]) await expect(theatre.setPreparation(nurse, bad as never, { preparation: "Come at 7" })).rejects.toThrow(/not understood/);
-    // a restricted record: the words are not on the day's list, and changing them asks for a reason first; the patient still reads their own
-    await theatre.setPreparation(nurse, op.id, { preparation: "Come at 6:30", seen: "" });
-    await db.patient.update({ where: { id: person.id }, data: { restricted: true } });
-    try {
-      await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 9", seen: await seen() })).rejects.toEqual(status(423));
-      const day = await theatre.theatreList(nurse, dayOf(at(15, 6)));
-      expect(day.theatres.flatMap((t) => t.operations).find((o) => o.id === op.id)).toMatchObject({ closed: true, preparation: null, preparationByName: null, prepStale: false });
-      expect(JSON.stringify(day)).not.toContain("Come at 6:30");
-      expect((await mine()).preparation).toBe("Come at 6:30");
-    } finally { await db.patient.update({ where: { id: person.id }, data: { restricted: false } }); }
+    for (const bad of [{ not: "" }, undefined, 7]) await expect(theatre.setPreparation(nurse, bad as never, { preparation: "Come at 7", ...(await page()) })).rejects.toThrow(/not understood/);
     // called off: the patient is no longer told how to prepare, nothing more is written, and the chart keeps what they had been told
+    await write(nurse, "Come at 6:30");
     await theatre.cancelOperation(nurse, op.id, { reason: "Patient unwell" });
     expect(await mine()).toMatchObject({ status: "CANCELLED", preparation: null, preparationAt: null, preparationMoved: false });
-    await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 8", seen: await seen() })).rejects.toEqual(status(409));
+    await expect(write(nurse, "Come at 8")).rejects.toEqual(status(409));
     expect(await onChart()).toMatchObject({ preparation: "Come at 6:30", canPrepare: false });
   });
 

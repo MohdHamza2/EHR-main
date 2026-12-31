@@ -34,9 +34,10 @@ import { REPORT_TESTS } from "@/lib/labReport";
 import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
 import { operationsOf, surgeonChoices, theatres } from "@/server/theatre";
+import { PreparationForm } from "@/components/chart/preparation-form";
 import { AnaestheticRecordForm, OperationNoteForm } from "@/components/chart/operation-note";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
-import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, plannedAs, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
@@ -595,14 +596,10 @@ async function CareTab({ chart, actor }: TabProps) {
                   <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link>{(o.noteState === "SIGNED" || o.recordState === "SIGNED") && <Link href={`/theatre/operation/${o.id}`} className="font-medium text-primary hover:underline">Print<span className="sr-only"> the signed papers of {o.procedure}</span></Link>}</span>
                   {(o.preparation || (book && o.canPrepare)) && (
                     <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`How to prepare, ${o.procedure}`}>
-                      <p className="font-medium">How the patient should prepare {o.canPrepare && (!o.preparation ? <Pill tone="slate">nothing written</Pill> : o.prepStale ? <Pill tone="amber">written for an earlier time</Pill> : <Pill tone="green">on the portal</Pill>)}</p>
-                      {o.preparation && <p className="hint">Written by {o.preparationByName} on {o.preparationAt ? formatDateTime(o.preparationAt) : "an unknown day"}{o.prepStale && o.preparationFor ? `, for a start of ${formatDateTime(o.preparationFor)}. The operation has moved since, and the patient sees these with a warning: read them again and save, also if nothing needs changing` : ""}.</p>}
+                      <p className="font-medium">How the patient should prepare {o.canPrepare && (!o.preparation ? <Pill tone="slate">nothing written</Pill> : o.prepStale ? <Pill tone="amber">written before it was moved</Pill> : <Pill tone="green">for the portal</Pill>)}</p>
+                      {o.preparation && <p className="hint">Written by {o.preparationByName} on {o.preparationAt ? formatDateTime(o.preparationAt) : "an unknown day"}{o.prepStale ? `, ${o.preparationFor ? `for a start of ${formatDateTime(o.preparationFor)}` : "for another theatre"}. The operation has been moved since, and the patient sees these with a warning: read them again and save, also if nothing needs changing` : ""}.</p>}
                       {book && o.canPrepare ? (
-                        <ActionForm action={act.setPreparationAction.bind(null, chart.id, o.id)} submit="Save for the patient" variant="outline" keepValues>
-                          <input type="hidden" name="seen" value={o.preparationAt?.toISOString() ?? ""} />
-                          <div><label className="label" htmlFor={`prep-${o.id}`}>When to come and what to do before</label><textarea id={`prep-${o.id}`} name="preparation" rows={5} maxLength={2000} className="field" defaultValue={o.preparation ?? ""} aria-describedby={`prep-hint-${o.id}`} /></div>
-                          <p className="hint" id={`prep-hint-${o.id}`}>The patient reads this on the portal exactly as written, in whatever language you write it: when to arrive, eating and drinking, which medicines to take or leave out, what to bring. The system checks and adds nothing. No message is sent, so tell the patient too. Empty the box and save to take it off the portal.</p>
-                        </ActionForm>
+                        <PreparationForm save={act.setPreparationAction.bind(null, chart.id, o.id)} id={o.id} words={o.preparation ?? ""} seen={o.preparationAt?.toISOString() ?? ""} planned={plannedAs(o)} />
                       ) : <p className="whitespace-pre-wrap break-words">{o.preparation}</p>}
                     </div>
                   )}

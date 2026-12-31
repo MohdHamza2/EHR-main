@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canCount, canImplant, countState, countWords, implantExpired, stampAfter } from "./theatre";
-import { asaLabel, canCancel, canMove, canPrepare, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
+import { asaLabel, canCancel, canMove, canPrepare, plannedAs, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -19,6 +19,8 @@ describe("the three pauses of an operation", () => {
     expect(preparationStale({ ...words, start: at(9, 1) }), "moved by a minute").toBe(true);
     expect(preparationStale({ ...words, preparationFor: null }), "no record of the time they were written for: not vouched for").toBe(true);
     expect(preparationStale({ preparation: null, preparationFor: null, start: at(9) }), "nothing written is not out of date").toBe(false);
+    const shown = plannedAs({ start: at(9), theatreId: "t1" });
+    expect([plannedAs({ start: at(9, 1), theatreId: "t1" }), plannedAs({ start: at(9), theatreId: "t2" })].includes(shown), "another time or another theatre is another plan").toBe(false);
   });
   it("lets an operation be called off until the first cut, and moved only before it starts", () => {
     expect(canCancel({ status: "BOOKED" })).toBe(true);

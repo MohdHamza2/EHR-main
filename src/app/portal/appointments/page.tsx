@@ -57,7 +57,7 @@ export default async function PortalAppointments() {
                 {o.status === "BOOKED" && (o.preparation ? (
                   <div className="space-y-2 rounded-md border p-3" role="group" aria-label={`How to prepare, ${o.procedure}`}>
                     <p className="font-medium">How to prepare</p>
-                    {o.preparationMoved && <p role="note" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">These instructions were written{o.preparationFor ? ` when the operation was planned for ${formatDateTime(o.preparationFor)}` : " for an earlier time"}. The time has changed since, so any time in them may be wrong. Send the clinic a message or call before you rely on them.</p>}
+                    {o.preparationMoved && <p role="note" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">These instructions were written {o.preparationFor ? `when the operation was planned for ${formatDateTime(o.preparationFor)}` : "before the operation was moved"}. A time or place in them may now be wrong. If the new start is earlier, you may need to stop eating and drinking, and to come, earlier than written here. Send the clinic a message or call before you rely on them.</p>}
                     <p className="whitespace-pre-wrap break-words">{o.preparation}</p>
                     <p className="hint">Written by the clinic{o.preparationAt ? ` on ${formatDateTime(o.preparationAt)}` : ""}. If anything is unclear, or you cannot do what it says, send the clinic a message or call.</p>
                   </div>

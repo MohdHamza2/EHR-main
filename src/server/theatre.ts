@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canPrepare, preparationStale, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canPrepare, plannedAs, preparationStale, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 import { mustBeFlags, mustBeIds } from "@/lib/bound";
@@ -161,7 +161,7 @@ export async function moveOperation(actor: Actor, id: string, raw: unknown) {
   if (!canMove(op)) throw new AppError("Only an operation that has not started can be moved.", 409);
   assertTime(i.start);
   const theatre = await reserve({ ...i, patientId: op.patientId, surgeonId: op.surgeonId }, op.id, async (tx, theatre) => {
-    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes } });
+    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes, ...(i.theatreId !== op.theatreId ? { preparationFor: null } : {}) } }); // another theatre: how to prepare was not written for it either, whatever the time
     if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
     return theatre;
   });
@@ -219,32 +219,41 @@ export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
   await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: mistake ? "booked by mistake" : undefined });
 }
 
+// control characters, zero-width spaces and the marks that reorder text on screen (a time could read backwards); the joiners Indian scripts need are kept
+const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B\u2060\uFEFF\u202A-\u202E\u2066-\u2069]/g;
 const prepInput = z.object({
-  preparation: z.string().max(4000).transform((v) => v.replace(/\r\n?/g, "\n").trim()).pipe(z.string().max(2000, "Keep the instructions under 2,000 characters")).default(""),
-  seen: z.string().max(40).default(""), // when the instructions this form was filled from were written; empty if there were none
+  // every field is required: a call that leaves the words out is not a request to remove them
+  preparation: z.string().max(4000).transform((v) => v.replace(/\r\n?/g, "\n").replace(UNSEEN, "").trim()).pipe(z.string().max(2000, "Keep the instructions under 2,000 characters").refine((v) => !v || /[\p{L}\p{N}]/u.test(v), "Write the instructions in words")),
+  seen: z.string().max(40), // when the instructions this form was filled from were written; empty if there were none
+  planned: z.string().max(80), // the planned start and theatre the page showed when the box was filled
 });
+
 
 /**
  * Write, change or clear what the patient is told to do before a booked operation: when to come, eating and drinking, medicines, what to bring.
  * These are the clinic's own words, shown to the patient on the portal exactly as written. No model drafts them and no rule is applied to them.
- * Saving the same words after a move says they hold for the new time.
+ * Saving the same words after a move says they hold for the new time, and only a page that showed the new time and theatre can say so.
+ * Returns when the copy now held was written, which the form sends with its next save.
  */
 export async function setPreparation(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
   mustBeIds(id);
-  const { preparation, seen } = prepInput.parse(raw);
+  const { preparation, seen, planned } = prepInput.parse(raw);
   const op = await operationOf(actor, id);
   if (!canPrepare(op)) throw new AppError("Preparation instructions are written while the operation is still to come.", 409);
+  // written for the time and theatre the writer was shown: a page opened before a move would otherwise vouch for a time nobody read them against
+  if (plannedAs(op) !== planned) throw new AppError(`This operation was moved after you opened this page: it is now planned for ${clock(op.start)}. What you typed is still here: copy it, reload, and write it for the new time and place.`, 409);
   // the form sends the whole text, so one filled from an older copy would wipe what a colleague has written since
   if ((op.preparationAt?.toISOString() ?? "") !== seen) throw new AppError(`${op.preparationByName ?? "A colleague"} changed these instructions after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);
   const stale = preparationStale(op);
-  if (preparation === (op.preparation ?? "") && !stale) return; // nothing to change
+  if (preparation === (op.preparation ?? "") && !stale) return seen; // nothing to change
   const data = preparation ? { preparation, preparationAt: new Date(), preparationByName: actor.name, preparationFor: op.start } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null };
-  // only if nothing moved meanwhile: the start they are written for and the copy they replace are the ones this person saw
+  // and only if nothing changed between that reading and this write
   const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, preparationAt: op.preparationAt }, data });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
   // what was done, never the words: they are on the operation, and the trail is read by people who may not open the chart
   await audit(actor, { type: op.preparation ? "update" : "create", action: "theatre.operation.preparation", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: !preparation ? "removed" : !op.preparation ? "written" : preparation === op.preparation ? "kept for the new time" : "changed" });
+  return data.preparationAt?.toISOString() ?? "";
 }
 
 const stepInput = z.object({ step: z.enum(STEP_KEYS), confirmed: z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean()), counts: z.string().max(10).optional() });
@@ -428,7 +437,7 @@ type Row = Prisma.OperationGetPayload<{ select: typeof ROW }>;
 const shown = ({ opNote, anaesthetic, counts, implants, ...o }: Row, closed: boolean) => ({
   ...o, closed, canCount: canCount(o), canImplant: canImplant(o), count: countState(closed ? [] : counts), counts: closed ? [] : counts, implants: closed ? [] : implants.map((m) => ({ ...m, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start) })), next: nextStep(o), canCancel: canCancel(o), canPrepare: canPrepare(o), prepStale: !closed && preparationStale(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
   // a record this person may not open without a reason: who is on the list and when, not what is being done
-  ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null, bookedInError: false, preparation: null, preparationByName: null } : {}),
+  ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null, bookedInError: false, preparation: null, preparationAt: null, preparationByName: null, preparationFor: null } : {}),
 });
 
 /** One day's list, theatre by theatre, in the order the operations are planned. */

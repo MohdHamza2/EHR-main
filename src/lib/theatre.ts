@@ -128,6 +128,8 @@ export const canCancel = (op: Pauses) => op.status === "BOOKED" || (op.status ==
 export const canMove = (op: Pauses) => op.status === "BOOKED";
 /** What the patient should do before coming is written, changed or cleared while the operation is still to come. */
 export const canPrepare = (op: { status: string }) => op.status === "BOOKED";
+/** The planned start and theatre of an operation, as one piece of text a form carries back: what its writer was shown. */
+export const plannedAs = (op: { start: Date; theatreId: string }) => `${op.start.toISOString()} ${op.theatreId}`;
 /** Instructions written for another planned start than the one the operation has now: a time in them may be wrong, so both sides are told. */
 export const preparationStale = (op: { preparation: string | null; preparationFor: Date | null; start: Date }) => !!op.preparation && op.preparationFor?.getTime() !== op.start.getTime();
 
