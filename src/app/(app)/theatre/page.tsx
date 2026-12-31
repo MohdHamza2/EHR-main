@@ -88,7 +88,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                       <p className="break-words text-sm"><span className="font-medium">{o.procedure}</span>{o.side ? ` · side: ${SIDES[o.side as Side] ?? o.side}` : ""}{o.anaesthesia ? ` · anaesthesia: ${ANAESTHESIA[o.anaesthesia as Anaesthesia] ?? o.anaesthesia}` : ""} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}</p>
                       {o.note && <p className="hint whitespace-pre-wrap break-words">{o.note}</p>}
                       {o.signInAt && <p className="hint">Sign in {formatTime(o.signInAt)} by {o.signInByName}{o.timeOutAt ? ` · time out ${formatTime(o.timeOutAt)} by ${o.timeOutByName}` : ""}{o.signOutAt ? ` · sign out ${formatTime(o.signOutAt)} by ${o.signOutByName}` : ""}</p>}
-                      {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}</p>}
+                      {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}{o.preparationPrintedAt ? ` · a sheet on how to prepare was printed or handed over on ${formatDateTime(o.preparationPrintedAt)}: if the patient holds it, tell them the operation is called off` : ""}</p>}
                       {!o.closed && <><CountSheet op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /><ImplantList op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /></>}
                       {o.closed ? (o.next && <p className="text-sm"><Link href={`/patients/${o.patient.id}`} className={link}>Open chart, with a reason</Link></p>) : manage && (
                         <div className="no-print space-y-2">
@@ -111,7 +111,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                               </ActionForm>
                             </details>
                           )}
-                          {o.prepStale && <p className="text-sm text-amber-900">The instructions on how to prepare were written before this operation was moved, and the patient sees them with a warning. <Link href={`/patients/${o.patient.id}?tab=care#ops`} className="font-medium text-primary hover:underline">Read them again on the chart<span className="sr-only"> of {o.patient.firstName} {o.patient.lastName}</span></Link>.</p>}
+                          {(o.prepStale || o.prepPaperOld) && <p className="text-sm text-amber-900">{o.prepStale && "The instructions on how to prepare were written before this operation was moved, and the patient sees them with a warning. "}{o.prepPaperOld && `A sheet of them was printed or handed over on ${formatDateTime(o.preparationPrintedAt)}, before the last change: if the patient holds it, that paper is out of date. `}<Link href={`/patients/${o.patient.id}?tab=care#ops`} className="font-medium text-primary hover:underline">Read them again on the chart<span className="sr-only"> of {o.patient.firstName} {o.patient.lastName}</span></Link>.</p>}
                           {o.canMove && rooms.length > 0 && (
                             <details>
                               <summary className="cursor-pointer text-sm font-medium text-primary">Move {o.patient.firstName} {o.patient.lastName}</summary>
@@ -126,7 +126,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                             <details>
                               <summary className="cursor-pointer text-sm font-medium text-primary">Cancel the operation of {o.patient.firstName} {o.patient.lastName}</summary>
                               <ActionForm action={cancelOperationAction.bind(null, o.id)} submit="Cancel operation" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
-                                <div className="min-w-0 flex-1"><label className="label" htmlFor={`cx-${o.id}`}>Why it is called off</label><input id={`cx-${o.id}`} name="reason" required minLength={5} maxLength={300} className="field" /></div>
+                                {o.preparationPrintedAt && <p className="w-full text-sm text-amber-900">A sheet on how to prepare was printed or handed over on {formatDateTime(o.preparationPrintedAt)}: if the patient holds it, tell them the operation is called off.</p>}<div className="min-w-0 flex-1"><label className="label" htmlFor={`cx-${o.id}`}>Why it is called off</label><input id={`cx-${o.id}`} name="reason" required minLength={5} maxLength={300} className="field" /></div>
                                 {!o.signInAt && <>
                                   <label className="flex w-full items-start gap-2 text-sm"><input type="checkbox" name="inError" className="mt-1" /><span>It was booked by mistake (wrong patient or wrong details)</span></label>
                                   <p className="hint w-full">The patient sees on the portal that an operation was called off, without the reason. One booked by mistake is not shown to them. The tick cannot be changed afterwards.</p>

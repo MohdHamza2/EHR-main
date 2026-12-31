@@ -132,6 +132,11 @@ export const canPrepare = (op: { status: string }) => op.status === "BOOKED";
 export const plannedAs = (op: { start: Date; theatreId: string }) => `${op.start.toISOString()} ${op.theatreId}`;
 /** Instructions written for another planned start or theatre than the operation has now: a time or place in them may be wrong, so both sides are told. */
 export const preparationStale = (op: { preparation: string | null; preparationFor: Date | null; preparationTheatreId: string | null; start: Date; theatreId: string }) => !!op.preparation && (op.preparationFor?.getTime() !== op.start.getTime() || op.preparationTheatreId !== op.theatreId);
+/** A sheet opened for printing does not change with the record: it is out of date once the words were changed or removed after it, or the operation has moved since they were written. */
+export const paperOld = (op: { preparation: string | null; preparationAt: Date | null; preparationPrintedAt: Date | null; preparationFor: Date | null; preparationTheatreId: string | null; start: Date; theatreId: string }) =>
+  !!op.preparationPrintedAt && (!op.preparation || (op.preparationAt?.getTime() ?? 0) > op.preparationPrintedAt.getTime() || preparationStale(op));
+/** Now, and always after the other stamp it is compared with, whatever the clock did. */
+export const stampPast = (other: Date | null, now = Date.now()) => new Date(Math.max(now, (other?.getTime() ?? 0) + 1));
 
 type Slot = { start: Date; minutes: number };
 export const endOf = (s: Slot) => new Date(s.start.getTime() + s.minutes * 60_000);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canCount, canImplant, countState, countWords, implantExpired, stampAfter } from "./theatre";
-import { asaLabel, canCancel, canMove, canPrepare, plannedAs, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
+import { asaLabel, canCancel, canMove, canPrepare, paperOld, plannedAs, stampPast, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -129,5 +129,29 @@ describe("the counts and implants of an operation", () => {
     expect([canImplant({ timeOutAt: null }), canImplant({ timeOutAt: at(9) })]).toEqual([false, true]);
     const day = (d: string) => new Date(`${d}T00:00:00.000Z`); // a date column comes back as midnight UTC
     expect([implantExpired(null, at(9)), implantExpired(day("2027-01-09"), at(9)), implantExpired(day("2027-01-10"), at(9)), implantExpired(day("2027-01-11"), at(9))]).toEqual([false, true, false, false]);
+  });
+});
+
+describe("a printed sheet of the instructions", () => {
+  const t = (minute: number) => new Date(2027, 0, 10, 9, minute);
+  const op = { preparation: "Come at 7", preparationAt: t(0), preparationPrintedAt: t(5), preparationFor: t(30), preparationTheatreId: "t1", start: t(30), theatreId: "t1" };
+  it("is out of date once the words changed or went, or the operation moved; never when none was opened", () => {
+    expect(paperOld(op)).toBe(false);
+    expect(paperOld({ ...op, preparationPrintedAt: null, start: t(45) }), "no sheet was opened").toBe(false);
+    expect(paperOld({ ...op, preparationAt: t(6) }), "the words were saved after the sheet").toBe(true);
+    expect(paperOld({ ...op, preparation: null, preparationAt: null, preparationFor: null, preparationTheatreId: null }), "the words were removed").toBe(true);
+    expect(paperOld({ ...op, start: t(45) }), "moved in time").toBe(true);
+    expect(paperOld({ ...op, theatreId: "t2" }), "moved to another theatre").toBe(true);
+    expect(paperOld({ ...op, preparationAt: t(6), preparationPrintedAt: t(7) }), "printed again after the change").toBe(false);
+    expect(paperOld({ ...op, preparationAt: t(5) }), "the same instant is not after: the two stamps are never equal, see below").toBe(false);
+  });
+  it("stamps one after the other whatever the clock does, so the later of the two is never in doubt", () => {
+    const now = t(5).getTime();
+    expect(stampPast(null, now).getTime()).toBe(now);
+    expect(stampPast(t(1), now).getTime()).toBe(now);
+    expect(stampPast(t(5), now).getTime(), "the same millisecond").toBe(now + 1);
+    expect(stampPast(t(9), now).getTime(), "a clock that went back, or another machine's that is ahead").toBe(t(9).getTime() + 1);
+    expect(stampPast(t(2), stampPast(t(9), now).getTime()).getTime(), "after both of two stamps").toBe(t(9).getTime() + 1);
+    expect(stampPast(t(9), stampPast(t(9), now).getTime()).getTime()).toBe(t(9).getTime() + 1);
   });
 });

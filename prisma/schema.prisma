@@ -1586,6 +1586,7 @@ model Operation {
   preparationByName String?
   preparationFor    DateTime? // the planned start it was written for: after a move it is shown as written for an earlier time
   preparationTheatreId String? // and the theatre it was written for
+  preparationPrintedAt DateTime? // when the sheet for a patient without the portal was last opened for printing: paper does not change with the record
 
   opNote OperationNote? // "note" above is the booking remark
   anaesthetic AnaestheticRecord?

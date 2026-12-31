@@ -193,6 +193,8 @@ export const moveOperationAction = async (id: string, _: S, fd: FormData): Promi
 export const setAnaesthetistAction = async (id: string, _: S, fd: FormData): Promise<S> => refused(id) ?? attempt((a) => theatre.setAnaesthetist(a, id, fields(fd)), { revalidate: "/theatre", message: "Anaesthetist saved." });
 export const cancelOperationAction = async (id: string, _: S, fd: FormData): Promise<S> => refused(id) ?? attempt((a) => theatre.cancelOperation(a, id, fields(fd)), { revalidate: "/theatre", message: "Operation cancelled." });
 export const setPreparationAction = async (patientId: string, id: string, _: S, fd: FormData): Promise<ActionState<string>> => refused(patientId, id) ?? attempt((a) => theatre.setPreparation(a, id, fields(fd)), { revalidate: chart(patientId), message: "Saved. The patient reads this only on the portal, so tell them too." });
+export const paperToldAction = async (patientId: string, id: string): Promise<S> => refused(patientId, id) ?? attempt((a) => theatre.settlePaper(a, id, { how: "told" }), { revalidate: chart(patientId), message: "Recorded." });
+export const paperHandedAction = async (patientId: string, id: string, seen: string, planned: string): Promise<S> => refused(patientId, id, seen, planned) ?? attempt((a) => theatre.settlePaper(a, id, { how: "sheet", seen, planned }), { revalidate: chart(patientId), message: "Recorded." });
 export const saveOperationNoteAction = async (patientId: string, id: string, _: S, fd: FormData): Promise<ActionState<string>> => {
   const no = refused(patientId, id);
   if (no) return no;

@@ -598,6 +598,13 @@ async function CareTab({ chart, actor }: TabProps) {
                     <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`How to prepare, ${o.procedure}`}>
                       <p className="font-medium">How the patient should prepare {o.canPrepare && (!o.preparation ? <Pill tone="slate">nothing written</Pill> : o.prepStale ? <Pill tone="amber">written before it was moved</Pill> : <Pill tone="green">for the portal</Pill>)}</p>
                       {o.preparation && <p className="hint">Written by {o.preparationByName} on {o.preparationAt ? formatDateTime(o.preparationAt) : "an unknown day"}{o.prepStale ? `, for ${[o.preparationFor?.getTime() !== o.start.getTime() && (o.preparationFor ? `a start of ${formatDateTime(o.preparationFor)}` : "an earlier plan"), o.preparationTheatreId !== o.theatreId && "another theatre"].filter(Boolean).join(" in ")}. The operation has been moved since, and the patient sees these with a warning: read them again and save, also if nothing needs changing` : ""}.</p>}
+                      {o.prepPaperOld && (
+                        <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                          <p>A sheet of these instructions was printed or handed over on {formatDateTime(o.preparationPrintedAt)}, before the last change. If the patient holds it, that paper is now out of date: {o.preparation && !o.prepStale ? "open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient" : "tell the patient"}. Opening a sheet does not clear this note.</p>
+                          {book && <ActionButton action={act.paperToldAction.bind(null, chart.id, o.id)} confirm="Record that the patient was told that the printed sheet no longer holds? This cannot be undone.">The patient was told</ActionButton>}
+                        </div>
+                      )}
+                      {o.canPrepare && o.preparation && !o.prepStale && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
                       {book && o.canPrepare ? (
                         <PreparationForm save={act.setPreparationAction.bind(null, chart.id, o.id)} id={o.id} words={o.preparation ?? ""} seen={o.preparationAt?.toISOString() ?? ""} planned={plannedAs(o)} />
                       ) : <p className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">{o.preparation}</p>}
