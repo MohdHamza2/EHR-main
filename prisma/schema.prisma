@@ -1591,6 +1591,7 @@ model Operation {
   preparationReadAt    DateTime? // when the patient said, on the portal or to staff, that they have the words as they stand; saving the words again clears it
   preparationReadByName String? // who recorded it, when the patient said so to staff by phone or in person; empty when the patient pressed it on the portal
   preparationReadById   String? // that person's account: the front desk takes back only what it recorded itself
+  preparationUnsetAt    DateTime? // when the words last stopped standing: removed, or the operation moved to another time or theatre. A call about preparing counts only if made after it
   preparationCalls      PreparationCall[]
     preparationOpenedBy  String[]  @default([]) // the name of whoever opened that sheet, once for each opening since the note about it was last answered: who to ask, and how many openings
       preparationPriorAt     DateTime? // what "The patient has this sheet" replaced: the stamp before it, so that taking the answer back puts it back

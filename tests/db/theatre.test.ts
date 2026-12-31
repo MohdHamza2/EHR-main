@@ -1764,10 +1764,18 @@ describe("the list of coming operations whose patient still needs how to prepare
     await db.patientTelecom.create({ data: { patientId: lone.id, value: "040 2345 6789", isPrimary: true } });
     await write(a5.id, "Come at 7:00.");
     await theatre.preparationSheet(nurse, a5.id);
+    await rang(nurse, a5.id, "REACHED");
+    expect((await rowOf(desk, a5.id))?.calls.map((c) => c.outcome)).toEqual(["REACHED"]);
+    await pause();
     await write(a5.id, "");
-    expect((await rowOf(nurse, a5.id))?.needs).toEqual(["NONE", "PAPER"]);
+    expect(await rowOf(nurse, a5.id), "she was told of words that no longer stand: not shown, or nobody would ring about the paper").toMatchObject({ needs: ["NONE", "PAPER"], calls: [] });
     await rang(nurse, a5.id, "NO_ANSWER");
     expect((await rowOf(desk, a5.id))?.calls.map((c) => c.outcome), "or a colleague would ring again").toEqual(["NO_ANSWER"]);
+    // moved to another time: a call from before the move says nothing of the new plan
+    await pause();
+    await theatre.moveOperation(nurse, a5.id, { theatreId: one, start: local(at(12, 5)), minutes: "60" });
+    expect((await rowOf(nurse, a5.id))?.calls).toEqual([]);
+    expect(await db.preparationCall.count({ where: { operationId: a5.id } }), "all of them are kept").toBe(2);
     // booked for a day that has passed and never started: nothing is recorded about preparing for it
     await write(a4.id, "Come at 9:00.");
     const yesterday = at(13, -1);
