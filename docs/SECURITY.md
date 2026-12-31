@@ -638,6 +638,19 @@ An independent security read of the first commit, then a second reader on the fi
 - **Known limits.** The words are free text nobody checks. A colleague's save under an open box is shown by a note that has no browser test. No message is sent to the patient. A change of planned length is not flagged.
 - Not read by anyone independent: the changes made after the second reader.
 
+### Thirty-fifth review, version 1.30.0
+
+Three independent reads: a security read of the first commit, a second reader on the fixes, a third on the second fixes. None ran the tests.
+
+- **What changed.** `preparationSheet` in `src/server/theatre.ts` (permission `theatre:read`, held by nurses and physicians) returns one booked operation's instructions for printing and stamps `Operation.preparationPrintedAt` the first time. It answers 404 when nothing is written or the operation is no longer to come, and 409 when the words were written for another time or theatre. `settlePaper` (permission `theatre:manage`) is the only thing that clears the note that a paper is out of date. `paperOld` and `stampPast` in `src/lib/theatre.ts` hold the rule.
+- **Found sound by the first read:** who may open the sheet; a restricted record answers 423 before anything about the instructions, so the status tells nothing; the booking remark and the reason for calling off are not selected; rows a reader may not open carry no stamp; React text only; a repeated `?lang=` is handled.
+- **High, fixed (first read):** the page is a GET that wrote the stamp, so any opening, a reload or a change of language cleared the out-of-date note for everyone. A stamp once written is now kept on every opening.
+- **High, fixed (second read):** "the patient has the new sheet" could be pressed on the chart after a colleague changed the words again, clearing the note while the patient held the earlier words. The button is now on the sheet and carries that sheet's words stamp and plan; a difference is refused with 409.
+- **Medium, fixed:** a sheet made between a save's reading and its write left a wrong paper unflagged (the save's write now holds the stamp); calling off hid that a paper was out (a reminder in the cancel form and on the row); a sheet handed over after a colleague said "told" was refused and went untracked (now accepted and stamped).
+- **Low, fixed:** the language links of this page are no longer prefetched; the two stamps are strictly ordered, and each save is stamped after the last; wording; test steps that proved nothing.
+- **Known limits.** The page writes on a GET: once, the first stamp, guarded. The system knows a sheet was opened, not that it was handed over. A restricted record shows the general error page here, as on the other printed theatre papers. The refusal of the sheet's button has a database test and no browser test.
+- Not read by anyone independent: the changes made after the third reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.

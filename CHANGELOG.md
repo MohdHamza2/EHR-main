@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.30.0 (31 December 2026): how to prepare for an operation, on a sheet to print
+
+### Added
+
+- **A printed sheet for a patient who does not use the portal.** Under each booked operation on the chart, a nurse or physician opens "Print for a patient without the portal". The sheet carries the clinic's name and telephone, the patient, the operation, its planned start, theatre and surgeon, and the clinic's own words exactly as written. Nothing is added to the words and nothing is translated; the fixed headings and three standing lines at the foot can be printed with Hindi or Telugu beside the English.
+- **No sheet of words written for another time.** After an operation is moved, a sheet is refused until the instructions are saved again for the new time, and the page says why.
+- **Paper does not change, so the system remembers that one is out.** If the words are changed or removed, or the operation is moved, after a sheet was made, the chart and the theatre list say that a printed sheet is out of date. Opening a sheet again does not clear this. It is cleared only when someone says "The patient has this sheet" on the new sheet, or "The patient was told" on the chart.
+- **Calling off an operation reminds whoever does it** that a printed sheet may be with the patient.
+- **The patient's access history** names each time a sheet was opened and each time staff said the patient had the new sheet or was told.
+- One database change: a column for when a sheet was made.
+
+### Safety, from the three reviews
+
+- **Looking is not handing over.** In the first version any opening of the sheet, even to switch language, cleared the out-of-date note for everyone while the patient still held the old paper. A paper that is out now keeps its mark on every opening.
+- **"The patient has this sheet" is said of one sheet.** The button is on the sheet and carries the words and the plan that sheet shows. If a colleague has changed either since, it is refused: the patient holds something else.
+- **Two people at once.** A sheet made while a colleague saves new words is refused, and so is a save under which a sheet of the old words was just made. Each has a test that holds one of the two open.
+- **Handed over after "told".** If a colleague says the patient was told while a nurse has the new sheet open, her "has this sheet" is accepted and that paper is tracked from then on.
+- The foot of the sheet says the time on it is the planned start, not when to arrive, and to call the clinic when no time to arrive is written.
+
+### Fixed
+
+- The implant register listed the implants of one operation in no fixed order; a test showed it. They are now in the order entered.
+
+### Not done, and limits
+
+- No message is sent when a sheet goes out of date; the note is on the chart and the theatre list.
+- The system knows a sheet was opened, not that it was printed or handed over. It errs towards saying a paper may be out.
+- The reminder on a called-off operation stays on that day's list and cannot be ticked off.
+- The Hindi and Telugu phrases were written for this project and have not been checked by a native speaker; the sheet says so.
+- Front-desk staff cannot open the sheet: it needs the theatre permission that nurses and physicians hold.
+
 ## 1.29.0 (31 December 2026): how to prepare for an operation, in the clinic's own words
 
 ### Added
