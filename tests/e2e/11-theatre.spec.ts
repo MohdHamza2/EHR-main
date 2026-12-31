@@ -321,10 +321,10 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   // Version 1.35: the patient says on the portal that she has read them, and the team sees that on the chart
   const told = await as(browser, "asha");
   await told.goto("/portal/appointments");
-  const mine = told.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
-  await mine.getByRole("button", { name: /I have read this/ }).click();
-  await expect(mine).toContainText(/You told the clinic on .* that you have read this\./);
-  await expect(mine.getByRole("button", { name: /I have read this/ })).toHaveCount(0);
+  const howTo = told.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
+  await howTo.getByRole("button", { name: /I have read this/ }).click();
+  await expect(howTo).toContainText(/You told the clinic on .* that you have read this\./);
+  await expect(howTo.getByRole("button", { name: /I have read this/ })).toHaveCount(0);
   await told.screenshot({ path: "test-results/evidence/portal-preparation-read.png", fullPage: true });
   expect(await quality(told)).toEqual({ serious: [], overflow: 0 });
   await told.context().close();
