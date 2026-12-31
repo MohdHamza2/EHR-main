@@ -67,7 +67,7 @@ export function SheetSection({ title, children, className, lang }: { title: stri
 
 /** Links that add Hindi or Telugu to the fixed headings and to each medicine written as fields. They are not printed. */
 export function LanguageLinks({ path, lang }: { path: string; lang?: SheetLanguage }) {
-  const item = (code: SheetLanguage | undefined, label: string) => <Link key={label} href={code ? `${path}?lang=${code}` : path} aria-current={lang === code ? "true" : undefined} className={cn("rounded-md border px-2 py-1 text-xs font-medium", lang === code ? "border-primary text-primary" : "hover:bg-muted")}>{label}</Link>;
+  const item = (code: SheetLanguage | undefined, label: string) => <Link key={label} prefetch={false} href={code ? `${path}?lang=${code}` : path} aria-current={lang === code ? "true" : undefined} className={cn("rounded-md border px-2 py-1 text-xs font-medium", lang === code ? "border-primary text-primary" : "hover:bg-muted")}>{label}</Link>;
   return <span className="flex items-center gap-1">{item(undefined, "English")}{(Object.keys(SHEET_LANGUAGES) as SheetLanguage[]).map((c) => item(c, `+ ${SHEET_LANGUAGES[c]}`))}</span>;
 }
 
@@ -207,8 +207,8 @@ export function BillSheet({ inv, lang, path }: { inv: Awaited<ReturnType<typeof 
  */
 export function PreparationSheet({ op, lang, path }: { op: Awaited<ReturnType<typeof preparationSheet>>; lang?: SheetLanguage; path: string }) {
   return (
-    <PrintSheet title="How to prepare for your operation" patient={op.patient} lang={lang} printedAt={op.printedAt} tools={<LanguageLinks path={path} lang={lang} />}
-      foot={<><p><Bi lang={lang}>The time above is when the operation is planned to start, not when to arrive.</Bi></p><p><Bi lang={lang}>If the day or time of your operation changes, ask the clinic if these instructions still apply.</Bi></p><p><Bi lang={lang}>If anything is unclear, call the clinic.</Bi></p></>}>
+    <PrintSheet title="How to prepare for your operation" patient={op.patient} lang={lang} tools={<LanguageLinks path={path} lang={lang} />}
+      foot={<><p><Bi lang={lang}>The time above is when the operation is planned to start, not when to arrive.</Bi></p><p><Bi lang={lang}>If the day or time of your operation changes, ask the clinic if these instructions still apply.</Bi></p><p><Bi lang={lang}>If anything is unclear, or no time to arrive is written here, call the clinic.</Bi></p></>}>
       <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
         <div><dt className="hint"><Bi lang={lang}>Operation</Bi></dt><dd className="break-words font-medium">{op.procedure}{op.side === "NONE" ? "" : ` · ${SIDES[op.side as Side] ?? op.side}`}</dd></div>
         <div><dt className="hint"><Bi lang={lang}>Planned start in theatre</Bi></dt><dd className="font-medium">{formatDate(op.start, "EEEE, d MMM yyyy, h:mm a")}</dd></div>

@@ -25,7 +25,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   return (
     <div className="space-y-4">
       <Link href={`/patients/${op.patientId}?tab=care#ops`} className="no-print text-sm font-medium text-primary hover:underline">← Back to the chart</Link>
-      <p className="no-print mx-auto max-w-3xl rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="note">Paper does not change. If this operation is moved or the instructions are changed after you hand this over, the chart and the theatre list will say that a printed sheet is out: give the patient a new one or tell them.</p>
+      <p className="no-print mx-auto max-w-3xl rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="note">{op.paperOut ? "An earlier sheet, of other words or for another time, may still be with the patient. Opening this one does not clear that note: after you hand this over, say so on the chart." : "Paper does not change. If this operation is moved or the instructions are changed after you hand this over, the chart and the theatre list will say that a printed sheet is out of date, until someone says on the chart that the patient has the new one or was told."}</p>
       <PreparationSheet op={op} lang={lang} path={`/theatre/operation/${id}/preparation`} />
     </div>
   );

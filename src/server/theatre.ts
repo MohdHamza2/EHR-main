@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canPrepare, paperOld, plannedAs, preparationStale, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, canCancel, canPrepare, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 import { mustBeFlags, mustBeIds } from "@/lib/bound";
@@ -221,8 +221,6 @@ export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
 
 // control characters, zero-width spaces, letters that draw nothing, and the marks that force an order on screen (a time could read backwards); the joiners Indian scripts need and the plain direction marks are kept
 const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B\u2060\uFEFF\u202A-\u202E\u2066-\u2069\u115F\u1160\u3164\uFFA0]/g;
-/** Now, and always after the other stamp it is compared with, whatever the clock did. */
-const after = (other: Date | null) => new Date(Math.max(Date.now(), (other?.getTime() ?? 0) + 1));
 const prepInput = z.object({
   // every field is required: a call that leaves the words out is not a request to remove them
   preparation: z.string().max(4000).transform((v) => v.replace(/\r\n?/g, "\n").replace(UNSEEN, "").trim()).pipe(z.string().max(2000, "Keep the instructions under 2,000 characters").refine((v) => !v || /[\p{L}\p{N}]/u.test(v), "Write the instructions in words")),
@@ -249,9 +247,9 @@ export async function setPreparation(actor: Actor, id: string, raw: unknown) {
   if ((op.preparationAt?.toISOString() ?? "") !== seen) throw new AppError(`${op.preparationByName ?? "A colleague"} changed these instructions after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);
   const stale = preparationStale(op);
   if (preparation === (op.preparation ?? "") && !stale) return seen; // nothing to change
-  const data = preparation ? { preparation, preparationAt: after(op.preparationPrintedAt), preparationByName: actor.name, preparationFor: op.start, preparationTheatreId: op.theatreId } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null };
+  const data = preparation ? { preparation, preparationAt: stampPast(op.preparationPrintedAt), preparationByName: actor.name, preparationFor: op.start, preparationTheatreId: op.theatreId } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null };
   // and only if nothing changed between that reading and this write
-  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt }, data });
+  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
   // what was done, never the words: they are on the operation, and the trail is read by people who may not open the chart
   await audit(actor, { type: op.preparation ? "update" : "create", action: "theatre.operation.preparation", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: !preparation ? "removed" : !op.preparation ? "written" : preparation === op.preparation ? "kept for the new time" : "changed" });
@@ -620,7 +618,8 @@ export async function operationSheet(actor: Actor, id: string) {
 /**
  * How to prepare for one operation still to come, on a sheet to hand to a patient who does not use the portal: the clinic's own words, as written.
  * Paper does not change with the record. So a sheet is made only while the words are for the planned time and place, and opening one is remembered:
- * after a later change the team is told that a paper may be out (`paperOld`).
+ * after a later change the team is told that a paper may be out (`paperOld`). Opening a sheet never clears that note, since looking is not handing over:
+ * only `settlePaper` does.
  */
 export async function preparationSheet(actor: Actor, id: string) {
   authorize(actor, "theatre:read");
@@ -633,12 +632,27 @@ export async function preparationSheet(actor: Actor, id: string) {
   await assertChartAccess(actor, op.patientId);
   if (!canPrepare(op) || !op.preparation) throw notFound("Nothing is written on how to prepare for this operation.");
   if (preparationStale(op)) throw new AppError("These instructions were written before the operation was moved. Read them on the chart and save them for the new time before printing.", 409);
-  const printedAt = after(op.preparationAt);
+  const paperOut = paperOld(op), stampedAt = paperOut ? op.preparationPrintedAt! : stampPast(op.preparationAt); // an earlier paper already out of date keeps its stamp
   // the same guard as a save: the sheet carries exactly what was read, or it is not made
-  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt }, data: { preparationPrintedAt: printedAt } });
+  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data: { preparationPrintedAt: stampedAt } });
   if (!count) throw new AppError("This operation changed while the sheet was being made. Reload to print it as it is now.", 409);
   await audit(actor, { type: "read", action: "theatre.preparation.print", resourceType: "Operation", resourceId: op.id, patientId: op.patientId });
-  return { ...op, preparation: op.preparation, printedAt };
+  return { ...op, preparation: op.preparation, stampedAt, paperOut };
+}
+
+const paperInput = z.object({ how: z.enum(["sheet", "told"]) });
+/** After a printed sheet went out of date: the patient now has the current one, or was told that the old one no longer holds. Only this clears the note. */
+export async function settlePaper(actor: Actor, id: string, raw: unknown) {
+  authorize(actor, "theatre:manage");
+  mustBeIds(id);
+  const { how } = paperInput.parse(raw);
+  const op = await operationOf(actor, id);
+  if (!canPrepare(op) || !paperOld(op)) throw new AppError("No printed sheet of this operation is marked as out of date.", 409);
+  if (how === "sheet" && (!op.preparation || preparationStale(op))) throw new AppError("There is no sheet to hand over: the instructions are not written for the planned time. Save them first, then print.", 409);
+  // a new sheet is out from now on, so a later change is flagged again; a patient who was told holds no paper that counts
+  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data: { preparationPrintedAt: how === "sheet" ? stampPast(op.preparationAt) : null } });
+  if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
+  await audit(actor, { type: "update", action: "theatre.preparation.paper", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: how === "sheet" ? "new sheet handed over" : "patient told" });
 }
 
 /**

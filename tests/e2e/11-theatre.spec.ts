@@ -329,7 +329,7 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(sheet).not.toContainText("Dr. Meera Rao on"); // the paper says the clinic wrote it, as the portal does
   await paper.screenshot({ path: "test-results/evidence/preparation-sheet.png", fullPage: true });
   expect(await quality(paper)).toEqual({ serious: [], overflow: 0 });
-  await paper.getByRole("link", { name: "+ Hindi" }).click();
+  await paper.getByRole("link", { name: "+ हिन्दी" }).click();
   await expect(paper.getByRole("article")).toContainText("अपने ऑपरेशन की तैयारी कैसे करें");
   await expect(paper.getByRole("article")).toContainText("Come to the ward at 14:00.");
   // another tab moves the operation by half an hour while this one still shows the old time
@@ -366,6 +366,9 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   // the page has refreshed with the new time under a box filled for the old one, and says so
   await expect(prep.getByRole("note")).toContainText("changed after this box was filled");
   await expect(prep).toContainText("that paper is now out of date: tell the patient");
+  await expect(prep.getByRole("button", { name: "The patient has the new sheet" }), "the words are for the old time: there is no new sheet").toHaveCount(0);
+  await prep.getByRole("button", { name: "The patient was told" }).click();
+  await expect(prep).not.toContainText("that paper is now out of date");
   await expect(prep.getByRole("link", { name: /Print for a patient/ })).toHaveCount(0);
   await doctor.goto("/theatre");
   for (const [procedure, mistake] of [["Release of a trigger finger", false], ["Removal of a wrist plate", true]] as const) {
