@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.32.0 (31 December 2026): a sheet counts as handed over only when staff say so
+
+### Changed
+
+- **Opening the sheet on how to prepare no longer says the patient has it.** The opening is still remembered, as "opened". If the instructions or the time change afterwards, or the operation is called off, the team is asked whether the patient was given that sheet, instead of being told that they were.
+- **"The patient has this sheet" is offered on every sheet until it is said,** once for the words as they are. Only then do the chart, the theatre list and the front desk say plainly that the patient holds a paper that is out of date.
+
+### Added
+
+- **A truthful answer for a sheet that was only looked at: "No sheet was handed over".** Before, the only answers to the note were "the patient has the new sheet" and "the patient was told", both untrue when nobody had handed anything over. It is on the chart, the theatre list and the front desk's page.
+- **The note names everyone who opened the sheet,** from the audit trail, so that whoever answers knows whom to ask. The confirmation names them again.
+- A database column, `Operation.preparationHanded`. The upgrade keeps a hand-over that was said before this version.
+
+### Safety, from the two reviews
+
+- **"No sheet was handed over" speaks for everyone who opened the sheet.** It is refused if the sheet has been opened again since the page was loaded, also by someone already named, until the page is read again.
+- It is accepted only where a screen asks: a sheet that is out of date, or an operation called off. Once someone has said the patient has a sheet, the only answer is that the patient was told.
+- The "opened" mark is kept on purpose. Dropping it would hide an out-of-date paper whenever staff hand a sheet over and forget to say so.
+
+### Not done, and limits
+
+- A mistaken "The patient has this sheet" cannot be taken back while that sheet is current.
+- Who opened a sheet is read from the audit trail, and an opening made in the same instant as "No sheet was handed over" is not seen. Both are marked as shortcuts in the code.
+- If a death is later taken back, a hand-over that was said is not restored.
+
 ## 1.31.0 (31 December 2026): the front desk hands over the sheet on how to prepare
 
 ### Added

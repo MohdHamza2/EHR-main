@@ -1587,6 +1587,7 @@ model Operation {
   preparationFor    DateTime? // the planned start it was written for: after a move it is shown as written for an earlier time
   preparationTheatreId String? // and the theatre it was written for
   preparationPrintedAt DateTime? // when the sheet for a patient without the portal was last opened for printing: paper does not change with the record
+  preparationHanded    Boolean   @default(false) // someone said the patient has that sheet; until then it was only opened, and may or may not have been given
 
   opNote OperationNote? // "note" above is the booking remark
   anaesthetic AnaestheticRecord?
