@@ -462,6 +462,7 @@ export async function theatreList(actor: Actor, day?: string) {
   }) : [];
   const closed = await closedRecords(actor, [...ops, ...owed, ...records].map((o) => o.patientId));
   const rooms = await db.theatre.findMany({ where: { OR: [{ isActive: true }, { id: { in: ops.map((o) => o.theatreId) } }] }, orderBy: { name: "asc" }, select: { id: true, name: true, isActive: true } });
+  const openers = await askedOf(ops);
   await audit(actor, { type: "read", action: "theatre.list.view", resourceType: "Operation", detail: range.key });
   return {
     day: range,
@@ -471,7 +472,7 @@ export async function theatreList(actor: Actor, day?: string) {
     recordsAwaiting: records.map((o) => ({ id: o.id, patientId: o.patientId, patient: o.patient, start: o.start, drafted: !!o.anaesthetic, procedure: closed.has(o.patientId) ? NOT_SHOWN : o.procedure })),
     theatres: rooms.map((t) => ({
       ...t,
-      operations: ops.filter((o) => o.theatreId === t.id).map(({ patient, ...o }) => ({ ...shown(o, closed.has(o.patientId)), carried: o.start < range.from, patient: { id: patient.id, firstName: patient.firstName, lastName: patient.lastName, mrn: patient.mrn }, bed: patient.admissions[0] && `${patient.admissions[0].bed.ward.name}, bed ${patient.admissions[0].bed.label}` })),
+      operations: ops.filter((o) => o.theatreId === t.id).map(({ patient, ...o }) => ({ ...shown(o, closed.has(o.patientId)), paperOpeners: closed.has(o.patientId) ? "" : namesOf(openers, o.id), carried: o.start < range.from, patient: { id: patient.id, firstName: patient.firstName, lastName: patient.lastName, mrn: patient.mrn }, bed: patient.admissions[0] && `${patient.admissions[0].bed.ward.name}, bed ${patient.admissions[0].bed.label}` })),
     })),
   };
 }
@@ -485,10 +486,10 @@ export async function operationsOf(actor: Actor, patientId: string) {
   if (ops.length) await audit(actor, { type: "read", action: "theatre.operations.view", resourceType: "Operation", patientId }); // the chart's own entry covers an empty list
   const of = { where: { operationId: { in: ops.map((o) => o.id) } }, include: { addenda: { orderBy: { at: "asc" as const } } } };
   const [notes, records] = await Promise.all([db.operationNote.findMany(of), db.anaestheticRecord.findMany(of)]);
-  const writes = can(actor, "theatre:note");
+  const writes = can(actor, "theatre:note"), openers = await askedOf(ops);
   // a draft is not yet part of the record: those who cannot write one are told only that it exists
   const forReader = <T extends { authorName: string; signedAt: Date | null }>(n: T | undefined) => (!n ? null : n.signedAt || writes ? n : { authorName: n.authorName, signedAt: null });
-  return ops.map(({ theatre, ...o }) => ({ ...shown(o, false), theatre: theatre.name, opNote: forReader(notes.find((x) => x.operationId === o.id)), anaesthetic: forReader(records.find((x) => x.operationId === o.id)) }));
+  return ops.map(({ theatre, ...o }) => ({ ...shown(o, false), paperOpeners: namesOf(openers, o.id), theatre: theatre.name, opNote: forReader(notes.find((x) => x.operationId === o.id)), anaesthetic: forReader(records.find((x) => x.operationId === o.id)) }));
 }
 
 const text = (max: number) => z.string().trim().max(max).default("");
@@ -645,7 +646,22 @@ export async function preparationSheet(actor: Actor, id: string) {
   return { ...op, preparation: op.preparation, stampedAt, paperOut };
 }
 
-const paperInput = z.object({ how: z.enum(["sheet", "told", "none"]), seen: z.string().max(40).default(""), planned: z.string().max(80).default("") });
+/** Who opened the sheet of each of these operations since the note about its paper was last answered, by name, from the audit trail. "None" speaks for all of them. */
+async function openersOf(ids: string[]) {
+  const by = new Map<string, string[]>();
+  if (!ids.length) return by;
+  const rows = await db.auditEvent.findMany({ where: { resourceId: { in: ids }, action: { in: ["theatre.preparation.print", "theatre.preparation.paper"] } }, orderBy: { seq: "asc" }, select: { resourceId: true, action: true, userName: true } });
+  for (const r of rows) {
+    const names = r.action === "theatre.preparation.paper" ? [] : by.get(r.resourceId!) ?? [];
+    if (r.action === "theatre.preparation.print" && r.userName && !names.includes(r.userName)) names.push(r.userName);
+    by.set(r.resourceId!, names);
+  }
+  return by;
+}
+const askedOf = (ops: { id: string; preparationPrintedAt: Date | null; preparationHanded: boolean }[]) => openersOf(ops.filter((o) => o.preparationPrintedAt && !o.preparationHanded).map((o) => o.id));
+const namesOf = (by: Map<string, string[]>, id: string) => (by.get(id) ?? []).join(", ");
+
+const paperInput = z.object({ openers: z.string().max(200).default(""), how: z.enum(["sheet", "told", "none"]), seen: z.string().max(40).default(""), planned: z.string().max(80).default("") });
 /**
  * After a printed sheet went out of date: the patient now has the current one, or was told that the old one no longer holds. Only this clears the note.
  * "The patient has the new sheet" is said from that sheet, and carries the words and the plan it showed: if either has changed since, it is not the current one.
@@ -656,13 +672,16 @@ const paperInput = z.object({ how: z.enum(["sheet", "told", "none"]), seen: z.st
 export async function settlePaper(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:paper");
   mustBeIds(id);
-  const { how, seen, planned } = paperInput.parse(raw);
+  const { how, seen, planned, openers } = paperInput.parse(raw);
   const op = await operationOf(actor, id);
   // "told" answers a paper that is out of date. "This sheet" is also said when no paper counts any more (a colleague said "told" while it was open): it is out from now on
   const calledOff = op.status === "CANCELLED";
   const out = !!op.preparationPrintedAt, handed = op.preparationHanded;
-  const ok = !calledOff && !canPrepare(op) ? false : how === "none" ? out && !handed : calledOff ? how === "told" && out : how === "told" ? paperOld(op) : !handed || paperOld(op);
+  const ok = !calledOff && !canPrepare(op) ? false : how === "none" ? out && !handed && (calledOff || paperOld(op)) : calledOff ? how === "told" && out : how === "told" ? paperOld(op) : !handed || paperOld(op);
   if (!ok) throw new AppError("There is nothing to record about a printed sheet of this operation.", 409);
+  // "none" speaks for everyone who opened the sheet: it carries the names its screen showed, so an opening since then is not answered unasked
+  // shortcut: an opening in the instant between this check and the write is not seen, lock the row if that ever matters
+  if (how === "none" && (namesOf(await openersOf([op.id]), op.id) || "-") !== openers) throw new AppError("Someone else has opened this sheet since this page was loaded. Reload: the note names everyone to ask.", 409);
   if (how === "sheet" && (!op.preparation || preparationStale(op))) throw new AppError("There is no sheet to hand over: the instructions are not written for the planned time. Save them first, then print.", 409);
   if (how === "sheet" && ((op.preparationAt?.toISOString() ?? "") !== seen || plannedAs(op) !== planned)) throw new AppError("The instructions or the plan changed after this sheet was opened, so it is not the current one. Open the sheet again and hand that one over.", 409);
   // a new sheet is out from now on, so a later change is flagged again; a patient who was told holds no paper that counts
@@ -687,8 +706,9 @@ export async function papersOf(actor: Actor, patientId: string) {
     where: { patientId: id, patient: { deletedAt: null }, OR: [{ status: "BOOKED", start: { gte: today }, OR: [{ preparation: { not: null } }, { preparationPrintedAt: { not: null } }] }, { status: "CANCELLED", start: { gte: since }, preparationPrintedAt: { not: null } }] },
     orderBy: { start: "asc" }, take: 20, select: { ...OP, theatre: { select: { name: true } } },
   });
+  const openers = await askedOf(ops);
   if (ops.length) await audit(actor, { type: "read", action: "theatre.papers.view", resourceType: "Patient", resourceId: id, patientId: id });
-  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o), paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt, handed: o.preparationHanded })) };
+  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o), paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt, handed: o.preparationHanded, openers: namesOf(openers, o.id) })) };
 }
 
 /**

@@ -141,10 +141,12 @@ export const stampPast = (other: Date | null, now = Date.now()) => new Date(Math
  * What a screen says of a paper that no longer holds. `handed`: someone said the patient has it. Otherwise a sheet was only opened: it may have been
  * printed and given, or only looked at, so the team is asked rather than told, and can answer that no sheet was handed over.
  */
-export const paperNote = (handed: boolean, when: string, calledOff: boolean, todo = "tell the patient") =>
-  (handed ? `The patient was handed a printed sheet on how to prepare (recorded ${when}). ` : `A sheet on how to prepare was opened for printing on ${when}, and nobody has said whether the patient was given it. `) +
-  (calledOff ? `${handed ? "Tell them" : "If the patient holds it, tell them"} the operation is called off.` : `The instructions or the time changed after that${handed ? ", so" : ": if the patient holds it,"} that paper is now out of date: ${todo}.`) +
+export const paperNote = (handed: boolean, when: string, calledOff: boolean, todo = "tell the patient", by = "") =>
+  (handed ? `The patient was handed a printed sheet on how to prepare (recorded ${when}). ` : `A sheet on how to prepare was opened for printing${by ? ` by ${by}` : ""}, first on ${when}, and nobody has said whether the patient was given it. `) +
+  (calledOff ? `${handed ? "Tell them" : "If the patient holds it, tell them"} the operation is called off.` : `The instructions or the time changed after that${handed ? ", so" : ". If the patient holds it,"} that paper is now out of date: ${todo}.`) +
   (handed ? "" : " If no sheet was handed over, say so.");
+/** What "No sheet was handed over" asks before it is recorded: it speaks for everyone who opened the sheet, so it names them. */
+export const noneAsk = (by: string) => `Record that nobody handed a printed sheet to the patient?${by ? ` It was opened by ${by}: ask first.` : ""} This cannot be undone.`;
 /** The same, of a sheet that still holds. */
 export const paperState = (handed: boolean, when: string) => handed ? `The patient has this sheet (recorded ${when}).` : `A sheet was opened for printing on ${when}; nobody has said that the patient was given it.`;
 

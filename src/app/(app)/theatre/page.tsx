@@ -4,7 +4,7 @@ import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill, type Tone } from "@/components/tone";
 import { cancelOperationAction, paperNoneOnListAction, paperToldOnListAction, createTheatreAction, moveOperationAction, operationStepAction, setAnaesthetistAction, setTheatreActiveAction } from "@/app/actions";
-import { ANAESTHESIA, OP_STATUS, SIDES, SIGN_OUT_DIFFERS, STEPS, type Anaesthesia, type Side, needsAnaesthetist, paperNote } from "@/lib/theatre";
+import { ANAESTHESIA, OP_STATUS, SIDES, SIGN_OUT_DIFFERS, STEPS, type Anaesthesia, type Side, needsAnaesthetist, noneAsk, paperNote } from "@/lib/theatre";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
 import { surgeonChoices, theatreList, theatres } from "@/server/theatre";
 import { address } from "@/lib/bound";
@@ -88,9 +88,9 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                       <p className="break-words text-sm"><span className="font-medium">{o.procedure}</span>{o.side ? ` · side: ${SIDES[o.side as Side] ?? o.side}` : ""}{o.anaesthesia ? ` · anaesthesia: ${ANAESTHESIA[o.anaesthesia as Anaesthesia] ?? o.anaesthesia}` : ""} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}</p>
                       {o.note && <p className="hint whitespace-pre-wrap break-words">{o.note}</p>}
                       {o.signInAt && <p className="hint">Sign in {formatTime(o.signInAt)} by {o.signInByName}{o.timeOutAt ? ` · time out ${formatTime(o.timeOutAt)} by ${o.timeOutByName}` : ""}{o.signOutAt ? ` · sign out ${formatTime(o.signOutAt)} by ${o.signOutByName}` : ""}</p>}
-                      {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}{o.preparationPrintedAt ? ` · ${paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), true)}` : ""}</p>}
+                      {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}{o.preparationPrintedAt ? ` · ${paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), true, undefined, o.paperOpeners)}` : ""}</p>}
                       {o.status === "CANCELLED" && o.preparationPrintedAt && manage && <ActionButton action={paperToldOnListAction.bind(null, o.id)} confirm="Record that the patient was told? This cannot be undone.">The patient was told<span className="sr-only">: {o.patient.firstName} {o.patient.lastName}, the operation is called off</span></ActionButton>}
-                      {o.status === "CANCELLED" && o.preparationPrintedAt && !o.preparationHanded && manage && <ActionButton action={paperNoneOnListAction.bind(null, o.id)} confirm="Record that no printed sheet was handed to the patient? This cannot be undone.">No sheet was handed over<span className="sr-only">: {o.patient.firstName} {o.patient.lastName}</span></ActionButton>}
+                      {o.status === "CANCELLED" && o.preparationPrintedAt && !o.preparationHanded && manage && <ActionButton action={paperNoneOnListAction.bind(null, o.id, o.paperOpeners || "-")} confirm={noneAsk(o.paperOpeners)}>No sheet was handed over<span className="sr-only">: {o.patient.firstName} {o.patient.lastName}</span></ActionButton>}
                       {!o.closed && <><CountSheet op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /><ImplantList op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /></>}
                       {o.closed ? (o.next && <p className="text-sm"><Link href={`/patients/${o.patient.id}`} className={link}>Open chart, with a reason</Link></p>) : manage && (
                         <div className="no-print space-y-2">
@@ -113,7 +113,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                               </ActionForm>
                             </details>
                           )}
-                          {(o.prepStale || o.prepPaperOld) && <p className="text-sm text-amber-900">{o.prepStale && "The instructions on how to prepare were written before this operation was moved, and the patient sees them with a warning. "}{o.prepPaperOld && `${paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), false)} `}<Link href={`/patients/${o.patient.id}?tab=care#ops`} className="font-medium text-primary hover:underline">Read them again on the chart<span className="sr-only"> of {o.patient.firstName} {o.patient.lastName}</span></Link>.</p>}
+                          {(o.prepStale || o.prepPaperOld) && <p className="text-sm text-amber-900">{o.prepStale && "The instructions on how to prepare were written before this operation was moved, and the patient sees them with a warning. "}{o.prepPaperOld && `${paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), false, undefined, o.paperOpeners)} `}<Link href={`/patients/${o.patient.id}?tab=care#ops`} className="font-medium text-primary hover:underline">Read them again on the chart<span className="sr-only"> of {o.patient.firstName} {o.patient.lastName}</span></Link>.</p>}
                           {o.canMove && rooms.length > 0 && (
                             <details>
                               <summary className="cursor-pointer text-sm font-medium text-primary">Move {o.patient.firstName} {o.patient.lastName}</summary>
@@ -128,7 +128,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                             <details>
                               <summary className="cursor-pointer text-sm font-medium text-primary">Cancel the operation of {o.patient.firstName} {o.patient.lastName}</summary>
                               <ActionForm action={cancelOperationAction.bind(null, o.id)} submit="Cancel operation" variant="outline" className="mt-2 flex flex-wrap items-end gap-2 space-y-0">
-                                {o.preparationPrintedAt && <p className="w-full text-sm text-amber-900">{paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), true)}</p>}<div className="min-w-0 flex-1"><label className="label" htmlFor={`cx-${o.id}`}>Why it is called off</label><input id={`cx-${o.id}`} name="reason" required minLength={5} maxLength={300} className="field" /></div>
+                                {o.preparationPrintedAt && <p className="w-full text-sm text-amber-900">{paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), true, undefined, o.paperOpeners).replace("say so.", "say so on this row once it is called off.")}</p>}<div className="min-w-0 flex-1"><label className="label" htmlFor={`cx-${o.id}`}>Why it is called off</label><input id={`cx-${o.id}`} name="reason" required minLength={5} maxLength={300} className="field" /></div>
                                 {!o.signInAt && <>
                                   <label className="flex w-full items-start gap-2 text-sm"><input type="checkbox" name="inError" className="mt-1" /><span>It was booked by mistake (wrong patient or wrong details)</span></label>
                                   <p className="hint w-full">The patient sees on the portal that an operation was called off, without the reason. One booked by mistake is not shown to them. The tick cannot be changed afterwards.</p>

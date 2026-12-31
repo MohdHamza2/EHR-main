@@ -355,15 +355,21 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(prep).toContainText("that paper is now out of date");
   await expect(prep, "two people opened the sheet; nobody said it was handed over").toContainText("nobody has said whether the patient was given it");
   await expect(prep.getByRole("button", { name: "No sheet was handed over" })).toBeVisible();
+  await expect(prep, "the note names everyone to ask").toContainText(/opened for printing by Dr\. Meera Rao, [^,]+, first on/);
   await doctor.screenshot({ path: "test-results/evidence/paper-not-handed.png", fullPage: true });
+  // nobody handed that sheet over, and the chart can say so: the note is answered without anyone claiming the patient was told
+  await prep.getByRole("button", { name: "No sheet was handed over" }).click();
+  await expect(prep).not.toContainText("that paper is now out of date");
+  // the new sheet is opened, handed over, and only then said to be with the patient
   paper.on("dialog", (d) => void d.accept());
   await paper.goto(new URL(paper.url()).pathname);
   await expect(paper.getByRole("article")).toContainText("Bring your medicines.");
-  await expect(paper.getByRole("note")).toContainText("does not clear the note on the chart");
+  await expect(paper.getByRole("note")).toContainText("does not say the patient has it");
   await doctor.reload();
-  await expect(prep, "looked at, not handed over").toContainText("that paper is now out of date");
+  await expect(prep).toContainText("nobody has said that the patient was given it");
   await paper.getByRole("button", { name: "The patient has this sheet" }).click();
   await expect(paper.getByRole("button", { name: "The patient has this sheet" })).toHaveCount(0);
+  await expect(paper.getByRole("note")).toContainText("Recorded: the patient has this sheet");
   await doctor.reload();
   await expect(prep).toContainText("Bring your medicines.");
   await expect(prep).not.toContainText("that paper is now out of date");
