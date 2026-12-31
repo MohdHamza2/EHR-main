@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
 import { dayOf } from "@/lib/death";
 import { env } from "@/lib/env";
-import { dayRange } from "@/lib/theatre";
+import { dayRange, standingSince } from "@/lib/theatre";
 import { breakGlass, NOT_SHOWN, onTeams, setRestricted } from "@/server/access";
 import * as deaths from "@/server/deaths";
 import { fhirEverything } from "@/server/fhir";
@@ -1621,7 +1621,8 @@ describe("the list of coming operations whose patient still needs how to prepare
     expect((await db.operation.findUniqueOrThrow({ where: { id: a2.id } })).preparationReadAt).toBeInstanceOf(Date);
     expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
     // a telephone call about preparing: recorded where there is something to tell and the patient may be rung; never a message
-    const rang = (actor: Actor, id: string, outcome = "NO_ANSWER", note?: string) => theatre.recordPreparationCall(actor, id, { outcome, note });
+    const sinceOf = async (id: string) => standingSince(await db.operation.findUniqueOrThrow({ where: { id }, select: { preparationAt: true, preparationUnsetAt: true } }))?.toISOString() ?? "";
+    const rang = async (actor: Actor, id: string, outcome = "NO_ANSWER", note?: string, seen?: string) => theatre.recordPreparationCall(actor, id, { outcome, note, seen: seen ?? (await sinceOf(id)) });
     const rowOf = async (actor: Actor, id: string) => (await list(actor)).find((r) => r.id === id);
     expect(await rowOf(desk, a1.id)).toMatchObject({ call: { phone: null, allowed: false, noCalls: false }, calls: [] });
     await expect(rang(nurse, a1.id), "no number on the record").rejects.toThrow(/no telephone number/);
@@ -1640,6 +1641,8 @@ describe("the list of coming operations whose patient still needs how to prepare
     await rang(nurse, a1.id, "NO_ANSWER");
     const told = (await rowOf(desk, a1.id))!;
     expect(told.call).toEqual({ phone: "+91 98765 43210", allowed: true, noCalls: false });
+    expect(told.since, "what the form sends back").toBe(await sinceOf(a1.id));
+    await expect(rang(desk, a1.id, "REACHED", undefined, new Date(0).toISOString()), "from a page that showed other words").rejects.toThrow(/changed after this page was loaded/);
     expect(told.calls, "the last three, the newest first").toEqual([{ outcome: "NO_ANSWER", note: null, byName: nurse.name, at: expect.any(Date) }, { outcome: "MESSAGE_LEFT", note: "rang twice", byName: desk.name, at: expect.any(Date) }, { outcome: "REACHED", note: null, byName: nurse.name, at: expect.any(Date) }]);
     expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.call", patientId: plain.id }, orderBy: { seq: "asc" } })).map((e) => e.outcomeDescription), "the outcome only: the note stays on the list").toEqual(["no answer", "reached", "message left", "no answer"]);
     // by phone or in person: staff record that the patient said they have the instructions as the page showed them, and who recorded it
@@ -1703,7 +1706,7 @@ describe("the list of coming operations whose patient still needs how to prepare
     // the desk is told who, when, where and what is missing: not the operation or the words
     const views = () => db.auditEvent.count({ where: { action: "theatre.preparation.worklist", userId: desk.id } }), before = await views();
     const forDesk = await list(desk);
-    expect(forDesk).toEqual([a1, a3].map((o) => ({ id: o.id, patientId: expect.any(String), patient: { firstName: expect.any(String), lastName: "Worklist", mrn: expect.any(String) }, start: expect.any(Date), theatre: expect.any(String), procedure: null, needs: ["NOT_GIVEN"], printable: true, seen: expect.any(String), call: { phone: o.id === a1.id ? "+91 98765 43210" : null, allowed: o.id === a1.id, noCalls: false }, calls: [], closed: false })));
+    expect(forDesk).toEqual([a1, a3].map((o) => ({ id: o.id, patientId: expect.any(String), patient: { firstName: expect.any(String), lastName: "Worklist", mrn: expect.any(String) }, start: expect.any(Date), theatre: expect.any(String), procedure: null, needs: ["NOT_GIVEN"], printable: true, seen: expect.any(String), since: expect.any(String), call: { phone: o.id === a1.id ? "+91 98765 43210" : null, allowed: o.id === a1.id, noCalls: false }, calls: [], closed: false })));
     expect(JSON.stringify(forDesk)).not.toMatch(/hernia|midnight|Come at/i);
     expect(await views() - before, "each view of the list leaves one audit entry").toBe(1);
     // care-team access on: a nurse outside the team is told who, when and that something is missing, not what; the desk's list is as before
@@ -1714,7 +1717,7 @@ describe("the list of coming operations whose patient still needs how to prepare
       expect((await list(desk)).map((r) => [r.id, r.closed, r.needs])).toEqual([a1, a3].map((o) => [o.id, false, ["NOT_GIVEN"]]));
       await expect(said(nurse, a1.id, "said", (await shown(a1.id)).seen), "a nurse outside the team gives a reason first").rejects.toEqual(status(423));
       await expect(rang(nurse, a1.id), "nor rings without one").rejects.toEqual(status(423));
-      expect(await rowOf(nurse, a1.id), "and her row gives no number").toMatchObject({ closed: true, call: null, calls: [] });
+      expect(await rowOf(nurse, a1.id), "and her row gives no number").toMatchObject({ closed: true, call: null, calls: [], since: "" });
     } finally { setting.CARE_TEAM_ACCESS = was; }
     // a restricted record: not on the desk's list at all; a nurse who has not opened it sees that something is missing, and what it is once she gives a reason
     const total = (await theatre.preparationWorklist(desk)).rows.length;
@@ -1766,16 +1769,26 @@ describe("the list of coming operations whose patient still needs how to prepare
     await theatre.preparationSheet(nurse, a5.id);
     await rang(nurse, a5.id, "REACHED");
     expect((await rowOf(desk, a5.id))?.calls.map((c) => c.outcome)).toEqual(["REACHED"]);
-    await pause();
     await write(a5.id, "");
     expect(await rowOf(nurse, a5.id), "she was told of words that no longer stand: not shown, or nobody would ring about the paper").toMatchObject({ needs: ["NONE", "PAPER"], calls: [] });
     await rang(nurse, a5.id, "NO_ANSWER");
     expect((await rowOf(desk, a5.id))?.calls.map((c) => c.outcome), "or a colleague would ring again").toEqual(["NO_ANSWER"]);
     // moved to another time: a call from before the move says nothing of the new plan
-    await pause();
     await theatre.moveOperation(nurse, a5.id, { theatreId: one, start: local(at(12, 5)), minutes: "60" });
     expect((await rowOf(nurse, a5.id))?.calls).toEqual([]);
-    expect(await db.preparationCall.count({ where: { operationId: a5.id } }), "all of them are kept").toBe(2);
+    // and with words standing: written again, rung, then moved again: the later of the two stamps counts
+    await write(a5.id, "Come at 8:00.");
+    await rang(nurse, a5.id, "REACHED");
+    expect((await rowOf(nurse, a5.id))?.calls.map((c) => c.outcome)).toEqual(["REACHED"]);
+    await theatre.moveOperation(nurse, a5.id, { theatreId: one, start: local(at(14, 5)), minutes: "60" });
+    expect((await rowOf(nurse, a5.id))?.calls).toEqual([]);
+    expect(await db.preparationCall.count({ where: { operationId: a5.id } }), "all of them are kept").toBe(3);
+    // the upgrade: words removed with a sheet out before the stamp existed count from when that sheet was opened
+    const opened = new Date(Date.now() - 3_600_000);
+    await db.operation.update({ where: { id: a5.id }, data: { preparation: null, preparationAt: null, preparationUnsetAt: null, preparationPrintedAt: opened } });
+    await db.$executeRawUnsafe(readFileSync("prisma/migrations/20270214090000_operation_preparation_unset_backfill/migration.sql", "utf8").split("-- Backfill")[1].replace(/^.*\n/, ""));
+    expect((await db.operation.findUniqueOrThrow({ where: { id: a5.id } })).preparationUnsetAt).toEqual(opened);
+    expect((await db.operation.findUniqueOrThrow({ where: { id: a1.id } })).preparationUnsetAt, "one with words standing is left alone").toBeNull();
     // booked for a day that has passed and never started: nothing is recorded about preparing for it
     await write(a4.id, "Come at 9:00.");
     const yesterday = at(13, -1);

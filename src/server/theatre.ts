@@ -738,11 +738,12 @@ export async function preparationWorklist(actor: Actor) {
       call: callHelps(needs) ? { phone, allowed: !!phone && !noReminders, noCalls: noReminders } : null,
       // the calls made about things as they stand: after the words were last saved, removed, or left behind by a move
       calls: since ? preparationCalls.filter((c) => c.at > since).slice(0, 3) : [],
+      since: since?.toISOString() ?? "", // sent back with a call, which is then about things as this page showed them
       closed: closed.has(o.patientId),
     };
   })
     .filter((r) => r.needs.length && (team || !r.closed))
-    .map((r) => (r.closed ? { ...r, procedure: NOT_SHOWN, needs: [] as PrepNeed[], printable: false, seen: "", call: null, calls: [] } : r));
+    .map((r) => (r.closed ? { ...r, procedure: NOT_SHOWN, needs: [] as PrepNeed[], printable: false, seen: "", call: null, calls: [], since: "" } : r));
   await audit(actor, { type: "read", action: "theatre.preparation.worklist", resourceType: "Operation", detail: `${rows.length} listed` });
   return { team, days: PREP_AHEAD_DAYS, more: ops.length === 500, rows };
 }
@@ -821,7 +822,7 @@ export async function recordPreparationSaid(actor: Actor, id: string, raw: unkno
   await audit(actor, { type: "update", action: "theatre.preparation.said", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: how === "said" ? "the patient said they have the instructions" : "taken back" });
 }
 
-const callInput = z.object({ outcome: z.enum(CALL_OUTCOMES, { message: "Choose what happened" }), note: z.string().trim().max(200).optional().transform((v) => v || undefined) });
+const callInput = z.object({ seen: z.string().max(40), outcome: z.enum(CALL_OUTCOMES, { message: "Choose what happened" }), note: z.string().trim().max(200).optional().transform((v) => v || undefined) });
 /**
  * Record one telephone call to a patient about how to prepare: it says who rang, when and what happened, so nobody rings twice in an hour and a patient not reached is seen.
  * Only where a call can help: instructions stand for the planned time and the patient is not known to have them, or a paper they hold is out of date.
@@ -833,12 +834,14 @@ export async function recordPreparationCall(actor: Actor, id: string, raw: unkno
   const i = callInput.parse(raw);
   const op = await operationOf(actor, id);
   if (!canPrepare(op) || dayOf(op.start) < dayOf(new Date())) throw new AppError("This operation is no longer to come, so no call about preparing for it is recorded.", 409);
+  // as the page showed it: a call about words since changed, or a plan since moved, is not filed as if it were about the new ones
+  if ((standingSince(op)?.toISOString() ?? "") !== i.seen) throw new AppError("The instructions or the plan changed after this page was loaded. Reload, and ring about how things stand now.", 409);
   const { preparationReadAt, patient } = await db.operation.findUniqueOrThrow({ where: { id: op.id }, select: { preparationReadAt: true, patient: { select: { deceasedBoolean: true, noReminders: true, telecoms: PRIMARY_PHONE } } } });
   if (patient.deceasedBoolean) throw new AppError("This patient has died, so no call is recorded.", 409);
   if (!callHelps(prepNeeds({ ...op, preparationReadAt }, false))) throw new AppError("There is nothing to tell this patient by telephone now: no instructions are written for the planned time, or the patient already has them. Reload to see how it stands.", 409);
   if (patient.noReminders) throw new AppError("This patient asked not to be telephoned.", 409);
   if (!patient.telecoms[0]) throw new AppError("There is no telephone number on the record.", 409);
-  await db.preparationCall.create({ data: { operationId: op.id, outcome: i.outcome, note: i.note, byId: actor.id, byName: actor.name, at: stampPast(standingSince(op)) } }); // this server's clock, and after the stamp it is compared with, whatever the clock did
+  await db.preparationCall.create({ data: { operationId: op.id, outcome: i.outcome, note: i.note, byId: actor.id, byName: actor.name, at: stampPast(standingSince(op)) } }); // shortcut: the stamps pass the operation's own stamps, not its newest call, so a clock stepped back between a call and a later change could leave that call showing; upgrade to passing the newest call if the server's clock cannot be trusted
   await audit(actor, { type: "create", action: "theatre.preparation.call", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: i.outcome.toLowerCase().replace("_", " ") }); // the outcome only: the note stays on the list
 }
 

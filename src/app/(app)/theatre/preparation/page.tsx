@@ -42,7 +42,7 @@ export default async function PreparationListPage() {
                   <div className="w-full space-y-1">
                     {o.calls.map((c) => <p key={c.at.toISOString()} className="hint">Telephoned {formatDateTime(c.at)}: {REMINDER_OUTCOMES[c.outcome as keyof typeof REMINDER_OUTCOMES] ?? c.outcome} · {c.byName}{c.note ? ` · ${c.note}` : ""}</p>)}
                     {o.call && (o.call.allowed ? (
-                      <ActionForm action={preparationCallAction.bind(null, o.id)} submit="Record call" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
+                      <ActionForm action={preparationCallAction.bind(null, o.id, o.since)} submit="Record call" variant="outline" className="flex flex-wrap items-end gap-2 space-y-0">
                         <span className="hint self-center">Telephone {o.call.phone}</span>
                         <select name="outcome" aria-label={`Outcome of the call to ${o.patient.firstName} ${o.patient.lastName}`} required defaultValue="" className="field w-auto"><option value="" disabled>What happened?</option>{CALL_OUTCOMES.map((k) => <option key={k} value={k}>{REMINDER_OUTCOMES[k]}</option>)}</select>
                         <input name="note" maxLength={200} aria-label={`Note on the call to ${o.patient.firstName} ${o.patient.lastName}`} placeholder="Note (no clinical detail)" className="field w-56 max-w-full" />

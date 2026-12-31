@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canCount, canImplant, countState, countWords, implantExpired, stampAfter } from "./theatre";
+import { canCount, canImplant, countState, countWords, implantExpired, stampAfter, standingSince } from "./theatre";
 import { asaLabel, prepNeeds, canCancel, canMove, canPrepare, noneAsk, openedBy, openingsSeen, paperNote, paperOld, plannedAs, stampPast, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
@@ -187,5 +187,16 @@ describe("what a coming operation still needs before its patient knows how to pr
     expect(prepNeeds(op({ theatreId: "two", preparationPrintedAt: t(2), preparationHanded: true }), true)).toEqual(["STALE", "PAPER"]);
     // the words were taken away after a sheet went out
     expect(prepNeeds(op({ preparation: null, preparationPrintedAt: t(2), preparationHanded: true }), true)).toEqual(["NONE", "PAPER"]);
+  });
+});
+
+describe("since when things stand as they do for the patient", () => {
+  it("is the later of the words being saved and their last ceasing to stand", () => {
+    const a = new Date(1000), b = new Date(2000);
+    expect(standingSince({ preparationAt: null, preparationUnsetAt: null })).toBeNull();
+    expect(standingSince({ preparationAt: a, preparationUnsetAt: null })).toBe(a);
+    expect(standingSince({ preparationAt: null, preparationUnsetAt: b })).toBe(b);
+    expect(standingSince({ preparationAt: a, preparationUnsetAt: b }), "moved or removed after the words were saved").toBe(b);
+    expect(standingSince({ preparationAt: b, preparationUnsetAt: a }), "saved again after that").toBe(b);
   });
 });
