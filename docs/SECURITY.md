@@ -763,6 +763,21 @@ One independent security read, which did not run the tests. No schema change.
 - **Accepted.** An operation with its instructions removed and no longer booked shows its calls on the chart to nobody. The five-call cap has no test. A call cannot be corrected.
 - Not read by anyone independent: the five small fixes.
 
+### Forty-fifth review, version 1.40.0
+
+Four independent reads of the unit conversions, none of which ran the tests. No schema change and no new permission; the risk here is clinical, a wrong number on a chart.
+
+- **What changed.** More pairs in the conversion list (`src/lib/clinical/units.ts`), and the rule for when a laboratory message's result may be converted (`importHl7`).
+- **Arithmetic and spellings:** found right in every read. No unit matches a rule it should not; nothing reduces to an empty unit.
+- **First read, high, fixed.** The message's test is matched by name before its code. A result named "WBC" under a spinal-fluid code, sent per microlitre, was refused before only because of its unit; with the new pair it would have been converted and filed as the blood count.
+- **Second read, high, fixed.** The fix recognised a foreign code only when the coding system was written exactly "LN". The rule now runs the other way: a conversion that needs arithmetic happens only when the code confirms the test, or is the code that test carries in moles.
+- **Third read, high, fixed.** That rule also refused units that are only another name, leaving a potassium of 6.8 mEq/L under a local code unfiled and unflagged. A renamed unit now follows the path of the unit itself.
+- **Fourth read: approved.** Added on its advice: a result left on the list that would be critical says so first.
+- **Accepted, and written as a shortcut.** A result under another code in this record's own unit is filed as this record's test, as since 1.2, now with a note naming the code. Refusing it would drop the critical limits for the other common codes of the same test.
+- **Stated cost.** A laboratory that sends a unit needing arithmetic with no LOINC code was converted by name since 1.3 and is now left for a person.
+- **Sources.** Unit names: the UCUM table and the HL7 list of common UCUM codes. The four molar LOINC codes: two published lists, not loinc.org itself. "cumm" and "lakh": a laboratory's own page only.
+- Not read by anyone independent: the follow-ups after the fourth reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.
