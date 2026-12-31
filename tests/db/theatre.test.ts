@@ -1639,10 +1639,18 @@ describe("the list of coming operations whose patient still needs how to prepare
     await expect(said(nurse, a1.id, "undo", recorded), "an answer the form does not have").rejects.toBeInstanceOf(ZodError);
     // the front desk takes back what it recorded itself, once; not what a colleague recorded, nor the patient's own press
     await expect(said(desk, a1.id, "mistake", "0"), "not the record its page showed").rejects.toEqual(status(409));
+    await expect(said({ ...desk, id: who.admin.id }, a1.id, "mistake", recorded), "another account at the desk").rejects.toEqual(status(409));
     await said(desk, a1.id, "mistake", recorded);
     await expect(said(desk, a1.id, "mistake", recorded), "a second press").rejects.toEqual(status(409));
     expect(await mark(a1.id)).toMatchObject({ at: null, by: null, id: null });
     expect(await onDesk(desk)).toMatchObject({ sayable: true, said: null });
+    // a record made before the account was stored is nobody's own: only the theatre team takes it back
+    await said(desk, a1.id, "said", (await shown(a1.id)).seen);
+    await db.operation.update({ where: { id: a1.id }, data: { preparationReadById: null } });
+    const unowned = (await mark(a1.id)).token;
+    expect(await onDesk(desk)).toMatchObject({ said: { byName: desk.name, mine: false } });
+    await expect(said(desk, a1.id, "mistake", unowned)).rejects.toThrow(/nothing here that you recorded yourself/);
+    await said(nurse, a1.id, "mistake", unowned);
     await said(nurse, a1.id, "said", (await shown(a1.id)).seen);
     const byNurse = (await mark(a1.id)).token;
     expect(await onDesk(desk)).toMatchObject({ said: { byName: nurse.name, mine: false } });
@@ -1660,7 +1668,7 @@ describe("the list of coming operations whose patient still needs how to prepare
     await write(a1.id, "Nothing to eat or drink after midnight.");
     expect(await mark(a1.id)).toMatchObject({ at: null, by: null });
     expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
-    expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.said", patientId: plain.id }, orderBy: { seq: "asc" } })).map((e) => e.outcomeDescription)).toEqual(["the patient said they have the instructions", "taken back", "the patient said they have the instructions", "taken back", "the patient said they have the instructions"]);
+    expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.said", patientId: plain.id }, orderBy: { seq: "asc" } })).map((e) => e.outcomeDescription)).toEqual(["the patient said they have the instructions", "taken back", "the patient said they have the instructions", "taken back", "the patient said they have the instructions", "taken back", "the patient said they have the instructions"]);
     // written: a patient who has signed in to the portal is reached; one without is not until a sheet is handed over
     expect((await list(nurse)).map((r) => [r.id, r.needs, r.printable, r.procedure])).toEqual([[a1.id, ["NOT_GIVEN"], true, "Repair of inguinal hernia"], [a3.id, ["NOT_GIVEN"], true, "Repair of inguinal hernia"]]);
     // the desk is told who, when, where and what is missing: not the operation or the words
@@ -1681,6 +1689,7 @@ describe("the list of coming operations whose patient still needs how to prepare
     await db.patient.update({ where: { id: sealed.id }, data: { restricted: true } });
     expect((await list(desk)).map((r) => r.id)).toEqual([a1.id]);
     await expect(said(desk, a3.id, "said", (await shown(a3.id)).seen), "the desk cannot open a restricted record").rejects.toEqual(status(423));
+    await expect(said(desk, a3.id, "mistake", "1"), "nor take anything back there").rejects.toEqual(status(423));
     expect((await list(nurse)).map((r) => [r.id, r.closed, r.procedure, r.needs, r.printable])).toEqual([[a1.id, false, "Repair of inguinal hernia", ["NOT_GIVEN"], true], [a3.id, true, NOT_SHOWN, [], false]]);
     await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.preparation.worklist", userId: desk.id, outcomeDescription: `${total - 1} listed` } }); // nor is it in the count the trail keeps
     await breakGlass(nurse, sealed.id, { reason: "Preparing her for theatre" });
@@ -1704,6 +1713,7 @@ describe("the list of coming operations whose patient still needs how to prepare
     await db.patient.update({ where: { id: plain.id }, data: { deceasedBoolean: true } });
     expect((await list(desk)).map((r) => r.id), "the moved one has words, so the desk sees it too").toEqual([a2.id]);
     await expect(said(desk, a1.id, "said", (await shown(a1.id)).seen), "nor is her word recorded").rejects.toEqual(status(409));
+    expect(await onDesk(desk), "and the desk's page does not offer it").toMatchObject({ sayable: false });
     expect((await mark(a1.id)).at).toBeNull();
     // called off: gone from this list
     await theatre.cancelOperation(nurse, a2.id, { reason: "Patient unwell" });
