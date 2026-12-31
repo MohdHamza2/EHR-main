@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.31.0 (31 December 2026): the front desk hands over the sheet on how to prepare
+
+### Added
+
+- **The front desk can hand the sheet over.** On a patient's page the desk sees "Sheets on how to prepare for an operation": each coming operation that has instructions, with its planned start and theatre, and a link to print the sheet. The desk still does not open the clinical chart, the theatre list or the instructions' editor.
+- **What the desk reads, said plainly.** The desk's list does not name the operation. The sheet does: it is the patient's own paper, with the operation, the surgeon and the instructions. Opening it is recorded, the patient can see who opened it, and the clinic then counts a paper as being with the patient. The page says so.
+- **The desk can answer a paper that is out of date:** "The patient has this sheet" on the new sheet, or "The patient was told".
+- **A called-off operation's reminder can be ticked off.** "The patient was told" on the chart, the theatre list and the desk's page answers the reminder that a printed sheet may be with the patient. It is listed at the desk for a month after the planned day.
+- A new permission, `theatre:paper`, held by physicians, nurses and the front desk, for exactly this: the sheet, the desk's list and the two answers.
+
+### Safety and privacy, from the two reviews
+
+- **A restricted record shows the desk nothing**, not even whether an operation is planned: its care team hands over any sheet. The sheet's address answers the desk as it does for an operation that does not exist.
+- **After a death is confirmed, nobody is asked to tell the patient about a paper.** The confirmation clears the mark on all of the patient's operations.
+- **No sheet is made for an operation whose day has passed** without it starting, and the desk's list does not show it.
+- The first version's comments and a test said the desk never sees what is being done. That was untrue of the sheet, and is corrected in the code, the page and the tests.
+
+### Not done, and limits
+
+- The front desk now reads the name of a coming operation and its instructions on the sheet, for records that are not restricted. Before this it saw an operation's name only on a bill, after the operation.
+- Opening a sheet counts as a paper being out, also when someone only looked. That errs towards a later "out of date" note.
+- If a death is later taken back, the mark that a paper was out is not restored; whoever confirms the correction is told so in words.
+
 ## 1.30.0 (31 December 2026): how to prepare for an operation, on a sheet to print
 
 ### Added
