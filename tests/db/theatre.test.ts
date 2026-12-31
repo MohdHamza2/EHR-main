@@ -461,8 +461,13 @@ describe("the patient's own coming operations", () => {
     expect(await onChart()).toMatchObject({ prepPaperOld: true, preparationHanded: true });
     await theatre.settlePaper(nurse, op.id, { how: "sheet", ...of(await theatre.preparationSheet(nurse, op.id)) });
     expect(await onChart()).toMatchObject({ prepPaperOld: false, preparationHanded: true });
-    await theatre.settlePaper(nurse, op.id, { how: "mistake" });
+    const pressed = String((await row()).preparationPrintedAt!.getTime());
+    await expect(theatre.settlePaper(nurse, op.id, { how: "mistake" }), "which answer?").rejects.toThrow(/already taken back or answered/);
+    await theatre.settlePaper(nurse, op.id, { how: "mistake", seen: pressed });
     expect(await onChart(), "the patient still holds the earlier sheet, and the chart says so again").toMatchObject({ prepPaperOld: true, preparationHanded: true });
+    // pressed again from a page loaded before the first press: refused, so the earlier hand-over, which was true, stands
+    await expect(theatre.settlePaper(nurse, op.id, { how: "mistake", seen: pressed }), "a second press").rejects.toThrow(/already taken back or answered/);
+    expect(await onChart()).toMatchObject({ prepPaperOld: true, preparationHanded: true });
     expect((await row()).preparationPrintedAt!.getTime()).toBe(held.getTime());
     await expect(theatre.settlePaper(nurse, op.id, { how: "none", seen: (await onChart()).paperToken }), "someone said the patient has that one").rejects.toEqual(status(409));
     await theatre.settlePaper(nurse, op.id, { how: "sheet", ...of(await theatre.preparationSheet(nurse, op.id)) });
@@ -553,7 +558,7 @@ describe("the patient's own coming operations", () => {
     await db.operation.update({ where: { id: op.id }, data: { preparationHanded: true } });
     await expect(theatre.settlePaper(nurse, op.id, { how: "none", seen: "0" }), "someone said the patient has it").rejects.toEqual(status(409));
     // that was said by mistake: taken back for a called-off operation too, and then the truthful answers are open again
-    await theatre.settlePaper(nurse, op.id, { how: "mistake" });
+    await theatre.settlePaper(nurse, op.id, { how: "mistake", seen: String((await row()).preparationPrintedAt!.getTime()) });
     expect(await row()).toMatchObject({ preparationHanded: false, preparationPrintedAt: expect.any(Date) });
     await theatre.settlePaper(nurse, op.id, { how: "told" });
     expect((await onList(at(9, 7))).preparationPrintedAt).toBeNull();
@@ -620,7 +625,7 @@ describe("the patient's own coming operations", () => {
     expect(await theatre.preparationSheet(desk, op.id)).toMatchObject({ paperOut: false, preparationHanded: true });
     // it was pressed by mistake: taken back once, the sheet reads as opened again from when it was first opened, with its opener still named, and it is said again when it is true
     const saidAt = (await papers())[0].paperAt;
-    await theatre.settlePaper(desk, op.id, { how: "mistake" });
+    await theatre.settlePaper(desk, op.id, { how: "mistake", seen: String(saidAt!.getTime()) });
     expect(await papers()).toMatchObject([{ printable: true, paperOld: false, handed: false, openers: desk.name }]);
     expect((await papers())[0].paperAt!.getTime(), "the opened mark it replaced").toBeLessThan(saidAt!.getTime());
     await expect(theatre.settlePaper(desk, op.id, { how: "mistake" }), "nothing to take back").rejects.toEqual(status(409));
