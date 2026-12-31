@@ -624,6 +624,20 @@ An independent security read of the whole change, then a second reader on the fi
 - **Accepted and written down:** the function test asks only about arguments named as ids and switches (see known limits); billing and six older functions keep their own 1.28.1 check; a list stops at page 10,000.
 - Not read by anyone independent: the changes made after the second reader (the page-number helper, the invoice loader's extra line, the last tightening of the tests). Not done: a made-up request sent to a running server for the newly checked functions.
 
+
+### Thirty-fourth review, version 1.29.0
+
+An independent security read of the first commit, then a second reader on the fixes. Neither ran the tests.
+
+- **What changed.** `setPreparation` in `src/server/theatre.ts` writes, changes or clears free text on a booked operation (permission `theatre:manage`, chart access checked, ids checked, audit without the words). The patient reads it through `ownComingOperations`. Five columns on the operation hold the words, when and by whom, and the start and theatre they were written for.
+- **Found sound by the first read:** who may write and who may read; no other reader of an operation gives the words out (record export, billing, implant card, printed sheet); React text only, no injection.
+- **High, fixed:** the form sent which copy it was filled from but not which time it had shown, so a page opened before a move could save instructions for the new time unseen and clear the warning. The form now carries the planned start and theatre (`plannedAs`), and a save that differs is refused with status 409.
+- **Medium, fixed:** the form's token followed refreshes of the page while the typed text did not, so a colleague's newer words could be overwritten after any other save on the chart. The box, its copy and the time it showed are now fixed together in the form (`src/components/chart/preparation-form.tsx`).
+- **Second reader, medium, fixed:** a move to another theatre erased the time the words were written for and could not be undone by moving back; the theatre is now its own column. The save's write did not hold the theatre, so it could pass a colleague's theatre-only move in the same instant; it does now, and a test holds such a move open to prove it.
+- **Low, fixed:** two of the fields stayed on a row the reader may not open; a missing field meant "remove"; invisible and order-forcing characters; wording that read as advice from the system about eating and drinking.
+- **Known limits.** The words are free text nobody checks. A colleague's save under an open box is shown by a note that has no browser test. No message is sent to the patient. A change of planned length is not flagged.
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.

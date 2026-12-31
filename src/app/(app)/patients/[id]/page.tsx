@@ -34,9 +34,10 @@ import { REPORT_TESTS } from "@/lib/labReport";
 import { LabReportCard } from "@/components/chart/lab-report";
 import { referralsOf } from "@/server/referrals";
 import { operationsOf, surgeonChoices, theatres } from "@/server/theatre";
+import { PreparationForm } from "@/components/chart/preparation-form";
 import { AnaestheticRecordForm, OperationNoteForm } from "@/components/chart/operation-note";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
-import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, ASA, asaLabel, canSignRecord, OP_STATUS, plannedAs, SIDES, type Anaesthesia, type Side } from "@/lib/theatre";
 import { dayOf } from "@/lib/death";
 import { derive, loadChart, type Chart } from "@/server/chart";
 import { getPatient } from "@/server/patients";
@@ -593,6 +594,15 @@ async function CareTab({ chart, actor }: TabProps) {
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span className="min-w-0 break-words"><span className="font-medium">{formatDateTime(o.start)}</span> · {o.theatre} · {o.procedure} · side: {SIDES[o.side as Side] ?? o.side} · surgeon {o.surgeonName}{o.anaesthetistName ? ` · anaesthetist ${o.anaesthetistName}` : ""}{o.status === "CANCELLED" && o.cancelReason ? ` · called off: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}</span>
                   <span className="flex items-center gap-2"><Pill tone={o.status === "DONE" ? "green" : o.status === "CANCELLED" ? "amber" : o.status === "IN_THEATRE" ? "blue" : "slate"}>{OP_STATUS[o.status] ?? o.status}</Pill><Link href={`/theatre?day=${dayOf(o.start)}`} className="font-medium text-primary hover:underline">Theatre list<span className="sr-only"> of {formatDate(o.start)}</span></Link>{(o.noteState === "SIGNED" || o.recordState === "SIGNED") && <Link href={`/theatre/operation/${o.id}`} className="font-medium text-primary hover:underline">Print<span className="sr-only"> the signed papers of {o.procedure}</span></Link>}</span>
+                  {(o.preparation || (book && o.canPrepare)) && (
+                    <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`How to prepare, ${o.procedure}`}>
+                      <p className="font-medium">How the patient should prepare {o.canPrepare && (!o.preparation ? <Pill tone="slate">nothing written</Pill> : o.prepStale ? <Pill tone="amber">written before it was moved</Pill> : <Pill tone="green">for the portal</Pill>)}</p>
+                      {o.preparation && <p className="hint">Written by {o.preparationByName} on {o.preparationAt ? formatDateTime(o.preparationAt) : "an unknown day"}{o.prepStale ? `, for ${[o.preparationFor?.getTime() !== o.start.getTime() && (o.preparationFor ? `a start of ${formatDateTime(o.preparationFor)}` : "an earlier plan"), o.preparationTheatreId !== o.theatreId && "another theatre"].filter(Boolean).join(" in ")}. The operation has been moved since, and the patient sees these with a warning: read them again and save, also if nothing needs changing` : ""}.</p>}
+                      {book && o.canPrepare ? (
+                        <PreparationForm save={act.setPreparationAction.bind(null, chart.id, o.id)} id={o.id} words={o.preparation ?? ""} seen={o.preparationAt?.toISOString() ?? ""} planned={plannedAs(o)} />
+                      ) : <p className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">{o.preparation}</p>}
+                    </div>
+                  )}
                   {(o.counts.length > 0 || o.implants.length > 0) && <div className="w-full space-y-2"><CountSheet op={o} who={o.procedure} manage={false} /><ImplantList op={o} who={o.procedure} manage={false} /><p className="hint">Counts and implants are entered and corrected on the theatre list of the day.</p></div>}
                   {o.noteState && (
                     <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`Operation note, ${o.procedure}`}>

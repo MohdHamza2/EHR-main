@@ -302,6 +302,37 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await ops.getByLabel("Minutes").fill("30");
   await ops.getByRole("button", { name: "Book operation" }).click();
   await done(doctor, /Operation booked/);
+  // Version 1.29: how to prepare, in the clinic's own words, for the patient to read on the portal
+  const prep = ops.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
+  await expect(prep).toContainText("nothing written");
+  const box = prep.getByLabel(/When to come and what to do before/), savePrep = prep.getByRole("button", { name: "Save for the patient" });
+  await box.fill("Come to the ward at 14:00.");
+  await savePrep.click();
+  await expect(prep.getByRole("status")).toContainText("Saved.");
+  // a second save from the same page, without a reload: the form knows the copy it now holds is its own (the patient reads the second line below)
+  await box.fill("Come to the ward at 14:00.\nNothing to eat after 08:00.");
+  await Promise.all([doctor.waitForResponse((r) => r.request().method() === "POST"), savePrep.click()]);
+  await expect(prep.getByRole("status")).toContainText("Saved.");
+  await expect(prep.getByRole("alert")).toHaveCount(0);
+  await expect(prep.getByRole("note")).toHaveCount(0);
+  await expect(prep).toContainText("for the portal");
+  await expect(prep).toContainText("Written by Dr. Meera Rao");
+  await doctor.screenshot({ path: "test-results/evidence/operation-preparation.png", fullPage: true });
+  // another tab moves the operation by half an hour while this one still shows the old time
+  const tab = await doctor.context().newPage();
+  await tab.goto("/theatre");
+  const fixation = tab.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Fixation of a fractured ankle" });
+  await expect(fixation).not.toContainText("written before this operation was moved");
+  await fixation.getByText(/^Move .*Verma/).click();
+  await fixation.getByLabel("New start").fill(`${today}T16:30`);
+  await fixation.getByRole("button", { name: "Move operation" }).click();
+  await expect(fixation).toContainText("written before this operation was moved");
+  await tab.close();
+  // this tab was filled for the old time: it cannot save, and what was typed stays in the box
+  await box.fill("Come to the ward at 14:30.");
+  await savePrep.click();
+  await expect(prep.getByRole("alert")).toContainText("was moved after you opened this page");
+  await expect(box).toHaveValue("Come to the ward at 14:30.");
   // Version 1.25: two more bookings, one called off for a reason and one that was a mistake
   for (const [procedure, time] of [["Release of a trigger finger", "18:00"], ["Removal of a wrist plate", "19:00"]]) {
     await ops.getByLabel("Operation", { exact: true }).fill(procedure);
@@ -312,6 +343,8 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
     await ops.getByRole("button", { name: "Book operation" }).click();
     await expect(ops.getByText(procedure)).toBeVisible();
   }
+  // the page has refreshed with the new time under a box filled for the old one, and says so
+  await expect(prep.getByRole("note")).toContainText("changed after this box was filled");
   await doctor.goto("/theatre");
   for (const [procedure, mistake] of [["Release of a trigger finger", false], ["Removal of a wrist plate", true]] as const) {
     const booked = doctor.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: procedure });
@@ -336,6 +369,11 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(planned).toContainText(/Planned start in theatre: .* · Fixation of a fractured ankle, left side · Theatre 1/);
   await expect(planned).toContainText("Surgeon Dr. Meera Rao · planned anaesthesia: local");
   await expect(planned.getByText("booked", { exact: true })).toBeVisible();
+  const how = planned.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
+  await expect(how).toContainText("Come to the ward at 14:00.");
+  await expect(how).toContainText("Nothing to eat after 08:00.");
+  await expect(how.getByRole("note")).toContainText(/written when the operation was planned for .*A time or place in them may now be wrong\. If the operation is now earlier, anything to be done by a certain time may need to be done earlier\./);
+  await expect(planned.getByRole("group", { name: /How to prepare/ }), "none for the one called off").toHaveCount(1);
   await expect(planned).not.toContainText("Excision of a lipoma");
   await waiting.screenshot({ path: "test-results/evidence/portal-operation.png", fullPage: true });
   expect(await quality(waiting)).toEqual({ serious: [], overflow: 0 });
