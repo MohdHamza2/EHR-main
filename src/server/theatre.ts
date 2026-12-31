@@ -623,7 +623,7 @@ export async function operationSheet(actor: Actor, id: string) {
  * only `settlePaper` does.
  */
 export async function preparationSheet(actor: Actor, id: string) {
-  authorize(actor, "theatre:read");
+  authorize(actor, "theatre:paper");
   mustBeIds(id);
   const op = await db.operation.findFirst({
     where: { id: z.string().parse(id), patient: { deletedAt: null } },
@@ -648,20 +648,39 @@ const paperInput = z.object({ how: z.enum(["sheet", "told"]), seen: z.string().m
 /**
  * After a printed sheet went out of date: the patient now has the current one, or was told that the old one no longer holds. Only this clears the note.
  * "The patient has the new sheet" is said from that sheet, and carries the words and the plan it showed: if either has changed since, it is not the current one.
+ * After an operation is called off, "told" also answers the reminder that a sheet may be with the patient.
  */
 export async function settlePaper(actor: Actor, id: string, raw: unknown) {
-  authorize(actor, "theatre:manage");
+  authorize(actor, "theatre:paper");
   mustBeIds(id);
   const { how, seen, planned } = paperInput.parse(raw);
   const op = await operationOf(actor, id);
   // "told" answers a paper that is out of date. "This sheet" is also said when no paper counts any more (a colleague said "told" while it was open): it is out from now on
-  if (!canPrepare(op) || (how === "told" ? !paperOld(op) : !!op.preparationPrintedAt && !paperOld(op))) throw new AppError("No printed sheet of this operation is marked as out of date.", 409);
+  const calledOff = op.status === "CANCELLED";
+  if (calledOff ? how !== "told" || !op.preparationPrintedAt : !canPrepare(op) || (how === "told" ? !paperOld(op) : !!op.preparationPrintedAt && !paperOld(op))) throw new AppError("No printed sheet of this operation is marked as out of date.", 409);
   if (how === "sheet" && (!op.preparation || preparationStale(op))) throw new AppError("There is no sheet to hand over: the instructions are not written for the planned time. Save them first, then print.", 409);
   if (how === "sheet" && ((op.preparationAt?.toISOString() ?? "") !== seen || plannedAs(op) !== planned)) throw new AppError("The instructions or the plan changed after this sheet was opened, so it is not the current one. Open the sheet again and hand that one over.", 409);
   // a new sheet is out from now on, so a later change is flagged again; a patient who was told holds no paper that counts
-  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data: { preparationPrintedAt: how === "sheet" ? stampPast(op.preparationAt) : null } });
+  const { count } = await db.operation.updateMany({ where: { id: op.id, status: op.status, start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data: { preparationPrintedAt: how === "sheet" ? stampPast(op.preparationAt) : null } });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
-  await audit(actor, { type: "update", action: "theatre.preparation.paper", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: how === "sheet" ? "new sheet handed over" : "patient told" });
+  await audit(actor, { type: "update", action: "theatre.preparation.paper", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: how === "sheet" ? "new sheet handed over" : calledOff ? "patient told it is called off" : "patient told" });
+}
+
+/**
+ * For whoever hands papers over without opening the chart (the front desk): this patient's operations that have a sheet to hand over, or a paper that is
+ * out of date or belongs to an operation since called off. When, where and what to do about the paper; not what is being done, and none of the words.
+ */
+export async function papersOf(actor: Actor, patientId: string) {
+  authorize(actor, "theatre:paper");
+  mustBeIds(patientId);
+  const id = z.string().parse(patientId);
+  if ((await closedRecords(actor, [id])).has(id)) return { closed: true, rows: [] }; // not even whether an operation is planned
+  const ops = await db.operation.findMany({
+    where: { patientId: id, patient: { deletedAt: null }, OR: [{ status: "BOOKED", start: { gte: dayRange(undefined).from }, preparation: { not: null } }, { status: { in: ["BOOKED", "CANCELLED"] }, preparationPrintedAt: { not: null } }] },
+    orderBy: { start: "asc" }, take: 20, select: { ...OP, theatre: { select: { name: true } } },
+  });
+  if (ops.length) await audit(actor, { type: "read", action: "theatre.papers.view", resourceType: "Patient", resourceId: id, patientId: id });
+  return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o), paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt })) };
 }
 
 /**

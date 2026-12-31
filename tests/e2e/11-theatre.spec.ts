@@ -332,6 +332,19 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await paper.getByRole("link", { name: "+ हिन्दी" }).click();
   await expect(paper.getByRole("article")).toContainText("अपने ऑपरेशन की तैयारी कैसे करें");
   await expect(paper.getByRole("article")).toContainText("Come to the ward at 14:00.");
+  // Version 1.31: the front desk, which does not open the chart, hands the same sheet over: it is shown when and where, not what is being done
+  const front = await as(browser, "frontdesk");
+  await front.goto(new URL(doctor.url()).pathname);
+  const papers = front.getByRole("region", { name: "Sheets on how to prepare for an operation" });
+  await expect(papers).toContainText(/Planned start in theatre: .* · Theatre 1/);
+  await expect(front.getByRole("main")).not.toContainText("Fixation of a fractured ankle");
+  await front.screenshot({ path: "test-results/evidence/desk-papers.png", fullPage: true });
+  expect(await quality(front)).toEqual({ serious: [], overflow: 0 });
+  await papers.getByRole("link", { name: /Print the sheet on how to prepare/ }).click();
+  await expect(front.getByRole("article", { name: "How to prepare for your operation" })).toContainText("Come to the ward at 14:00.");
+  await expect(front.getByRole("link", { name: "← Back to the patient" })).toBeVisible();
+  await expect(front.getByRole("button", { name: "The patient has this sheet" }), "the paper that is out is this one").toHaveCount(0);
+  await front.context().close();
   // the words change after the paper: the chart says a paper is out of date, opening the new sheet does not clear that, saying the patient has it does
   await box.fill("Come to the ward at 14:00.\nNothing to eat after 08:00.\nBring your medicines.");
   await savePrep.click();
