@@ -702,6 +702,19 @@ Two independent reads: a security read of the first commit, then a second reader
 - **Found sound:** the page offers a sheet only where `preparationSheet` would make one; the window is today and fourteen days and holds across a clock change; the source-reading rules for server functions are met.
 - Not read by anyone independent: the changes made after the second reader.
 
+### Fortieth review, version 1.35.0
+
+Two independent reads: a security read of the feature, then a second reader on the fixes. Neither ran the tests.
+
+- **What changed.** One new write by the patient, `confirmPreparationRead`: `mustBeIds`, `ownPatientId`, the operation looked up by its id and the patient's own id together, booked, with words that are not for another time, and the stamp of the words as the page showed them. A guarded `updateMany` sets `Operation.preparationReadAt`; the audit entry is `portal.preparation.read`. `prepNeeds` treats a patient as reached only by that mark or a sheet handed over.
+- **Critical, high:** none.
+- **Medium, fixed (first read).** The new note told staff to "ask" a patient who had signed in. An answer by phone cannot be recorded, so the row would stay, and the only staff exit was to say a sheet was handed over. The note now sends them to the button or the sheet.
+- **Medium, fixed (second read).** My fix cleared the mark on every move. The move form is also how the length is changed, so a change of length wiped a true confirmation with no sign to the patient. Only a new time or theatre clears it now.
+- **Low, fixed.** The mark was selected into the printed sheet's data, which the front desk can call, though nothing showed it. A move away and back brought an ignored mark back.
+- **Found sound:** another patient's operation and an unknown id answer the same 404, and 409 only for the patient's own, so there is no oracle; staff get 403; a saved word always changes its stamp, so a confirmation cannot survive a save made in the same instant; the mark is not in the export, on the printed sheet or in the desk's lists, and is blank for a closed record; a confirmed death cancels the operation, and the mark shows only while it is booked.
+- **Accepted.** Between a death being recorded and confirmed the portal account still works, as before this change. A still-booked operation of a past day would be accepted by the server; the page never offers it. Two tabs pressing at once give the second a refusal that asks to read again.
+- Not read by anyone independent: the change made after the second reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.
