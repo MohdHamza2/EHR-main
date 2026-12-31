@@ -765,13 +765,13 @@ export async function ownComingOperations(actor: Actor) {
   const ops = await db.operation.findMany({
     where: { patientId, patient: { deletedAt: null }, start: { gte: dayRange(undefined).from }, OR: [{ status: "BOOKED" }, { status: "CANCELLED", signInAt: null, bookedInError: false }] }, // a booking that was itself a mistake was never the patient's plan
     orderBy: { start: "asc" }, take: 20,
-    select: { id: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistName: true, start: true, status: true, cancelledAt: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationReadAt: true, theatre: { select: { name: true } } },
+    select: { id: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistName: true, start: true, status: true, cancelledAt: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationReadAt: true, preparationReadByName: true, theatre: { select: { name: true } } },
   });
   if (ops.length) await audit(actor, { type: "read", action: "portal.operations.view", resourceType: "Operation", patientId });
   // how to prepare, in the clinic's words, for one still booked; when the operation has moved since: the start it was written for, if that changed, and whether the theatre did
-  return ops.map(({ theatre, theatreId, preparation, preparationAt, preparationFor, preparationTheatreId, preparationReadAt, ...o }) => {
+  return ops.map(({ theatre, theatreId, preparation, preparationAt, preparationFor, preparationTheatreId, preparationReadAt, preparationReadByName, ...o }) => {
     const told = o.status === "BOOKED" && !!preparation, moved = told && preparationStale({ preparation, preparationFor, preparationTheatreId, start: o.start, theatreId });
-    return { ...o, theatre: theatre.name, preparation: told ? preparation : null, preparationAt: told ? preparationAt : null, preparationReadAt: told && !moved ? preparationReadAt : null, preparationMoved: moved, preparationFor: moved && preparationFor?.getTime() !== o.start.getTime() ? preparationFor : null, preparationElsewhere: moved && preparationTheatreId !== theatreId };
+    return { ...o, theatre: theatre.name, preparation: told ? preparation : null, preparationAt: told ? preparationAt : null, preparationReadAt: told && !moved ? preparationReadAt : null, preparationReadByStaff: told && !moved && !!preparationReadByName, preparationMoved: moved, preparationFor: moved && preparationFor?.getTime() !== o.start.getTime() ? preparationFor : null, preparationElsewhere: moved && preparationTheatreId !== theatreId };
   });
 }
 
@@ -783,16 +783,18 @@ export async function recordPreparationSaid(actor: Actor, id: string, raw: unkno
   authorize(actor, "theatre:paper");
   mustBeIds(id);
   const { how, seen } = z.object({ how: z.enum(["said", "mistake"]), seen: z.string().max(40) }).parse(raw);
+  if (how === "mistake") authorize(actor, "theatre:manage"); // a mistake shows on the chart, which the front desk does not open
   const op = await operationOf(actor, id);
   const plan = { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt };
   if (how === "mistake") {
     // the record the page showed, once: pressed again from a page loaded before, it would take back what a colleague recorded since
-    const at = new Date(Number(seen));
-    const { count } = Number.isNaN(at.getTime()) ? { count: 0 } : await db.operation.updateMany({ where: { ...plan, preparationReadAt: at, preparationReadByName: { not: null } }, data: UNREAD });
+    const { count } = !/^\d{1,14}$/.test(seen) ? { count: 0 } : await db.operation.updateMany({ where: { ...plan, preparationReadAt: new Date(Number(seen)), preparationReadByName: { not: null } }, data: UNREAD });
     if (!count) throw new AppError("There is nothing recorded by staff to take back here, or it changed since this page was loaded. Reload to see how it stands.", 409);
   } else {
     if (!canPrepare(op) || !op.preparation || preparationStale(op) || op.preparationAt?.toISOString() !== seen) throw new AppError("These instructions, or the plan they were written for, changed after this page was loaded. Reload, and ask the patient about the instructions as they are now.", 409);
-    const { count } = await db.operation.updateMany({ where: { ...plan, preparationReadAt: null }, data: { preparationReadAt: new Date(), preparationReadByName: actor.name } });
+    if (dayOf(op.start) < dayOf(new Date())) throw new AppError("This operation was planned for a day that has passed. Move it or call it off first.", 409);
+    // and not of a patient recorded as having died, whom the list no longer shows either
+    const { count } = await db.operation.updateMany({ where: { ...plan, preparationReadAt: null, patient: { deceasedBoolean: false } }, data: { preparationReadAt: new Date(), preparationReadByName: actor.name } });
     if (!count) throw new AppError("This is already recorded, or the operation changed while you were working. Reload to see how it stands.", 409);
   }
   await audit(actor, { type: "update", action: "theatre.preparation.said", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: how === "said" ? "the patient said they have the instructions" : "taken back" });

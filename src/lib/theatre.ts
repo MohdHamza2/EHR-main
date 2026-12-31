@@ -141,12 +141,12 @@ export const PREP_NEEDS = {
   NONE: "No instructions are written yet.",
   STALE: "The time or the theatre changed after the instructions were written: the theatre team must check them and save them again.",
   PAPER: "A printed sheet may be out of date: see the note on the patient's page.",
-  NOT_GIVEN: "The patient has not signed in to the portal since the instructions were written and nobody has said a sheet was handed over: hand over the printed sheet, or go through the instructions with them and record that they confirmed.",
-  UNCONFIRMED: "The patient has signed in to the portal since the instructions were written but has not said that they have read them: ask them and record that they confirmed, or hand over the printed sheet.",
+  NOT_GIVEN: "The patient has not signed in to the portal since the instructions were written and nobody has said a sheet was handed over: hand over the printed sheet, or go through the instructions with them and record that they have them.",
+  UNCONFIRMED: "The patient has signed in to the portal since the instructions were written but has not said that they have read them: ask them and, if they have, record it; or hand over the printed sheet.",
 } as const;
 export type PrepNeed = keyof typeof PREP_NEEDS;
 /** Asked before staff record the patient's word: it stands for the patient's own "I have read this". */
-export const SAID_ASK = "Record that the patient told you, by phone or in person, that they have these instructions as they are written now? Say it only if they have read them, or you went through them together, and they understood.";
+export const saidAsk = (who = "the patient") => `Record that ${who} told you, by phone or in person, that they have these instructions as they are written now? Record it only if they have read them, or you went through them together, and they understood.`;
 /** A need that the patient's word, given to staff, settles. */
 export const saidSettles = (needs: readonly PrepNeed[]) => needs.some((n) => n === "NOT_GIVEN" || n === "UNCONFIRMED");
 /**

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth/session";
 import { formatDate } from "@/lib/utils";
-import { PREP_NEEDS, SAID_ASK, saidSettles } from "@/lib/theatre";
+import { PREP_NEEDS, saidAsk, saidSettles } from "@/lib/theatre";
 import { ActionButton } from "@/components/action-form";
 import { preparationSaidOnListAction } from "@/app/actions";
 import { Empty } from "@/components/tone";
@@ -32,7 +32,7 @@ export default async function PreparationListPage() {
                   <span className="block">{o.closed ? "Something is missing. This record is not open to you without a reason: open the chart to see what." : o.needs.map((n) => PREP_NEEDS[n]).join(" ")}</span>
                 </span>
                 <span className="flex flex-wrap items-center gap-3">
-                  {saidSettles(o.needs) && <ActionButton action={preparationSaidOnListAction.bind(null, o.id, o.seen)} confirm={SAID_ASK}>The patient confirmed, by phone or in person<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></ActionButton>}
+                  {saidSettles(o.needs) && <ActionButton action={preparationSaidOnListAction.bind(null, o.id, o.seen)} confirm={saidAsk(`${o.patient.firstName} ${o.patient.lastName} (${o.patient.mrn}, operation on ${formatDate(o.start, "EEE d MMM")})`)}>The patient says they have the instructions<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></ActionButton>}
                   {o.printable && <Link href={`/theatre/operation/${o.id}/preparation`} className={link}>Sheet to print<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></Link>}
                   <Link href={team ? `/patients/${o.patientId}?tab=care#ops` : `/patients/${o.patientId}`} className={link}>{o.closed ? "Open chart, with a reason" : team ? "Open chart" : "Open patient"}<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></Link>
                 </span>

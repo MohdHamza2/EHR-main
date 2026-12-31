@@ -61,7 +61,7 @@ export default async function PortalAppointments() {
                     <p className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">{o.preparation}</p>
                     <p className="hint">Written by the clinic{o.preparationAt ? ` on ${formatDateTime(o.preparationAt)}` : ""}. If anything is unclear, or you cannot do what it says, send the clinic a message or call.</p>
                     {!o.preparationMoved && (o.preparationReadAt
-                      ? <p className="hint">You told the clinic on {formatDateTime(o.preparationReadAt)} that you have read this.</p>
+                      ? <p className="hint">{o.preparationReadByStaff ? `The clinic recorded on ${formatDateTime(o.preparationReadAt)} that you told them you have these instructions. If that is not right, send the clinic a message or call.` : `You told the clinic on ${formatDateTime(o.preparationReadAt)} that you have read this.`}</p>
                       : <div className="flex flex-wrap items-center gap-2"><ActionButton action={confirmPreparationReadAction.bind(null, o.id, o.preparationAt?.toISOString() ?? "")}>I have read this<span className="sr-only">: how to prepare for {o.procedure}</span></ActionButton><span className="hint">This tells the clinic that the instructions have reached you.</span></div>)}
                   </div>
                 ) : <p className="hint">The clinic has not written here how to prepare. It tells you when to come and what to do before; if nobody has, send a message or call.</p>)}
