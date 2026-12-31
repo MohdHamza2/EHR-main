@@ -1585,6 +1585,7 @@ model Operation {
   preparationAt     DateTime?
   preparationByName String?
   preparationFor    DateTime? // the planned start it was written for: after a move it is shown as written for an earlier time
+  preparationTheatreId String? // and the theatre it was written for
 
   opNote OperationNote? // "note" above is the booking remark
   anaesthetic AnaestheticRecord?

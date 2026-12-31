@@ -597,10 +597,10 @@ async function CareTab({ chart, actor }: TabProps) {
                   {(o.preparation || (book && o.canPrepare)) && (
                     <div className="w-full space-y-2 rounded-md border p-3" role="group" aria-label={`How to prepare, ${o.procedure}`}>
                       <p className="font-medium">How the patient should prepare {o.canPrepare && (!o.preparation ? <Pill tone="slate">nothing written</Pill> : o.prepStale ? <Pill tone="amber">written before it was moved</Pill> : <Pill tone="green">for the portal</Pill>)}</p>
-                      {o.preparation && <p className="hint">Written by {o.preparationByName} on {o.preparationAt ? formatDateTime(o.preparationAt) : "an unknown day"}{o.prepStale ? `, ${o.preparationFor ? `for a start of ${formatDateTime(o.preparationFor)}` : "for another theatre"}. The operation has been moved since, and the patient sees these with a warning: read them again and save, also if nothing needs changing` : ""}.</p>}
+                      {o.preparation && <p className="hint">Written by {o.preparationByName} on {o.preparationAt ? formatDateTime(o.preparationAt) : "an unknown day"}{o.prepStale ? `, for ${[o.preparationFor?.getTime() !== o.start.getTime() && (o.preparationFor ? `a start of ${formatDateTime(o.preparationFor)}` : "an earlier plan"), o.preparationTheatreId !== o.theatreId && "another theatre"].filter(Boolean).join(" in ")}. The operation has been moved since, and the patient sees these with a warning: read them again and save, also if nothing needs changing` : ""}.</p>}
                       {book && o.canPrepare ? (
                         <PreparationForm save={act.setPreparationAction.bind(null, chart.id, o.id)} id={o.id} words={o.preparation ?? ""} seen={o.preparationAt?.toISOString() ?? ""} planned={plannedAs(o)} />
-                      ) : <p className="whitespace-pre-wrap break-words">{o.preparation}</p>}
+                      ) : <p className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">{o.preparation}</p>}
                     </div>
                   )}
                   {(o.counts.length > 0 || o.implants.length > 0) && <div className="w-full space-y-2"><CountSheet op={o} who={o.procedure} manage={false} /><ImplantList op={o} who={o.procedure} manage={false} /><p className="hint">Counts and implants are entered and corrected on the theatre list of the day.</p></div>}

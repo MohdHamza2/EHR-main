@@ -14,11 +14,13 @@ describe("the three pauses of an operation", () => {
   });
   it("lets the patient be told how to prepare while the operation is to come, and knows words written for another time", () => {
     expect(["BOOKED", "IN_THEATRE", "DONE", "CANCELLED"].filter((status) => canPrepare({ status }))).toEqual(["BOOKED"]);
-    const words = { preparation: "Come at 7", preparationFor: at(9), start: at(9) };
+    const words = { preparation: "Come at 7", preparationFor: at(9), preparationTheatreId: "t1", start: at(9), theatreId: "t1" };
     expect(preparationStale(words)).toBe(false);
     expect(preparationStale({ ...words, start: at(9, 1) }), "moved by a minute").toBe(true);
+    expect(preparationStale({ ...words, theatreId: "t2" }), "another theatre at the same time").toBe(true);
     expect(preparationStale({ ...words, preparationFor: null }), "no record of the time they were written for: not vouched for").toBe(true);
-    expect(preparationStale({ preparation: null, preparationFor: null, start: at(9) }), "nothing written is not out of date").toBe(false);
+    expect(preparationStale({ ...words, preparationTheatreId: null }), "nor of the theatre").toBe(true);
+    expect(preparationStale({ ...words, preparation: null, start: at(10), theatreId: "t2" }), "nothing written is not out of date").toBe(false);
     const shown = plannedAs({ start: at(9), theatreId: "t1" });
     expect([plannedAs({ start: at(9, 1), theatreId: "t1" }), plannedAs({ start: at(9), theatreId: "t2" })].includes(shown), "another time or another theatre is another plan").toBe(false);
   });

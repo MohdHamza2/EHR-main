@@ -143,7 +143,7 @@ export async function bookOperation(actor: Actor, patientId: string, raw: unknow
   return row;
 }
 
-const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true } as const;
+const OP = { id: true, patientId: true, theatreId: true, surgeonId: true, anaesthetistId: true, anaesthetistById: true, start: true, minutes: true, status: true, signInAt: true, timeOutAt: true, signOutAt: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, preparationTheatreId: true } as const;
 /** The operation, after the check that this person may open the patient's chart. Every change below starts with it. */
 async function operationOf(actor: Actor, id: string) {
   const op = await db.operation.findFirst({ where: { id: z.string().parse(id), patient: { deletedAt: null } }, select: OP });
@@ -161,7 +161,7 @@ export async function moveOperation(actor: Actor, id: string, raw: unknown) {
   if (!canMove(op)) throw new AppError("Only an operation that has not started can be moved.", 409);
   assertTime(i.start);
   const theatre = await reserve({ ...i, patientId: op.patientId, surgeonId: op.surgeonId }, op.id, async (tx, theatre) => {
-    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes, ...(i.theatreId !== op.theatreId ? { preparationFor: null } : {}) } }); // another theatre: how to prepare was not written for it either, whatever the time
+    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes } });
     if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
     return theatre;
   });
@@ -219,8 +219,8 @@ export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
   await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: mistake ? "booked by mistake" : undefined });
 }
 
-// control characters, zero-width spaces and the marks that reorder text on screen (a time could read backwards); the joiners Indian scripts need are kept
-const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B\u2060\uFEFF\u202A-\u202E\u2066-\u2069]/g;
+// control characters, zero-width spaces, letters that draw nothing, and the marks that force an order on screen (a time could read backwards); the joiners Indian scripts need and the plain direction marks are kept
+const UNSEEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B\u2060\uFEFF\u202A-\u202E\u2066-\u2069\u115F\u1160\u3164\uFFA0]/g;
 const prepInput = z.object({
   // every field is required: a call that leaves the words out is not a request to remove them
   preparation: z.string().max(4000).transform((v) => v.replace(/\r\n?/g, "\n").replace(UNSEEN, "").trim()).pipe(z.string().max(2000, "Keep the instructions under 2,000 characters").refine((v) => !v || /[\p{L}\p{N}]/u.test(v), "Write the instructions in words")),
@@ -247,9 +247,9 @@ export async function setPreparation(actor: Actor, id: string, raw: unknown) {
   if ((op.preparationAt?.toISOString() ?? "") !== seen) throw new AppError(`${op.preparationByName ?? "A colleague"} changed these instructions after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);
   const stale = preparationStale(op);
   if (preparation === (op.preparation ?? "") && !stale) return seen; // nothing to change
-  const data = preparation ? { preparation, preparationAt: new Date(), preparationByName: actor.name, preparationFor: op.start } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null };
+  const data = preparation ? { preparation, preparationAt: new Date(), preparationByName: actor.name, preparationFor: op.start, preparationTheatreId: op.theatreId } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null };
   // and only if nothing changed between that reading and this write
-  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, preparationAt: op.preparationAt }, data });
+  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt }, data });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
   // what was done, never the words: they are on the operation, and the trail is read by people who may not open the chart
   await audit(actor, { type: op.preparation ? "update" : "create", action: "theatre.operation.preparation", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: !preparation ? "removed" : !op.preparation ? "written" : preparation === op.preparation ? "kept for the new time" : "changed" });
@@ -432,12 +432,12 @@ export async function implantRegister(actor: Actor, raw: unknown) {
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
 // shortcut: the "booked by mistake" tick cannot be changed once the operation is cancelled; staff see it on the list and the chart. Add a correction step if clinics tick it wrongly.
-const ROW = { bookedInError: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } }, counts: { orderBy: { at: "asc" }, select: COUNT }, implants: { orderBy: { at: "asc" }, select: IMPLANT } } as const;
+const ROW = { bookedInError: true, preparation: true, preparationAt: true, preparationByName: true, preparationFor: true, preparationTheatreId: true, id: true, patientId: true, theatreId: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistId: true, anaesthetistName: true, start: true, minutes: true, note: true, status: true, bookedByName: true, signInAt: true, signInByName: true, timeOutAt: true, timeOutByName: true, signOutAt: true, signOutByName: true, cancelledAt: true, cancelledByName: true, cancelReason: true, opNote: { select: { signedAt: true } }, anaesthetic: { select: { signedAt: true } }, counts: { orderBy: { at: "asc" }, select: COUNT }, implants: { orderBy: { at: "asc" }, select: IMPLANT } } as const;
 type Row = Prisma.OperationGetPayload<{ select: typeof ROW }>;
 const shown = ({ opNote, anaesthetic, counts, implants, ...o }: Row, closed: boolean) => ({
   ...o, closed, canCount: canCount(o), canImplant: canImplant(o), count: countState(closed ? [] : counts), counts: closed ? [] : counts, implants: closed ? [] : implants.map((m) => ({ ...m, expired: implantExpired(m.expiresOn, o.signInAt ?? o.start) })), next: nextStep(o), canCancel: canCancel(o), canPrepare: canPrepare(o), prepStale: !closed && preparationStale(o), canMove: canMove(o), canName: canNameAnaesthetist(o), end: endOf(o), noteState: noteState(o, opNote), recordState: recordState(o, anaesthetic),
   // a record this person may not open without a reason: who is on the list and when, not what is being done
-  ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null, bookedInError: false, preparation: null, preparationAt: null, preparationByName: null, preparationFor: null } : {}),
+  ...(closed ? { procedure: NOT_SHOWN, side: null, anaesthesia: null, note: null, cancelReason: null, bookedInError: false, preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null } : {}),
 });
 
 /** One day's list, theatre by theatre, in the order the operations are planned. */
@@ -653,13 +653,13 @@ export async function ownComingOperations(actor: Actor) {
   const ops = await db.operation.findMany({
     where: { patientId, patient: { deletedAt: null }, start: { gte: dayRange(undefined).from }, OR: [{ status: "BOOKED" }, { status: "CANCELLED", signInAt: null, bookedInError: false }] }, // a booking that was itself a mistake was never the patient's plan
     orderBy: { start: "asc" }, take: 20,
-    select: { id: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistName: true, start: true, status: true, cancelledAt: true, preparation: true, preparationAt: true, preparationFor: true, theatre: { select: { name: true } } },
+    select: { id: true, procedure: true, side: true, anaesthesia: true, surgeonName: true, anaesthetistName: true, start: true, status: true, cancelledAt: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, theatre: { select: { name: true } } },
   });
   if (ops.length) await audit(actor, { type: "read", action: "portal.operations.view", resourceType: "Operation", patientId });
-  // how to prepare, in the clinic's words, for one still booked; with the time it was written for when the operation has moved since
-  return ops.map(({ theatre, preparation, preparationAt, preparationFor, ...o }) => {
-    const told = o.status === "BOOKED" && !!preparation, moved = told && preparationStale({ preparation, preparationFor, start: o.start });
-    return { ...o, theatre: theatre.name, preparation: told ? preparation : null, preparationAt: told ? preparationAt : null, preparationMoved: moved, preparationFor: moved ? preparationFor : null };
+  // how to prepare, in the clinic's words, for one still booked; when the operation has moved since: the start it was written for, if that changed, and whether the theatre did
+  return ops.map(({ theatre, theatreId, preparation, preparationAt, preparationFor, preparationTheatreId, ...o }) => {
+    const told = o.status === "BOOKED" && !!preparation, moved = told && preparationStale({ preparation, preparationFor, preparationTheatreId, start: o.start, theatreId });
+    return { ...o, theatre: theatre.name, preparation: told ? preparation : null, preparationAt: told ? preparationAt : null, preparationMoved: moved, preparationFor: moved && preparationFor?.getTime() !== o.start.getTime() ? preparationFor : null, preparationElsewhere: moved && preparationTheatreId !== theatreId };
   });
 }
 

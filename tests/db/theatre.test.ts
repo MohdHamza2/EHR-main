@@ -1,5 +1,6 @@
 // Operating theatre lists against a real database: who may set up, book and run a list, what clashes, the three pauses in order, and what a closed record shows.
 import { beforeAll, describe, expect, it } from "vitest";
+import { ZodError } from "zod";
 import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
 import { dayOf } from "@/lib/death";
@@ -277,9 +278,10 @@ describe("the patient's own coming operations", () => {
     // refused: too long, nothing a person can read, the words left out, something that is not text, a form that does not say what it was filled from
     await expect(write(nurse, "x".repeat(2001))).rejects.toThrow(/under 2,000/);
     await expect(write(nurse, "\u200B\u200D \u202E")).rejects.toThrow(/in words/);
-    for (const bad of [undefined, ["Come at 7"], { not: "" }, 7]) await expect(write(nurse, bad), String(bad)).rejects.toThrow();
-    await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 7" })).rejects.toThrow();
-    await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 7", seen: (await page()).seen })).rejects.toThrow();
+    for (const bad of [undefined, ["Come at 7"], { not: "" }, 7]) await expect(write(nurse, bad), String(bad)).rejects.toBeInstanceOf(ZodError);
+    await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 7" })).rejects.toBeInstanceOf(ZodError);
+    await expect(theatre.setPreparation(nurse, op.id, { preparation: "Come at 7", seen: (await page()).seen })).rejects.toBeInstanceOf(ZodError);
+    await expect(theatre.setPreparation(nurse, op.id, await page()), "words left out are not a request to remove them").rejects.toBeInstanceOf(ZodError);
     expect((await row()).preparation).toBe(more);
     // marks that hide in text or reorder it on screen are dropped; the joiner an Indian script needs stays
     await write(nurse, "Come at \u202E7:00\u200B\u0000. क्\u200Dष");
@@ -294,7 +296,7 @@ describe("the patient's own coming operations", () => {
     // moved: the words stay, and the patient and the team are told they were written for the earlier time
     const old = await page(), was = (await row()).start;
     await theatre.moveOperation(nurse, op.id, { theatreId: one, start: local(at(15, 6)), minutes: "60" });
-    expect(await mine()).toMatchObject({ preparation: told, preparationMoved: true, preparationFor: was });
+    expect(await mine()).toMatchObject({ preparation: told, preparationMoved: true, preparationFor: was, preparationElsewhere: false });
     expect(await onChart()).toMatchObject({ prepStale: true, preparationFor: was });
     // a page still showing the old time cannot save new words, nor say the old ones hold: its writer never saw the new time
     await expect(write(doctor, "Come at 14:00", old)).rejects.toThrow(/was moved after you opened this page/);
@@ -304,18 +306,40 @@ describe("the patient's own coming operations", () => {
     await write(nurse, told);
     expect(await mine()).toMatchObject({ preparation: told, preparationMoved: false, preparationFor: null });
     expect(await onChart()).toMatchObject({ prepStale: false, preparationByName: nurse.name });
-    // another theatre at the same time is a move too
-    const here = await page();
-    await theatre.moveOperation(nurse, op.id, { theatreId: two, start: local(at(15, 6)), minutes: "60" });
-    expect(await mine()).toMatchObject({ preparation: told, preparationMoved: true, preparationFor: null });
+    // a colleague's change of theatre commits between this save's reading of the operation and its write:
+    // the save is refused, not written for a place its writer was never shown
+    const here = await page(), second = (await row()).start;
+    let commit!: () => void, begun!: () => void;
+    const held = new Promise<void>((r) => (commit = r)), locked = new Promise<void>((r) => (begun = r));
+    const colleague = db.$transaction(async (tx) => { await tx.operation.update({ where: { id: op.id }, data: { theatreId: two } }); begun(); await held; }, { timeout: 30_000 });
+    await locked;
+    const late = write(doctor, `${told}\nC`, here).then(() => "saved", (e: Error) => e.message);
+    for (let i = 0; ; i++) { // until the save is waiting for the row the colleague holds
+      const [{ n }] = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_locks WHERE NOT granted`;
+      if (Number(n) > 0) break;
+      if (i > 400) { commit(); throw new Error("the save never reached its write"); }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    commit();
+    await colleague;
+    expect(await late).toMatch(/changed while you were working/);
+    // another theatre at the same time is a move too: the patient is told, without naming a time that did not change
+    expect(await mine()).toMatchObject({ preparation: told, preparationMoved: true, preparationFor: null, preparationElsewhere: true });
+    expect(await onChart()).toMatchObject({ prepStale: true });
     await expect(write(doctor, told, here)).rejects.toThrow(/was moved after you opened this page/);
+    // back in the theatre and at the time they were written for: they hold again
+    await theatre.moveOperation(nurse, op.id, { theatreId: one, start: local(second), minutes: "60" });
+    expect(await mine()).toMatchObject({ preparationMoved: false, preparationFor: null, preparationElsewhere: false });
+    // another time and another theatre
+    await theatre.moveOperation(nurse, op.id, { theatreId: two, start: local(at(16, 6)), minutes: "60" });
+    expect(await mine()).toMatchObject({ preparationMoved: true, preparationFor: second, preparationElsewhere: true });
 
     // a restricted record: nothing of the instructions is on the day's list, not even that they are out of date, and changing them asks for a reason first
     await db.patient.update({ where: { id: person.id }, data: { restricted: true } });
     try {
       await expect(write(nurse, "Come at 9")).rejects.toEqual(status(423));
-      const day = await theatre.theatreList(nurse, dayOf(at(15, 6)));
-      expect(day.theatres.flatMap((t) => t.operations).find((o) => o.id === op.id)).toMatchObject({ closed: true, preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, prepStale: false });
+      const day = await theatre.theatreList(nurse, dayOf(at(16, 6)));
+      expect(day.theatres.flatMap((t) => t.operations).find((o) => o.id === op.id)).toMatchObject({ closed: true, preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null, prepStale: false });
       expect(JSON.stringify(day)).not.toContain("Come to the ward");
       expect(await mine(), "the patient still reads their own, with the warning").toMatchObject({ preparation: told, preparationMoved: true });
     } finally { await db.patient.update({ where: { id: person.id }, data: { restricted: false } }); }
@@ -352,7 +376,7 @@ describe("the patient's own coming operations", () => {
       [soon.id, "BOOKED", "Repair of inguinal hernia", "RIGHT", "SPINAL", fourth.name, "Theatre Test 1"],
       [later.id, "BOOKED", "Removal of a skin lesion", "NONE", "LOCAL", fourth.name, "Theatre Test 1"],
     ]);
-    expect(Object.keys(mine[0]).sort(), "no booking remark, no reason, nobody's name but the surgeon's and anaesthetist's").toEqual(["anaesthesia", "anaesthetistName", "cancelledAt", "id", "preparation", "preparationAt", "preparationFor", "preparationMoved", "procedure", "side", "start", "status", "surgeonName", "theatre"]);
+    expect(Object.keys(mine[0]).sort(), "no booking remark, no reason, nobody's name but the surgeon's and anaesthetist's").toEqual(["anaesthesia", "anaesthetistName", "cancelledAt", "id", "preparation", "preparationAt", "preparationElsewhere", "preparationFor", "preparationMoved", "procedure", "side", "start", "status", "surgeonName", "theatre"]);
     expect(await views()).toBe(1);
     expect((await theatre.ownComingOperations(who["asha.verma"])).map((o) => o.id), "another patient sees none of them").not.toContain(soon.id);
 

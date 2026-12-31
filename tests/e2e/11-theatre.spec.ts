@@ -305,9 +305,16 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   // Version 1.29: how to prepare, in the clinic's own words, for the patient to read on the portal
   const prep = ops.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
   await expect(prep).toContainText("nothing written");
-  await prep.getByLabel(/When to come and what to do before/).fill("Come to the ward at 14:00.\nNothing to eat after 08:00.");
-  await prep.getByRole("button", { name: "Save for the patient" }).click();
+  const box = prep.getByLabel(/When to come and what to do before/), savePrep = prep.getByRole("button", { name: "Save for the patient" });
+  await box.fill("Come to the ward at 14:00.");
+  await savePrep.click();
   await expect(prep.getByRole("status")).toContainText("Saved.");
+  // a second save from the same page, without a reload: the form knows the copy it now holds is its own (the patient reads the second line below)
+  await box.fill("Come to the ward at 14:00.\nNothing to eat after 08:00.");
+  await Promise.all([doctor.waitForResponse((r) => r.request().method() === "POST"), savePrep.click()]);
+  await expect(prep.getByRole("status")).toContainText("Saved.");
+  await expect(prep.getByRole("alert")).toHaveCount(0);
+  await expect(prep.getByRole("note")).toHaveCount(0);
   await expect(prep).toContainText("for the portal");
   await expect(prep).toContainText("Written by Dr. Meera Rao");
   await doctor.screenshot({ path: "test-results/evidence/operation-preparation.png", fullPage: true });
@@ -322,9 +329,8 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(fixation).toContainText("written before this operation was moved");
   await tab.close();
   // this tab was filled for the old time: it cannot save, and what was typed stays in the box
-  const box = prep.getByLabel(/When to come and what to do before/);
   await box.fill("Come to the ward at 14:30.");
-  await prep.getByRole("button", { name: "Save for the patient" }).click();
+  await savePrep.click();
   await expect(prep.getByRole("alert")).toContainText("was moved after you opened this page");
   await expect(box).toHaveValue("Come to the ward at 14:30.");
   // Version 1.25: two more bookings, one called off for a reason and one that was a mistake
@@ -337,6 +343,8 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
     await ops.getByRole("button", { name: "Book operation" }).click();
     await expect(ops.getByText(procedure)).toBeVisible();
   }
+  // the page has refreshed with the new time under a box filled for the old one, and says so
+  await expect(prep.getByRole("note")).toContainText("changed after this box was filled");
   await doctor.goto("/theatre");
   for (const [procedure, mistake] of [["Release of a trigger finger", false], ["Removal of a wrist plate", true]] as const) {
     const booked = doctor.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: procedure });
@@ -364,7 +372,7 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   const how = planned.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
   await expect(how).toContainText("Come to the ward at 14:00.");
   await expect(how).toContainText("Nothing to eat after 08:00.");
-  await expect(how.getByRole("note")).toContainText(/written when the operation was planned for .*If the new start is earlier, you may need to stop eating and drinking, and to come, earlier/);
+  await expect(how.getByRole("note")).toContainText(/written when the operation was planned for .*A time or place in them may now be wrong\. If the operation is now earlier, anything to be done by a certain time may need to be done earlier\./);
   await expect(planned.getByRole("group", { name: /How to prepare/ }), "none for the one called off").toHaveCount(1);
   await expect(planned).not.toContainText("Excision of a lipoma");
   await waiting.screenshot({ path: "test-results/evidence/portal-operation.png", fullPage: true });

@@ -57,8 +57,8 @@ export default async function PortalAppointments() {
                 {o.status === "BOOKED" && (o.preparation ? (
                   <div className="space-y-2 rounded-md border p-3" role="group" aria-label={`How to prepare, ${o.procedure}`}>
                     <p className="font-medium">How to prepare</p>
-                    {o.preparationMoved && <p role="note" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">These instructions were written {o.preparationFor ? `when the operation was planned for ${formatDateTime(o.preparationFor)}` : "before the operation was moved"}. A time or place in them may now be wrong. If the new start is earlier, you may need to stop eating and drinking, and to come, earlier than written here. Send the clinic a message or call before you rely on them.</p>}
-                    <p className="whitespace-pre-wrap break-words">{o.preparation}</p>
+                    {o.preparationMoved && <p role="note" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">These instructions were written when the operation was planned {[o.preparationFor && `for ${formatDateTime(o.preparationFor)}`, o.preparationElsewhere && "in another theatre"].filter(Boolean).join(", ") || "differently"}. A time or place in them may now be wrong.{o.preparationFor ? " If the operation is now earlier, anything to be done by a certain time may need to be done earlier." : ""} Send the clinic a message or call before you rely on them.</p>}
+                    <p className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">{o.preparation}</p>
                     <p className="hint">Written by the clinic{o.preparationAt ? ` on ${formatDateTime(o.preparationAt)}` : ""}. If anything is unclear, or you cannot do what it says, send the clinic a message or call.</p>
                   </div>
                 ) : <p className="hint">The clinic has not written here how to prepare. It tells you when to come and what to do before; if nobody has, send a message or call.</p>)}
