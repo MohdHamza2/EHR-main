@@ -462,6 +462,16 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
 
   const nurse = await as(browser, "nurse");
   await nurse.goto("/theatre");
+  // Version 1.34: while its instructions are for another time, the coming operation is on the preparation list
+  await nurse.getByRole("link", { name: "Preparation list" }).click();
+  await nurse.waitForURL(/\/theatre\/preparation/);
+  const todo = nurse.getByRole("region", { name: /to see to/ }).getByRole("listitem").filter({ hasText: "Fixation of a fractured ankle" });
+  await expect(todo).toContainText("Asha Verma");
+  await expect(todo).toContainText("The time or the theatre changed after the instructions were written");
+  await expect(todo.getByRole("link", { name: /Sheet to print/ }), "no sheet until the words are checked").toHaveCount(0);
+  await nurse.screenshot({ path: "test-results/evidence/preparation-list.png", fullPage: true });
+  expect(await quality(nurse)).toEqual({ serious: [], overflow: 0 });
+  await nurse.goto("/theatre");
   const row = nurse.getByRole("region", { name: "Theatre 1" }).getByRole("listitem").filter({ hasText: "Fixation of a fractured ankle" });
   await row.getByRole("checkbox").check();
   await row.getByRole("button", { name: "Record sign in" }).click();

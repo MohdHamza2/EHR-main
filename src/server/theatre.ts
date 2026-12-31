@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
-import { ANAESTHESIA, canCancel, canPrepare, openedBy, openingsSeen, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
+import { ANAESTHESIA, PREP_AHEAD_DAYS, prepNeeds, canCancel, canPrepare, openedBy, openingsSeen, paperOld, plannedAs, preparationStale, stampPast, canCount, canImplant, canMove, COUNT_KEYS, COUNT_KINDS, countState, countWords, implantExpired, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, endOf, stampAfter, nextStep, noteReady, noteState, overlaps, recordReady, recordState, SIDES, STEPS, STEP_KEYS, type Anaesthesia, type Side } from "@/lib/theatre";
 import { gtinValid, looksLikeBarcode } from "@/lib/udi";
 import { assertChartAccess, closedRecords, NOT_SHOWN } from "./access";
 import { mustBeFlags, mustBeIds } from "@/lib/bound";
@@ -697,6 +697,29 @@ export async function papersOf(actor: Actor, patientId: string) {
   });
   if (ops.length) await audit(actor, { type: "read", action: "theatre.papers.view", resourceType: "Patient", resourceId: id, patientId: id });
   return { closed: false, rows: ops.map((o) => ({ id: o.id, start: o.start, theatre: o.theatre.name, calledOff: o.status === "CANCELLED", printable: canPrepare(o) && !!o.preparation && !preparationStale(o), paperOld: canPrepare(o) && paperOld(o), paperAt: o.preparationPrintedAt, handed: o.preparationHanded, openers: openedBy(o.preparationOpenedBy), token: openingsSeen(o) })) };
+}
+
+/**
+ * Booked operations of the coming days whose patient is not yet known to have how to prepare, the soonest first.
+ * The theatre team sees each one; the front desk only those with words or a paper, as on its patient page, and not what is being done.
+ * A record closed to the reader is left out: counted for the team, who see it on the theatre list anyway, and not even counted for the desk.
+ */
+export async function preparationWorklist(actor: Actor) {
+  authorize(actor, "theatre:paper");
+  const team = can(actor, "theatre:read"), from = dayRange(undefined).from, to = new Date(from);
+  to.setDate(to.getDate() + PREP_AHEAD_DAYS + 1);
+  // shortcut: the first 500 booked operations of the period are read and sorted out here, upgrade to a query on what is missing if a hospital ever books more
+  const ops = await db.operation.findMany({
+    // a patient recorded as having died is not chased, as with reminders: that stops before anyone confirms
+    where: { status: "BOOKED", start: { gte: from, lt: to }, patient: { deletedAt: null, deceasedBoolean: false }, ...(team ? {} : { OR: [{ preparation: { not: null } }, { preparationPrintedAt: { not: null } }] }) },
+    orderBy: { start: "asc" }, take: 500,
+    select: { id: true, patientId: true, procedure: true, start: true, theatreId: true, preparation: true, preparationAt: true, preparationFor: true, preparationTheatreId: true, preparationPrintedAt: true, preparationHanded: true, theatre: { select: { name: true } }, patient: { select: { firstName: true, lastName: true, mrn: true, portalUser: { where: { isActive: true }, take: 1, select: { id: true } } } } },
+  });
+  const closed = await closedRecords(actor, ops.map((o) => o.patientId));
+  const all = ops.map(({ patient: { portalUser, ...patient }, theatre, ...o }) => ({ id: o.id, patientId: o.patientId, patient, start: o.start, theatre: theatre.name, procedure: team ? o.procedure : null, needs: prepNeeds(o, portalUser.length > 0), printable: !!o.preparation && !preparationStale(o) })).filter((r) => r.needs.length);
+  const rows = all.filter((r) => !closed.has(r.patientId));
+  await audit(actor, { type: "read", action: "theatre.preparation.worklist", resourceType: "Operation", detail: `${rows.length} listed` });
+  return { team, days: PREP_AHEAD_DAYS, more: ops.length === 500, hidden: team ? all.length - rows.length : 0, rows };
 }
 
 /**

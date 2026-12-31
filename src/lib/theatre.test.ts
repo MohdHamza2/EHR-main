@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canCount, canImplant, countState, countWords, implantExpired, stampAfter } from "./theatre";
-import { asaLabel, canCancel, canMove, canPrepare, noneAsk, openedBy, openingsSeen, paperNote, paperOld, plannedAs, stampPast, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
+import { asaLabel, prepNeeds, canCancel, canMove, canPrepare, noneAsk, openedBy, openingsSeen, paperNote, paperOld, plannedAs, stampPast, preparationStale, canNameAnaesthetist, canNote, canRecord, canSignRecord, dayRange, needsAnaesthetist, nextStep, noteReady, noteState, overlaps, recordReady, recordState } from "./theatre";
 
 const at = (h: number, m = 0) => new Date(2027, 0, 10, h, m);
 
@@ -164,5 +164,24 @@ describe("a printed sheet of the instructions", () => {
     expect(stampPast(t(9), now).getTime(), "a clock that went back, or another machine's that is ahead").toBe(t(9).getTime() + 1);
     expect(stampPast(t(2), stampPast(t(9), now).getTime()).getTime(), "after both of two stamps").toBe(t(9).getTime() + 1);
     expect(stampPast(t(9), stampPast(t(9), now).getTime()).getTime()).toBe(t(9).getTime() + 1);
+  });
+});
+
+describe("what a coming operation still needs before its patient knows how to prepare", () => {
+  const t = (minute: number) => new Date(2027, 0, 10, 9, minute), start = new Date(2027, 0, 20, 8, 0);
+  const op = (over: object = {}) => ({ preparation: "Come at 7", preparationAt: t(1), preparationFor: start, preparationTheatreId: "one", preparationPrintedAt: null as Date | null, preparationHanded: false, start, theatreId: "one", ...over });
+  it("names each thing missing, and nothing once the words have a way to the patient", () => {
+    expect(prepNeeds(op({ preparation: null, preparationAt: null, preparationFor: null, preparationTheatreId: null }), true)).toEqual(["NONE"]);
+    expect(prepNeeds(op(), true), "the portal shows the words").toEqual([]);
+    expect(prepNeeds(op(), false), "no portal, and no sheet said to be handed over").toEqual(["NOT_GIVEN"]);
+    expect(prepNeeds(op({ preparationPrintedAt: t(2) }), false), "opened is not handed over").toEqual(["NOT_GIVEN"]);
+    expect(prepNeeds(op({ preparationPrintedAt: t(2), preparationHanded: true }), false)).toEqual([]);
+    expect(prepNeeds(op({ preparationPrintedAt: t(0), preparationHanded: true }), true), "the words changed after the sheet, portal or not").toEqual(["PAPER"]);
+    expect(prepNeeds(op({ preparationPrintedAt: t(0) }), false)).toEqual(["PAPER", "NOT_GIVEN"]);
+    // moved: the words are for another time, so there is no sheet to hand over until they are checked
+    expect(prepNeeds(op({ start: new Date(2027, 0, 21, 8, 0) }), false)).toEqual(["STALE"]);
+    expect(prepNeeds(op({ theatreId: "two", preparationPrintedAt: t(2), preparationHanded: true }), true)).toEqual(["STALE", "PAPER"]);
+    // the words were taken away after a sheet went out
+    expect(prepNeeds(op({ preparation: null, preparationPrintedAt: t(2), preparationHanded: true }), true)).toEqual(["NONE", "PAPER"]);
   });
 });

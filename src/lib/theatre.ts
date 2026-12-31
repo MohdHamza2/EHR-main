@@ -135,6 +135,23 @@ export const preparationStale = (op: { preparation: string | null; preparationFo
 /** A sheet opened for printing does not change with the record: it is out of date once the words were changed or removed after it, or the operation has moved since they were written. */
 export const paperOld = (op: { preparation: string | null; preparationAt: Date | null; preparationPrintedAt: Date | null; preparationFor: Date | null; preparationTheatreId: string | null; start: Date; theatreId: string }) =>
   !!op.preparationPrintedAt && (!op.preparation || (op.preparationAt?.getTime() ?? 0) > op.preparationPrintedAt.getTime() || preparationStale(op));
+/** How many days ahead the preparation list looks. The clinic's own choice, not a published standard: long enough to hand a sheet over, short enough to work through. */
+export const PREP_AHEAD_DAYS = 14;
+export const PREP_NEEDS = {
+  NONE: "No instructions are written yet.",
+  STALE: "The time or the theatre changed after the instructions were written: check them and save them again.",
+  PAPER: "A printed sheet may be out of date: see the note on the patient's page.",
+  NOT_GIVEN: "The patient has no portal sign-in and nobody has said a sheet was handed over: print the sheet and hand it over.",
+} as const;
+export type PrepNeed = keyof typeof PREP_NEEDS;
+/**
+ * What a booked operation still lacks before its patient is known to have how to prepare; empty when nothing is known to be missing.
+ * A portal sign-in counts as reached, since the portal shows the words; nothing says they were read.
+ */
+export const prepNeeds = (op: Parameters<typeof paperOld>[0] & { preparationHanded: boolean }, portal: boolean): PrepNeed[] => {
+  const stale = preparationStale(op);
+  return ([[!op.preparation, "NONE"], [stale, "STALE"], [paperOld(op), "PAPER"], [!!op.preparation && !stale && !portal && !op.preparationHanded, "NOT_GIVEN"]] as const).filter(([is]) => is).map(([, need]) => need);
+};
 /** Now, and always after the other stamp it is compared with, whatever the clock did. */
 export const stampPast = (other: Date | null, now = Date.now()) => new Date(Math.max(now, (other?.getTime() ?? 0) + 1));
 /**

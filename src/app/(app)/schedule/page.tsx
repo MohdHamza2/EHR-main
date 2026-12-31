@@ -33,7 +33,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div><h1>Schedule</h1>{write && <p className="hint"><Link href="/schedule/recalls" className="font-medium text-primary hover:underline">Recall list</Link>: patients due a visit with none booked.</p>}</div>
+        <div><h1>Schedule</h1>{write && <p className="hint"><Link href="/schedule/recalls" className="font-medium text-primary hover:underline">Recall list</Link>: patients due a visit with none booked.</p>}{can(actor, "theatre:paper") && <p className="hint"><Link href="/theatre/preparation" className="font-medium text-primary hover:underline">Preparation list</Link>: coming operations whose patient still needs how to prepare.</p>}</div>
         <nav aria-label="Day" className="flex flex-wrap items-center gap-3 text-sm">
           <Link href={`/schedule?day=${shift(day, -1)}`} className="font-medium text-primary hover:underline">← Previous</Link>
           <span className="font-medium">{formatDate(`${day}T12:00:00`, "EEEE d MMMM yyyy")}</span>
