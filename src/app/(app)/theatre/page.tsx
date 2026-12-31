@@ -3,7 +3,7 @@ import { authorize, can, requireUser } from "@/lib/auth/session";
 import { formatDate, formatDateTime, formatTime } from "@/lib/utils";
 import { ActionButton, ActionForm } from "@/components/action-form";
 import { Callout, Empty, Pill, type Tone } from "@/components/tone";
-import { cancelOperationAction, paperNoneOnListAction, paperToldOnListAction, createTheatreAction, moveOperationAction, operationStepAction, setAnaesthetistAction, setTheatreActiveAction } from "@/app/actions";
+import { cancelOperationAction, paperMistakeOnListAction, paperNoneOnListAction, paperToldOnListAction, createTheatreAction, moveOperationAction, operationStepAction, setAnaesthetistAction, setTheatreActiveAction } from "@/app/actions";
 import { ANAESTHESIA, OP_STATUS, SIDES, SIGN_OUT_DIFFERS, STEPS, type Anaesthesia, type Side, needsAnaesthetist, noneAsk, paperNote } from "@/lib/theatre";
 import { CountSheet, ImplantList } from "@/components/chart/theatre-sheet";
 import { surgeonChoices, theatreList, theatres } from "@/server/theatre";
@@ -91,6 +91,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
                       {o.status === "CANCELLED" && <p className="hint break-words">Cancelled {formatDateTime(o.cancelledAt)} by {o.cancelledByName}{o.cancelReason ? `: ${o.cancelReason}` : ""}{o.bookedInError ? " · booked by mistake, not shown to the patient" : ""}{o.preparationPrintedAt ? ` · ${paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), true, undefined, o.paperOpeners)}` : ""}</p>}
                       {o.status === "CANCELLED" && o.preparationPrintedAt && manage && <ActionButton action={paperToldOnListAction.bind(null, o.id)} confirm="Record that the patient was told? This cannot be undone.">The patient was told<span className="sr-only">: {o.patient.firstName} {o.patient.lastName}, the operation is called off</span></ActionButton>}
                       {o.status === "CANCELLED" && o.preparationPrintedAt && !o.preparationHanded && manage && <ActionButton action={paperNoneOnListAction.bind(null, o.id, o.paperToken)} confirm={noneAsk(o.paperOpeners)}>No sheet was handed over<span className="sr-only">: {o.patient.firstName} {o.patient.lastName}</span></ActionButton>}
+                      {o.status === "CANCELLED" && o.preparationHanded && manage && <ActionButton action={paperMistakeOnListAction.bind(null, o.id)} confirm="Record that 'The patient has this sheet' was pressed by mistake? The sheet will then read as opened, not as handed over.">Hand-over recorded by mistake<span className="sr-only">: {o.patient.firstName} {o.patient.lastName}</span></ActionButton>}
                       {!o.closed && <><CountSheet op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /><ImplantList op={o} who={`${o.patient.firstName} ${o.patient.lastName}`} manage={manage} /></>}
                       {o.closed ? (o.next && <p className="text-sm"><Link href={`/patients/${o.patient.id}`} className={link}>Open chart, with a reason</Link></p>) : manage && (
                         <div className="no-print space-y-2">

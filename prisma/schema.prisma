@@ -1588,6 +1588,7 @@ model Operation {
   preparationTheatreId String? // and the theatre it was written for
   preparationPrintedAt DateTime? // when the sheet for a patient without the portal was last opened for printing: paper does not change with the record
   preparationHanded    Boolean   @default(false) // someone said the patient has that sheet; until then it was only opened, and may or may not have been given
+    preparationOpenedBy  String[]  @default([]) // the name of whoever opened that sheet, once for each opening since the note about it was last answered: who to ask, and how many openings
 
   opNote OperationNote? // "note" above is the booking remark
   anaesthetic AnaestheticRecord?
