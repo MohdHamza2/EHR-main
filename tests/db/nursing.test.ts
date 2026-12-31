@@ -332,19 +332,27 @@ describe("outside results in another unit", () => {
       "OBX|3|NM|26465-5^WBC^LN||8000|/uL|0-5||||F|||20261223083000", // the same name under a code that is not this record's blood count
       "OBX|4|NM|FLUIDWBC^WBC^L||8|/uL|0-5||||F|||20261223083000", // and under the laboratory's own code: nothing says which sample
       "OBX|5|NM|14682-9^Creatinine^LN||168|umol/L|62-106||||F|||20261223083000", // the code a result in moles properly carries
+      "OBX|6|NM|K^Potassium^L||4.2|mEq/L|3.5-5.1||||F|||20261223083000", // only another name for mmol/L: filed as mmol/L would be
+      "OBX|7|NM|6298-4^Potassium^ln||4.4|mmol/L|||||F|||20261223083000", // another code in this record's unit: filed, and said
+      "OBX|8|NM|2161-8^Creatinine^LN||8.8|mmol/L|||||F|||20261223083000", // another code and a unit that is not converted at all
     ].join("\r");
     const r = await importHl7(who.lab, { message: msg });
-    expect(r.imported).toBe(3);
+    expect(r.imported).toBe(5);
     expect(r.skipped.join(" ")).toMatch(/WBC.*26465-5.*not converted/);
     expect(await db.unfiledResult.findMany({ where: { messageId: "UNITCONV2" }, orderBy: { position: "asc" }, select: { testName: true, reason: true } }), "both are on the clinicians' list, with what to do").toEqual([
-      { testName: "WBC", reason: 'reported in "/uL" under the code 26465-5, which is not this record\'s WBC (6690-2), so it is not converted; check with the laboratory which test and sample this is before entering it' },
-      { testName: "WBC", reason: 'reported in "/uL" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory before entering it' },
+      { testName: "WBC", reason: 'reported as 8000 "/uL" under the code 26465-5, which is not this record\'s WBC (6690-2), so it is not converted; check with the laboratory which test and sample this is before entering it' },
+      { testName: "WBC", reason: 'reported as 8 "/uL" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory which test and sample this is before entering it' },
+      { testName: "Creatinine", reason: 'reported as 8.8 "mmol/L", this record uses mg/dL and that unit is not converted; it was sent under the code 2161-8, not this record\'s Creatinine (2160-0), so check with the laboratory which test and sample this is before entering it' },
     ]);
-    const filed = await db.labResult.findMany({ where: { sourceMessageId: "UNITCONV2" }, orderBy: { testName: "asc" } });
+    const filed = await db.labResult.findMany({ where: { sourceMessageId: "UNITCONV2" }, orderBy: [{ testName: "asc" }, { value: "asc" }] });
     expect(filed.map((l) => [l.testName, l.value, l.unit, l.referenceLow, l.referenceHigh, l.interpretation])).toEqual([
       ["Creatinine", 1.9, "mg/dL", 0.6, 1.3, "high"],
       ["Platelets", 420, "10^3/uL", 150, 400, "high"], // only renamed: judged by the laboratory's own range, as it would be in 10^3/uL
+      ["Potassium", 4.2, "mmol/L", 3.5, 5.1, "normal"],
+      ["Potassium", 4.4, "mmol/L", 3.5, 5.1, "normal"],
       ["WBC", 7.5, "10^3/uL", 4, 11, "normal"], // converted: the laboratory's range was per cubic millimetre, so the record's applies
     ]);
+    expect(filed.map((l) => l.notes?.includes("Sent under the code") ?? false), "only the result under another code says so").toEqual([false, false, false, true, false]);
+    expect(filed[3].notes).toBe("Sent under the code 6298-4, which is not this record's code for Potassium (2823-3): check that it is the same test and sample.");
   });
 });

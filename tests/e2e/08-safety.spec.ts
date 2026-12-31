@@ -194,15 +194,15 @@ test("a result typed in the unit the laboratory printed is converted with the or
   const doctor = await as(browser, "doctor");
   await openChart(doctor, "Iyer", "results");
   const add = doctor.getByRole("region", { name: "Add a result" });
-  await add.getByLabel("Test").fill("Platelets");
+  await add.getByLabel("Test", { exact: true }).fill("Platelets");
   await add.getByLabel("Value").fill("2.5");
   await add.getByLabel(/^Unit/).fill("lakhs/cumm");
   await add.getByRole("button", { name: "Add result" }).click();
   await done(doctor, "Result added.");
-  await expect(doctor.getByText("Reported as 2.5 lakhs/cumm; converted to 250 10^3/uL (× 100).")).toBeVisible();
+  await expect(doctor.getByText("Reported as 2.5 lakhs/cumm; converted to 250 10^3/uL (× 100).").first()).toBeVisible();
   await doctor.screenshot({ path: "test-results/evidence/result-unit-converted.png", fullPage: true });
   // haemoglobin in mmol/L can mean two things a factor of four apart
-  await add.getByLabel("Test").fill("Hemoglobin");
+  await add.getByLabel("Test", { exact: true }).fill("Hemoglobin");
   await add.getByLabel("Value").fill("8.4");
   await add.getByLabel(/^Unit/).fill("mmol/L");
   await add.getByRole("button", { name: "Add result" }).click();

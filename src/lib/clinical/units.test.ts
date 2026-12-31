@@ -119,7 +119,11 @@ describe("converting outside results", () => {
     expect(convertToCatalogue(t("Total cholesterol"), 5.18, "mmol/L", "14647-2")?.value).toBe(200);
     expect(convertToCatalogue(t("LDL cholesterol"), 2.59, "mmol/L", "39469-2")?.value).toBe(100);
     expect(convertToCatalogue(t("LDL cholesterol"), 2.59, "mmol/L", "14647-2")).toBeNull(); // total cholesterol's code
-    expect(convertToCatalogue(t("Potassium"), 4.2, "mEq/L", "")).toBeNull(); // an empty code confirms nothing
+    expect(convertToCatalogue(t("Creatinine"), 168, "umol/L", "")).toBeNull(); // no code confirms nothing
+    expect(convertToCatalogue(t("Platelets"), 2.5, "lakhs/cumm", "")).toBeNull();
+    // a unit that is only another name is the unit itself: a critical potassium must not wait on a list for want of a code
+    expect(convertToCatalogue(t("Potassium"), 6.8, "mEq/L", "")?.value).toBe(6.8);
+    expect(convertToCatalogue(t("Potassium"), 6.8, "mEq/L", "6298-4")?.value).toBe(6.8);
   });
 
   it("never applies one test's factor to another", () => {

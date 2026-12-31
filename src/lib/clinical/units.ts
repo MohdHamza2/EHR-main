@@ -73,15 +73,16 @@ export interface Converted { value: number; note: string; renamed: boolean }
 
 /**
  * The value in the catalogue's unit, or null when this pair is not on the list (the caller then refuses the result).
- * `sentAs` is the LOINC code a laboratory's message gave. The test was matched by its name, and a name does not say which sample
- * was measured (white cells in spinal fluid, creatinine in urine), so with a code the result is converted only when the code is
- * this test's own or the one this unit properly arrives under.
+ * `sentAs` is the LOINC code a laboratory's message gave, "" when it gave none. The test was matched by its name, and a name does
+ * not say which sample was measured (white cells in spinal fluid, creatinine in urine). So a unit that needs arithmetic is then
+ * converted only when the code is this test's own or the one this unit properly arrives under. A unit that is only another name
+ * is treated as the unit itself, whatever the code: a critical potassium in mEq/L must not wait on a list for want of a code.
  */
 export function convertToCatalogue(test: Pick<LabTest, "loinc" | "unit" | "name">, value: number, unit: string, sentAs?: string): Converted | null {
   const key = unitKey(unit);
   const rule = RULES[test.loinc]?.find((r) => r.from.some((f) => unitKey(f) === key));
   if (!rule || !Number.isFinite(value)) return null;
-  if (sentAs !== undefined && sentAs !== test.loinc && sentAs !== rule.code) return null;
+  if (sentAs !== undefined && !rule.renamed && sentAs !== test.loinc && sentAs !== rule.code) return null;
   const out = rule.convert(value);
   return { value: out, renamed: !!rule.renamed, note: `Reported as ${value} ${unit.trim()}; converted to ${out}${test.unit && ` ${test.unit}`} (${rule.how}).` };
 }
