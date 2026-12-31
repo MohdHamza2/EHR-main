@@ -318,6 +318,13 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(prep).toContainText("for the portal");
   await expect(prep).toContainText("Written by Dr. Meera Rao");
   await doctor.screenshot({ path: "test-results/evidence/operation-preparation.png", fullPage: true });
+  // Version 1.36: told by phone, the physician records the patient's word, and takes back one recorded by mistake
+  await prep.getByRole("button", { name: /The patient says they have the instructions/ }).click();
+  await expect(prep).toContainText(/Dr\. Meera Rao recorded on .* that the patient said, by phone or in person, that they have these instructions\./);
+  await doctor.screenshot({ path: "test-results/evidence/preparation-said.png", fullPage: true });
+  await prep.getByRole("button", { name: /Recorded by mistake/ }).click();
+  await expect(prep.getByRole("button", { name: /The patient says they have the instructions/ })).toBeVisible();
+  await expect(prep).not.toContainText("that the patient said, by phone or in person");
   // Version 1.35: the patient says on the portal that she has read them, and the team sees that on the chart
   const told = await as(browser, "asha");
   await told.goto("/portal/appointments");
