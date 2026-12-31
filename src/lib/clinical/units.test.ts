@@ -75,6 +75,17 @@ describe("converting outside results", () => {
     ["Urine ACR", 30, "ug/mg{creat}", 30],
     ["Platelets", 2.5, "lakh/uL", 250],
     ["Platelets", 2.5, "Lakhs/mm3", 250],
+    ["Platelets", 2.5, "lakh/mm3", 250],
+    ["Platelets", 2.5, "lakhs/uL", 250],
+    ["Platelets", 250, "10⁹/L", 250],
+    ["Platelets", 250, "G/L", 250],
+    ["WBC", 7.5, "10^3/mm3", 7.5],
+    ["WBC", 7.5, "10³/mm³", 7.5],
+    ["WBC", 7500, "/mm3", 7.5],
+    ["WBC", 7500, "/cumm", 7.5],
+    ["WBC", 7500, "cells/uL", 7.5],
+    ["WBC", 7500, "cells/mm3", 7.5],
+    ["WBC", 7500, "cells/mm³", 7.5],
   ])("%s %s %s -> %s", (name, value, unit, expected) => {
     const r = convertToCatalogue(t(name), value, unit);
     expect(r?.value).toBeCloseTo(expected, 1);
@@ -93,6 +104,22 @@ describe("converting outside results", () => {
     expect(convertToCatalogue(t("Hemoglobin"), 8.4, "mmol/L")).toBeNull(); // single chain or whole molecule: a factor of four apart
     expect(convertToCatalogue(t("eGFR"), 58, "mL/min")).toBeNull(); // not adjusted to body surface
     expect(convertToCatalogue(t("WBC"), 0.075, "lakhs/cumm")).toBeNull(); // white cells are not printed in lakhs
+  });
+
+  it("converts a laboratory message's result only when its code confirms the test", () => {
+    // the name "WBC" matched, but the code is not this record's blood count: per microlitre is how other fluids are counted too
+    expect(convertToCatalogue(t("WBC"), 8000, "/uL", "26465-5")).toBeNull();
+    expect(convertToCatalogue(t("WBC"), 8000, "/uL", "6690-2")?.value).toBe(8);
+    expect(convertToCatalogue(t("WBC"), 8000, "/uL")?.value).toBe(8); // typed by a person reading the report
+    // a result in moles has its own code, and only for that unit
+    expect(convertToCatalogue(t("Creatinine"), 168, "umol/L", "14682-9")?.value).toBe(1.9);
+    expect(convertToCatalogue(t("Creatinine"), 168, "umol/L", "2160-0")?.value).toBe(1.9);
+    expect(convertToCatalogue(t("Creatinine"), 12, "mg/L", "14682-9")).toBeNull();
+    expect(convertToCatalogue(t("Fasting glucose"), 5.55, "mmol/L", "14771-0")?.value).toBe(100);
+    expect(convertToCatalogue(t("Total cholesterol"), 5.18, "mmol/L", "14647-2")?.value).toBe(200);
+    expect(convertToCatalogue(t("LDL cholesterol"), 2.59, "mmol/L", "39469-2")?.value).toBe(100);
+    expect(convertToCatalogue(t("LDL cholesterol"), 2.59, "mmol/L", "14647-2")).toBeNull(); // total cholesterol's code
+    expect(convertToCatalogue(t("Potassium"), 4.2, "mEq/L", "")).toBeNull(); // an empty code confirms nothing
   });
 
   it("never applies one test's factor to another", () => {

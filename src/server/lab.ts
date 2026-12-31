@@ -152,12 +152,17 @@ export async function importHl7(actor: Actor, raw: unknown) {
     const known = knownTest(o.name, o.system === "LN" ? o.code : undefined);
     const early = o.preliminary ? "Preliminary: the laboratory has not marked this result final." : undefined;
     if (!known || sameUnit(o.unit, known.unit)) return [{ ...o, notes: early }];
-    // A code for another test under the same name (white cells in spinal fluid, creatinine in urine) is never converted:
-    // the name matched, and the unit is then the only sign that the result is not this record's test.
-    const other = o.system === "LN" && !!o.code && o.code !== known.loinc;
-    const c = other ? null : convertToCatalogue(known, o.value, o.unit); // only pairs on the published list; the original value goes into the note
+    // The name matched, and a name does not say which sample was measured (white cells in spinal fluid, creatinine in urine):
+    // the unit is then the only sign that the result is not this record's test. So a message's result is converted only when its
+    // LOINC code confirms the test. One with another code, a local code or none is left for a person, also for the pairs converted
+    // by name since 1.3; a correctly coded result is unaffected.
+    const code = o.system.trim().toUpperCase() === "LN" ? o.code.trim() : "";
+    const c = code ? convertToCatalogue(known, o.value, o.unit, code) : null; // only pairs on the published list; the original value goes into the note
     if (c) return [{ ...o, value: c.value, unit: known.unit, low: c.renamed ? o.low : undefined, high: c.renamed ? o.high : undefined, notes: [early, c.note].filter(Boolean).join(" ") }];
-    const why = `reported in "${o.unit || "no unit"}"${other ? ` under the code ${o.code.slice(0, 20)}, which is not this record's ${known.name} (${known.loinc}), so it is not converted` : `, this record uses ${known.unit || "no unit"} and that unit is not converted`}; enter it by hand`;
+    const listed = !!convertToCatalogue(known, o.value, o.unit); // the unit is one this record converts: it was the code that stopped it
+    const why = `reported in "${(o.unit || "no unit").slice(0, 40)}"` + (!listed ? `, this record uses ${known.unit || "no unit"} and that unit is not converted; enter it by hand`
+      : code ? ` under the code ${code.slice(0, 20)}, which is not this record's ${known.name} (${known.loinc}), so it is not converted; check with the laboratory which test and sample this is before entering it`
+      : ` with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory before entering it`);
     skipped.push(`${o.name}: ${why}`);
     notFiled.push({ name: o.name, reason: why, order: o.order });
     return [];

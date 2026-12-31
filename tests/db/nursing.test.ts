@@ -330,12 +330,19 @@ describe("outside results in another unit", () => {
       "OBX|1|NM|6690-2^WBC^LN||7500|cells/cumm|4000-11000||||F|||20261223083000",
       "OBX|2|NM|777-3^Platelets^LN||420|10*9/L|150-400||||F|||20261223083000",
       "OBX|3|NM|26465-5^WBC^LN||8000|/uL|0-5||||F|||20261223083000", // the same name under a code that is not this record's blood count
+      "OBX|4|NM|FLUIDWBC^WBC^L||8|/uL|0-5||||F|||20261223083000", // and under the laboratory's own code: nothing says which sample
+      "OBX|5|NM|14682-9^Creatinine^LN||168|umol/L|62-106||||F|||20261223083000", // the code a result in moles properly carries
     ].join("\r");
     const r = await importHl7(who.lab, { message: msg });
-    expect(r.imported).toBe(2);
+    expect(r.imported).toBe(3);
     expect(r.skipped.join(" ")).toMatch(/WBC.*26465-5.*not converted/);
+    expect(await db.unfiledResult.findMany({ where: { messageId: "UNITCONV2" }, orderBy: { position: "asc" }, select: { testName: true, reason: true } }), "both are on the clinicians' list, with what to do").toEqual([
+      { testName: "WBC", reason: 'reported in "/uL" under the code 26465-5, which is not this record\'s WBC (6690-2), so it is not converted; check with the laboratory which test and sample this is before entering it' },
+      { testName: "WBC", reason: 'reported in "/uL" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory before entering it' },
+    ]);
     const filed = await db.labResult.findMany({ where: { sourceMessageId: "UNITCONV2" }, orderBy: { testName: "asc" } });
     expect(filed.map((l) => [l.testName, l.value, l.unit, l.referenceLow, l.referenceHigh, l.interpretation])).toEqual([
+      ["Creatinine", 1.9, "mg/dL", 0.6, 1.3, "high"],
       ["Platelets", 420, "10^3/uL", 150, 400, "high"], // only renamed: judged by the laboratory's own range, as it would be in 10^3/uL
       ["WBC", 7.5, "10^3/uL", 4, 11, "normal"], // converted: the laboratory's range was per cubic millimetre, so the record's applies
     ]);

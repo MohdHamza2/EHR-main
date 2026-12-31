@@ -245,7 +245,7 @@ export async function addLabResult(actor: Actor, patientId: string, raw: unknown
   if (known && i.unit && !sameUnit(i.unit, known.unit)) {
     // A unit on the conversion list is converted and the original kept in the note; anything else is refused.
     const c = convertToCatalogue(known, i.value, i.unit);
-    if (!c) throw new AppError(`${known.name} is recorded here in ${known.unit}, and "${i.unit}" is not a unit this system converts. Convert the value and enter it in ${known.unit}, or leave the unit empty.`, 400);
+    if (!c) throw new AppError(`${known.name} is recorded here ${known.unit ? `in ${known.unit}` : "as a plain number"}, and "${i.unit}" is not a unit this system converts. ${known.unit ? `Convert the value and enter it in ${known.unit}, or leave the unit empty` : "Check that the value is this test, and leave the unit empty"}.`, 400);
     entry = { ...i, value: c.value, unit: known.unit, low: c.renamed ? i.low : undefined, high: c.renamed ? i.high : undefined, notes: c.note }; // a converted value leaves the sender's range behind: it was in the sender's unit
   }
   await ensurePatient(patientId);
