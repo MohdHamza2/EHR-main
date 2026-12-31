@@ -318,6 +318,18 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await expect(prep).toContainText("for the portal");
   await expect(prep).toContainText("Written by Dr. Meera Rao");
   await doctor.screenshot({ path: "test-results/evidence/operation-preparation.png", fullPage: true });
+  // Version 1.35: the patient says on the portal that she has read them, and the team sees that on the chart
+  const told = await as(browser, "asha");
+  await told.goto("/portal/appointments");
+  const mine = told.getByRole("group", { name: "How to prepare, Fixation of a fractured ankle" });
+  await mine.getByRole("button", { name: /I have read this/ }).click();
+  await expect(mine).toContainText(/You told the clinic on .* that you have read this\./);
+  await expect(mine.getByRole("button", { name: /I have read this/ })).toHaveCount(0);
+  await told.screenshot({ path: "test-results/evidence/portal-preparation-read.png", fullPage: true });
+  expect(await quality(told)).toEqual({ serious: [], overflow: 0 });
+  await told.context().close();
+  await doctor.reload();
+  await expect(prep).toContainText(/The patient said on the portal on .* that they have read these instructions\./);
   // Version 1.30: the same words on a sheet to print, for a patient who does not use the portal
   const paper = await doctor.context().newPage();
   await paper.goto((await prep.getByRole("link", { name: /Print for a patient without the portal/ }).getAttribute("href"))!);

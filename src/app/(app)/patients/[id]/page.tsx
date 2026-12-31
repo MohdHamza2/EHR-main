@@ -607,6 +607,7 @@ async function CareTab({ chart, actor }: TabProps) {
                       )}
                       {o.canPrepare && o.preparation && !o.prepStale && dayOf(o.start) >= dayOf(new Date()) && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
                       {o.canPrepare && o.preparationPrintedAt && !o.prepPaperOld && <p className="hint">{paperState(o.preparationHanded, formatDateTime(o.preparationPrintedAt))}</p>}
+                      {o.canPrepare && o.preparation && !o.prepStale && o.preparationReadAt && <p className="hint">The patient said on the portal on {formatDateTime(o.preparationReadAt)} that they have read these instructions.</p>}
                       {o.status === "CANCELLED" && o.preparationPrintedAt && (
                         <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                           <p>{paperNote(o.preparationHanded, formatDateTime(o.preparationPrintedAt), true, undefined, o.paperOpeners)}</p>

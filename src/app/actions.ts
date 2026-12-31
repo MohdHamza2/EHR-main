@@ -464,6 +464,8 @@ export const requestAppointmentAction = async (_: S, fd: FormData): Promise<S> =
   attempt((a) => appointments.requestAppointment(a, fields(fd)), { revalidate: "/portal", message: "Request sent. The clinic will confirm a time." });
 export const cancelOwnAppointmentAction = async (appointmentId: string): Promise<S> =>
   refused(appointmentId) ?? attempt((a) => appointments.cancelOwnAppointment(a, appointmentId), { revalidate: "/portal" });
+export const confirmPreparationReadAction = async (operationId: string, seen: string): Promise<S> =>
+  refused(operationId, seen) ?? attempt((a) => theatre.confirmPreparationRead(a, operationId, { seen }), { revalidate: "/portal/appointments", message: "Thank you. The clinic can see that you have read this." });
 export async function explainResultAction(labId: string): Promise<S<{ text: string; byAi: boolean }>> {
   const no = refused(labId);
   if (no) return no;
