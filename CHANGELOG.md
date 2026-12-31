@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.37.0 (31 December 2026): the front desk sees its record of the patient's word and takes back its own
+
+### Added
+
+- **The record shows on the front desk's patient page.** Under each coming operation: who recorded that the patient has the instructions and when ("You recorded on …" for one's own), or that the patient said so on the portal.
+- **The desk records the patient's word there too,** with the same button as on the preparation list.
+- **"Recorded by mistake" for the desk,** for a record it made itself. A colleague's record is taken back by a nurse or physician on the chart; the patient's own press on the portal by nobody on staff.
+- One database column, `Operation.preparationReadById`: the account that made the record.
+
+### Changed
+
+- The preparation list says that whoever recorded the patient's word takes it back on that patient's page, as can a nurse or physician.
+- The desk's page does not offer the record for a patient recorded as having died.
+
+### Safety, from the two reviews
+
+- The desk's take-back is tied to its own account and to the exact record its page showed, once.
+- A restricted record still tells the desk nothing and refuses both the record and the take-back.
+- The account id stays on the server: the page is told only whether the record is the reader's own.
+
+### Not done, and limits
+
+- A record made in 1.36 has no account stored, so only a nurse or physician takes it back.
+- Front-desk staff who share one sign-in are one account: each can take back the other's record.
+- A booked operation whose day has passed leaves the desk's page, so the desk can no longer take back its record there; a nurse or physician can on the chart.
+- The chart's button for nurses and physicians is still offered for a patient recorded as having died; the server refuses and says why.
+
 ## 1.36.0 (31 December 2026): staff record that the patient said they have how to prepare
 
 ### Added
