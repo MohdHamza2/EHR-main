@@ -27,7 +27,7 @@ export default async function TheatrePage({ searchParams }: { searchParams: Prom
       <header>
         <h1>Theatre</h1>
         <p className="hint">{list ? "Each theatre's operations for the day, in the order they are planned. To book one, open the patient's chart and choose Stays and referrals." : "Set up the operating theatres here. The lists themselves are for the clinical team."}</p>
-        {list && <p className="no-print text-sm"><Link href="/theatre/implants" className={link}>Implant register</Link> <span className="hint">· who received an implant of a lot, for a recall</span></p>}
+        {list && <p className="no-print text-sm"><Link href="/theatre/implants" className={link}>Implant register</Link> <span className="hint">· who received an implant of a lot, for a recall</span> · <Link href="/theatre/preparation" className={link}>Preparation list</Link> <span className="hint">· coming operations whose patient still needs how to prepare</span></p>}
       </header>
 
       {list && list.awaiting.length > 0 && (

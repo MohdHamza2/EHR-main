@@ -1555,3 +1555,83 @@ describe("an operation on the patient's bill", () => {
     await expect(billing.addLine(who.frontdesk, inv.id, { description: "Too much", price: "9999999", quantity: 999 })).rejects.toThrow(/too large/);
   });
 });
+
+describe("the list of coming operations whose patient still needs how to prepare", () => {
+  it("names what is missing for each, drops one that is ready, and shows the front desk only what it may hand over", async () => {
+    const mk = (n: number, firstName: string) => db.patient.create({ data: { mrn: `SHTHEATRE${n}`, firstName, lastName: "Worklist", dateOfBirth: new Date("1975-01-01"), gender: "FEMALE" } });
+    const plain = await mk(71, "Pia"), online = await mk(72, "Ona"), sealed = await mk(73, "Sia"), far = await mk(74, "Fay");
+    const account = await db.user.create({ data: { email: "ona.worklist@test.invalid", name: "Ona Worklist", role: "PATIENT", password: "x", patientId: online.id } });
+    const signIn = (data: { isActive?: boolean; lastLoginAt?: Date; mustChangePassword?: boolean }) => db.user.update({ where: { id: account.id }, data });
+    const nurse = who["nurse.priya"], desk = who.frontdesk;
+    const book = (p: { id: string }, hour: number, days = 4) => theatre.bookOperation(nurse, p.id, { ...hernia(), surgeonId: fourth.id, start: local(at(hour, days)) });
+    const a1 = await book(plain, 13), a2 = await book(online, 15), a3 = await book(sealed, 17), a4 = await book(far, 13, 15);
+    const mine = new Set([a1.id, a2.id, a3.id, a4.id]);
+    const list = async (actor: Actor) => (await theatre.preparationWorklist(actor)).rows.filter((r) => mine.has(r.id));
+    const row = (id: string) => db.operation.findUniqueOrThrow({ where: { id }, select: { preparationAt: true, start: true, theatreId: true } });
+    const of = (r: { preparationAt: Date | null; start: Date; theatreId: string }) => ({ seen: r.preparationAt?.toISOString() ?? "", planned: `${r.start.toISOString()} ${r.theatreId}` });
+    const write = async (id: string, preparation: string) => theatre.setPreparation(nurse, id, { preparation, ...of(await row(id)) });
+    // nothing written: the team sees the three of the coming fortnight, the soonest first, and not the one after it; the desk, which hands over words, sees none
+    expect((await list(nurse)).map((r) => [r.id, r.needs])).toEqual([[a1.id, ["NONE"]], [a2.id, ["NONE"]], [a3.id, ["NONE"]]]);
+    expect(await list(desk)).toEqual([]);
+    for (const actor of [who.admin, who["asha.verma"]]) await expect(theatre.preparationWorklist(actor), actor.role).rejects.toEqual(status(403));
+    for (const [id, words] of [[a1.id, "Nothing to eat after midnight."], [a2.id, "Come at 7:00."], [a3.id, "Come at 8:00."]]) await write(id, words);
+    // an account never signed in to has shown the patient nothing; nor has one signed in to before the words were written, one still on its temporary password, or one that is closed
+    expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a2.id, a3.id]);
+    await signIn({ lastLoginAt: new Date(Date.now() - 24 * HOUR) });
+    expect((await list(nurse)).map((r) => r.id), "signed in yesterday, written today").toEqual([a1.id, a2.id, a3.id]);
+    await signIn({ lastLoginAt: new Date() });
+    expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
+    for (const off of [{ mustChangePassword: true }, { isActive: false }]) {
+      await signIn(off);
+      expect((await list(nurse)).find((r) => r.id === a2.id)?.needs, JSON.stringify(off)).toEqual(["NOT_GIVEN"]);
+      await signIn({ mustChangePassword: false, isActive: true });
+    }
+    expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
+    // written: a patient who has signed in to the portal is reached; one without is not until a sheet is handed over
+    expect((await list(nurse)).map((r) => [r.id, r.needs, r.printable, r.procedure])).toEqual([[a1.id, ["NOT_GIVEN"], true, "Repair of inguinal hernia"], [a3.id, ["NOT_GIVEN"], true, "Repair of inguinal hernia"]]);
+    // the desk is told who, when, where and what is missing: not the operation or the words
+    const forDesk = await list(desk);
+    expect(forDesk).toEqual([a1, a3].map((o) => ({ id: o.id, patientId: expect.any(String), patient: { firstName: expect.any(String), lastName: "Worklist", mrn: expect.any(String) }, start: expect.any(Date), theatre: expect.any(String), procedure: null, needs: ["NOT_GIVEN"], printable: true, closed: false })));
+    expect(JSON.stringify(forDesk)).not.toMatch(/hernia|midnight|Come at/i);
+    expect(await db.auditEvent.count({ where: { action: "theatre.preparation.worklist", userId: desk.id } })).toBe(2);
+    // care-team access on: a nurse outside the team is told who, when and that something is missing, not what; the desk's list is as before
+    const setting = env() as { CARE_TEAM_ACCESS: boolean }, was = setting.CARE_TEAM_ACCESS;
+    setting.CARE_TEAM_ACCESS = true;
+    try {
+      expect((await list(nurse)).map((r) => [r.id, r.closed, r.procedure, r.needs, r.printable])).toEqual([a1, a3].map((o) => [o.id, true, NOT_SHOWN, [], false]));
+      expect((await list(desk)).map((r) => [r.id, r.closed, r.needs])).toEqual([a1, a3].map((o) => [o.id, false, ["NOT_GIVEN"]]));
+    } finally { setting.CARE_TEAM_ACCESS = was; }
+    // a restricted record: not on the desk's list at all; a nurse who has not opened it sees that something is missing, and what it is once she gives a reason
+    const total = (await theatre.preparationWorklist(desk)).rows.length;
+    await db.patient.update({ where: { id: sealed.id }, data: { restricted: true } });
+    expect((await list(desk)).map((r) => r.id)).toEqual([a1.id]);
+    expect((await list(nurse)).map((r) => [r.id, r.closed, r.procedure, r.needs, r.printable])).toEqual([[a1.id, false, "Repair of inguinal hernia", ["NOT_GIVEN"], true], [a3.id, true, NOT_SHOWN, [], false]]);
+    await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.preparation.worklist", userId: desk.id, outcomeDescription: `${total - 1} listed` } }); // nor is it in the count the trail keeps
+    await breakGlass(nurse, sealed.id, { reason: "Preparing her for theatre" });
+    expect((await list(nurse)).find((r) => r.id === a3.id)).toMatchObject({ closed: false, needs: ["NOT_GIVEN"], printable: true });
+    await db.chartAccessGrant.deleteMany({ where: { userId: nurse.id, patientId: sealed.id } });
+    // opened is not handed over; once someone says the patient has the sheet, nothing more is missing
+    await theatre.preparationSheet(desk, a1.id);
+    expect((await list(desk)).map((r) => r.needs)).toEqual([["NOT_GIVEN"]]);
+    await theatre.settlePaper(desk, a1.id, { how: "sheet", ...of(await row(a1.id)) });
+    expect(await list(desk)).toEqual([]);
+    // the words change after that: the paper is out of date, for the desk and the team alike
+    await write(a1.id, "Nothing to eat after 6:00.");
+    expect((await list(desk)).map((r) => [r.id, r.needs])).toEqual([[a1.id, ["PAPER"]]]);
+    expect((await list(nurse)).map((r) => [r.id, r.needs])).toEqual([[a1.id, ["PAPER"]], [a3.id, []]]);
+    // moved: the words were written for another time, portal or not, and there is no sheet to print until they are checked
+    await theatre.moveOperation(nurse, a2.id, { theatreId: one, start: local(at(16, 4)), minutes: "60" });
+    expect((await list(nurse)).find((r) => r.id === a2.id)).toMatchObject({ needs: ["STALE"], printable: false });
+    // recorded as having died: nobody is chased, before anyone confirms
+    await db.patient.update({ where: { id: plain.id }, data: { deceasedBoolean: true } });
+    expect((await list(desk)).map((r) => r.id), "the moved one has words, so the desk sees it too").toEqual([a2.id]);
+    // called off: gone from this list
+    await theatre.cancelOperation(nurse, a2.id, { reason: "Patient unwell" });
+    expect((await list(nurse)).map((r) => [r.id, r.closed])).toEqual([[a3.id, true]]);
+    expect(await list(desk)).toEqual([]);
+    // the fourteenth day is on the list and the fifteenth is not
+    expect((await theatre.preparationWorklist(nurse)).rows.some((r) => r.id === a4.id)).toBe(false);
+    await theatre.moveOperation(nurse, a4.id, { theatreId: one, start: local(at(13, 14)), minutes: "60" });
+    expect((await list(nurse)).find((r) => r.id === a4.id)?.needs).toEqual(["NONE"]);
+  });
+});

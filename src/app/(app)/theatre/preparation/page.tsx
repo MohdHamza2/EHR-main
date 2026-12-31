@@ -1,0 +1,43 @@
+import Link from "next/link";
+import { requireUser } from "@/lib/auth/session";
+import { formatDate } from "@/lib/utils";
+import { PREP_NEEDS } from "@/lib/theatre";
+import { Empty } from "@/components/tone";
+import { preparationWorklist } from "@/server/theatre";
+
+export const metadata = { title: "Preparation list" };
+const link = "font-medium text-primary hover:underline";
+
+export default async function PreparationListPage() {
+  const actor = await requireUser();
+  const { team, days, more, rows } = await preparationWorklist(actor);
+  return (
+    <div className="mx-auto max-w-5xl space-y-4">
+      <header>
+        <h1>Preparation list</h1>
+        <p className="hint">Operations booked for the next {days} days whose patient is not yet known to have how to prepare, the soonest first. One leaves this list when its instructions are written for the planned time, no printed sheet is out of date, and the patient either has signed in to the portal since they were written or is recorded as holding the printed sheet. Nothing here says the patient has read them. <Link href={team ? "/theatre" : "/schedule"} className={link}>{team ? "Back to the theatre list" : "Back to the schedule"}</Link></p>
+      </header>
+      <section className="panel space-y-2" aria-labelledby="todo">
+        <h2 id="todo">{rows.length}{more && rows.length ? " or more" : ""} to see to</h2>
+        {!team && <p className="hint">An operation with no instructions written yet is with the theatre team and is not listed here.</p>}
+        {more && <p className="hint">Only the first 500 booked operations of these days were looked at.</p>}
+        {rows.length === 0 ? <Empty>{more ? "Nothing is known to be missing for the operations looked at." : `Nothing is known to be missing for the operations of the next ${days} days.`}</Empty> : (
+          <ul className="divide-y text-sm">
+            {rows.map((o) => (
+              <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span className="min-w-0 break-words">
+                  <span className="font-medium">{o.patient.firstName} {o.patient.lastName}</span> <span className="hint">· {o.patient.mrn}</span> · {formatDate(o.start, "EEE d MMM, h:mm a")} · {o.theatre}{o.procedure && !o.closed ? ` · ${o.procedure}` : ""}
+                  <span className="block">{o.closed ? "Something is missing. This record is not open to you without a reason: open the chart to see what." : o.needs.map((n) => PREP_NEEDS[n]).join(" ")}</span>
+                </span>
+                <span className="flex flex-wrap gap-3">
+                  {o.printable && <Link href={`/theatre/operation/${o.id}/preparation`} className={link}>Sheet to print<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></Link>}
+                  <Link href={team ? `/patients/${o.patientId}?tab=care#ops` : `/patients/${o.patientId}`} className={link}>{o.closed ? "Open chart, with a reason" : team ? "Open chart" : "Open patient"}<span className="sr-only">, {o.patient.firstName} {o.patient.lastName}</span></Link>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
