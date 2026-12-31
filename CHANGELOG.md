@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.33.0 (31 December 2026): openings kept on the operation; a hand-over said by mistake can be taken back
+
+### Added
+
+- **"Recorded by mistake" takes back "The patient has this sheet".** It is on the sheet page; "Hand-over recorded by mistake" is on the chart's note, the front desk's row and the theatre list's called-off row.
+- **Taking back puts back what that answer replaced.** A sheet that was only opened reads as opened again, from when it was first opened. An earlier paper that the patient holds and that is out of date is flagged again.
+
+### Changed
+
+- **Each opening of the sheet is written onto the operation,** with the opener's name, in the same guarded step that marks it as opened. Who opened a sheet no longer depends on the audit trail.
+- **Every answer about a paper is refused if the sheet was opened in the same instant,** and "No sheet was handed over" carries how many openings its page knew of, tied to the opened mark. Both limits listed under 1.32.0 are closed by this.
+- "This cannot be undone" is gone from "The patient has this sheet", since it now can be.
+- Three database columns on `Operation`: `preparationOpenedBy`, `preparationPriorAt`, `preparationPriorHanded`. The upgrade writes the openers the audit trail knows of onto each operation.
+
+### Safety, from the two reviews
+
+- The first version of "taken back" only cleared the flag. Where the mistaken answer had replaced an out-of-date paper the patient really holds, the note about that paper did not come back. It does now.
+- Taking back names the answer it takes back. Pressed again from a page loaded before the first press, it is refused, so a true hand-over that the first press put back stands.
+
+### Not done, and limits
+
+- A hand-over said before this version has nothing stored to put back: taking it back reads as opened, and an older paper behind it is not flagged.
+- One name is kept for every opening, with no cap, and a page that renders again after an answer counts as an opening. Marked as a shortcut in the code.
+- If a death is later taken back, a hand-over that was said is not restored.
+
 ## 1.32.0 (31 December 2026): a sheet counts as handed over only when staff say so
 
 ### Changed

@@ -675,6 +675,18 @@ Two independent reads: a security read of the first commit, then a second reader
 - **Known limits.** A mistaken "The patient has this sheet" cannot be taken back while that sheet is current. An opening in the instant between the check and the write of "none" is not seen, and who opened a sheet depends on the audit trail (both marked `// shortcut:`). A death taken back does not restore a hand-over that was said.
 - Not read by anyone independent: the changes made after the second reader.
 
+### Thirty-eighth review, version 1.33.0
+
+Two independent reads: a security read of the first commit, then a second reader on the fixes. Neither ran the tests.
+
+- **What changed.** `preparationSheet` writes on every opening: one guarded `updateMany` that stamps the first and pushes the opener's name onto `Operation.preparationOpenedBy`. `settlePaper` guards every answer on that list being unchanged, binds "none" to the count and the stamp its page showed, and has a new answer "mistake". "sheet" keeps what it replaces in `preparationPriorAt` and `preparationPriorHanded`. The audit-trail lookup of 1.32 (`openersOf`) is gone, and with it both shortcuts of 1.32.
+- **High, fixed.** "Mistake" at first only cleared the flag. Sequence: the patient holds sheet 1, the words change, a nurse says by mistake that the patient has sheet 2 (the note clears), then takes it back. Nothing flagged sheet 1 any more. Now "mistake" puts back the stamp and the flag that "sheet" replaced.
+- **Medium, fixed (second read).** After such a restore the flag is true again, so a second "mistake" from a page loaded before the first was accepted and turned a true hand-over into "opened". "Mistake" now carries the stamp of the answer it takes back and is refused when that is no longer the current one.
+- **Low, fixed.** The count "none" carried could be reached again after an answer; it is now tied to the stamp. "This cannot be undone" on an answer that can be. Tests that could not fail (an in-theatre "mistake" with the flag false; a closed row's raw list). The new stamp is placed after the opened mark it replaces, whatever the clock did.
+- **Found sound:** Prisma's list `equals` in the guard is an exact, ordered comparison, and an opening racing any answer is refused on one side; no NULL lists; the prior fields and the raw list do not reach the portal, the FHIR export or a closed row; every other sequence of answers restores a true state; a flag without a stamp cannot arise.
+- **Known limits.** A hand-over said before 1.33 has nothing stored to put back. The list of openings has no cap (marked `// shortcut:`). A death taken back does not restore a hand-over that was said.
+- Not read by anyone independent: the changes made after the second reader.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.

@@ -378,6 +378,11 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await paper.getByRole("button", { name: "The patient has this sheet" }).click();
   await expect(paper.getByRole("button", { name: "The patient has this sheet" })).toHaveCount(0);
   await expect(paper.getByRole("note")).toContainText("Recorded: the patient has this sheet");
+  // Version 1.33: pressed by mistake, it is taken back, and said again once the sheet really is handed over
+  await paper.getByRole("button", { name: "Recorded by mistake" }).click();
+  await expect(paper.getByRole("note")).toContainText("does not say the patient has it");
+  await paper.getByRole("button", { name: "The patient has this sheet" }).click();
+  await expect(paper.getByRole("note")).toContainText("Recorded: the patient has this sheet");
   await doctor.reload();
   await expect(prep).toContainText("Bring your medicines.");
   await expect(prep).toContainText("The patient has this sheet (recorded");
