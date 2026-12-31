@@ -161,7 +161,7 @@ export async function moveOperation(actor: Actor, id: string, raw: unknown) {
   if (!canMove(op)) throw new AppError("Only an operation that has not started can be moved.", 409);
   assertTime(i.start);
   const theatre = await reserve({ ...i, patientId: op.patientId, surgeonId: op.surgeonId }, op.id, async (tx, theatre) => {
-    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes, preparationReadAt: null } }); // read for the plan before this one
+    const { count } = await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED" }, data: { theatreId: i.theatreId, start: i.start, minutes: i.minutes, ...((i.start.getTime() !== op.start.getTime() || i.theatreId !== op.theatreId) && { preparationReadAt: null }) } }); // read for the plan before this one; a change of length alone is not a new plan for the patient
     if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
     return theatre;
   });

@@ -545,7 +545,7 @@ describe("the patient's own coming operations", () => {
       await expect(theatre.settlePaper(nurse, bad as never, { how: "told" })).rejects.toThrow(/not understood/);
     }
     expect((await db.auditEvent.findMany({ where: { action: "theatre.preparation.paper", patientId: person.id } })).map((e) => e.outcomeDescription).sort()).toEqual(["hand-over taken back", "patient told", "patient told", "sheet handed over", "sheet handed over", "sheet handed over", "sheet handed over"]);
-    expect(JSON.stringify(await db.auditEvent.findMany({ where: { patientId: person.id } }))).not.toMatch(/midnight|6:30|6:15|6:45|6:50|5:00|4:00/);
+    expect(JSON.stringify(await db.auditEvent.findMany({ where: { patientId: person.id } }))).not.toMatch(/midnight|Come to the ward|Come at/); // the words, not their clock times: the trail's own timestamps hold times too
     // called off: nothing is to come, so there is no sheet; the day's list still knows a paper was out, to remind whoever tells the patient
     const before = await prints();
     await theatre.cancelOperation(nurse, op.id, { reason: "Patient unwell" });
@@ -1606,6 +1606,10 @@ describe("the list of coming operations whose patient still needs how to prepare
     expect((await list(nurse)).find((r) => r.id === a2.id)?.needs).toEqual(["NOT_GIVEN"]);
     await signIn({ lastLoginAt: new Date() });
     await theatre.confirmPreparationRead(ona, a2.id, await shown(a2.id));
+    expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
+    // a change of length alone is not a new plan for the patient: what she said stands
+    await theatre.moveOperation(nurse, a2.id, { theatreId: one, start: local(at(15, 4)), minutes: "90" });
+    expect((await db.operation.findUniqueOrThrow({ where: { id: a2.id } })).preparationReadAt).toBeInstanceOf(Date);
     expect((await list(nurse)).map((r) => r.id)).toEqual([a1.id, a3.id]);
     // written: a patient who has signed in to the portal is reached; one without is not until a sheet is handed over
     expect((await list(nurse)).map((r) => [r.id, r.needs, r.printable, r.procedure])).toEqual([[a1.id, ["NOT_GIVEN"], true, "Repair of inguinal hernia"], [a3.id, ["NOT_GIVEN"], true, "Repair of inguinal hernia"]]);

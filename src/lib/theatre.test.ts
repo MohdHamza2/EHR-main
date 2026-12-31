@@ -176,7 +176,7 @@ describe("what a coming operation still needs before its patient knows how to pr
     expect(prepNeeds(op({ preparationReadAt: t(2) }), true), "the patient said they have read them").toEqual([]);
     expect(prepNeeds(op({ preparationReadAt: t(2), start: new Date(2027, 0, 21, 8, 0) }), true), "read, for another time").toEqual(["STALE"]);
     expect(prepNeeds(op({ preparationReadAt: t(2) }), false)).toEqual([]);
-    expect(prepNeeds(op({ preparationReadAt: t(2), preparationPrintedAt: t(0), preparationHanded: true }), true), "read on the portal, with an old sheet still in hand").toEqual(["PAPER"]);
+    expect(prepNeeds(op({ preparationReadAt: t(2), preparationPrintedAt: t(0) }), true), "read on the portal, with an older sheet that may be in hand").toEqual(["PAPER"]);
     expect(prepNeeds(op(), false), "no portal, and no sheet said to be handed over").toEqual(["NOT_GIVEN"]);
     expect(prepNeeds(op({ preparationPrintedAt: t(2) }), false), "opened is not handed over").toEqual(["NOT_GIVEN"]);
     expect(prepNeeds(op({ preparationPrintedAt: t(2), preparationHanded: true }), false)).toEqual([]);
