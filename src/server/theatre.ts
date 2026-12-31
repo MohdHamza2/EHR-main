@@ -247,7 +247,7 @@ export async function setPreparation(actor: Actor, id: string, raw: unknown) {
   if ((op.preparationAt?.toISOString() ?? "") !== seen) throw new AppError(`${op.preparationByName ?? "A colleague"} changed these instructions after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);
   const stale = preparationStale(op);
   if (preparation === (op.preparation ?? "") && !stale) return seen; // nothing to change
-  const data = preparation ? { preparation, preparationAt: stampPast(op.preparationPrintedAt), preparationByName: actor.name, preparationFor: op.start, preparationTheatreId: op.theatreId } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null };
+  const data = preparation ? { preparation, preparationAt: stampPast(op.preparationPrintedAt, stampPast(op.preparationAt).getTime()), preparationByName: actor.name, preparationFor: op.start, preparationTheatreId: op.theatreId } : { preparation: null, preparationAt: null, preparationByName: null, preparationFor: null, preparationTheatreId: null };
   // and only if nothing changed between that reading and this write
   const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
@@ -412,7 +412,8 @@ export async function implantRegister(actor: Actor, raw: unknown) {
   const has = { contains: like(q), mode: "insensitive" as const }, match = [{ lot: has }, { serial: has }, { deviceId: has }, { manufacturer: has }, { description: has }];
   const found = await db.operationImplant.findMany({
     where: { voidedAt: null, operation: { patient: { deletedAt: null } }, OR: match },
-    orderBy: [{ operation: { start: "desc" } }, { at: "asc" }, { id: "asc" }], take: 501, // within one operation, in the order entered: without that the database may give them in any order // closed records are dropped below, so more is read than is shown
+    // within one operation, in the order entered: without that the database may give them in any order
+    orderBy: [{ operation: { start: "desc" } }, { at: "asc" }, { id: "asc" }], take: 501, // closed records are dropped below, so more is read than is shown
     select: { ...IMPLANT, operation: { select: { id: true, start: true, signInAt: true, patientId: true, patient: { select: { firstName: true, lastName: true, mrn: true } } } } },
   });
   const closed = await closedRecords(actor, found.map((m) => m.operation.patientId));
@@ -653,7 +654,8 @@ export async function settlePaper(actor: Actor, id: string, raw: unknown) {
   mustBeIds(id);
   const { how, seen, planned } = paperInput.parse(raw);
   const op = await operationOf(actor, id);
-  if (!canPrepare(op) || !paperOld(op)) throw new AppError("No printed sheet of this operation is marked as out of date.", 409);
+  // "told" answers a paper that is out of date. "This sheet" is also said when no paper counts any more (a colleague said "told" while it was open): it is out from now on
+  if (!canPrepare(op) || (how === "told" ? !paperOld(op) : !!op.preparationPrintedAt && !paperOld(op))) throw new AppError("No printed sheet of this operation is marked as out of date.", 409);
   if (how === "sheet" && (!op.preparation || preparationStale(op))) throw new AppError("There is no sheet to hand over: the instructions are not written for the planned time. Save them first, then print.", 409);
   if (how === "sheet" && ((op.preparationAt?.toISOString() ?? "") !== seen || plannedAs(op) !== planned)) throw new AppError("The instructions or the plan changed after this sheet was opened, so it is not the current one. Open the sheet again and hand that one over.", 409);
   // a new sheet is out from now on, so a later change is flagged again; a patient who was told holds no paper that counts

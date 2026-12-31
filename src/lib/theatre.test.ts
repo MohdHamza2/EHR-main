@@ -151,5 +151,7 @@ describe("a printed sheet of the instructions", () => {
     expect(stampPast(t(1), now).getTime()).toBe(now);
     expect(stampPast(t(5), now).getTime(), "the same millisecond").toBe(now + 1);
     expect(stampPast(t(9), now).getTime(), "a clock that went back, or another machine's that is ahead").toBe(t(9).getTime() + 1);
+    expect(stampPast(t(2), stampPast(t(9), now).getTime()).getTime(), "after both of two stamps").toBe(t(9).getTime() + 1);
+    expect(stampPast(t(9), stampPast(t(9), now).getTime()).getTime()).toBe(t(9).getTime() + 1);
   });
 });
