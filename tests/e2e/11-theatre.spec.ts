@@ -332,6 +332,21 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await paper.getByRole("link", { name: "+ हिन्दी" }).click();
   await expect(paper.getByRole("article")).toContainText("अपने ऑपरेशन की तैयारी कैसे करें");
   await expect(paper.getByRole("article")).toContainText("Come to the ward at 14:00.");
+  // the words change after the paper: the chart says a paper is out of date, opening the new sheet does not clear that, saying the patient has it does
+  await box.fill("Come to the ward at 14:00.\nNothing to eat after 08:00.\nBring your medicines.");
+  await savePrep.click();
+  await expect(prep).toContainText("that paper is now out of date");
+  paper.on("dialog", (d) => void d.accept());
+  await paper.goto(new URL(paper.url()).pathname);
+  await expect(paper.getByRole("article")).toContainText("Bring your medicines.");
+  await expect(paper.getByRole("note")).toContainText("does not clear the note on the chart");
+  await doctor.reload();
+  await expect(prep, "looked at, not handed over").toContainText("that paper is now out of date");
+  await paper.getByRole("button", { name: "The patient has this sheet" }).click();
+  await expect(paper.getByRole("button", { name: "The patient has this sheet" })).toHaveCount(0);
+  await doctor.reload();
+  await expect(prep).toContainText("Bring your medicines.");
+  await expect(prep).not.toContainText("that paper is now out of date");
   // another tab moves the operation by half an hour while this one still shows the old time
   const tab = await doctor.context().newPage();
   await tab.goto("/theatre");
@@ -341,11 +356,13 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   await fixation.getByLabel("New start").fill(`${today}T16:30`);
   await fixation.getByRole("button", { name: "Move operation" }).click();
   await expect(fixation).toContainText("written before this operation was moved");
-  await expect(fixation).toContainText("A sheet of them was opened for printing");
+  await expect(fixation).toContainText("A sheet of them was printed or handed over on");
+  await fixation.getByText(/Cancel the operation of .*Verma/).click();
+  await expect(fixation, "whoever calls it off is reminded of the paper").toContainText("if the patient holds it, tell them the operation is called off");
   await tab.close();
   // the paper cannot be printed again as it stands: the words were written for the old time
   await paper.reload();
-  await expect(paper.getByRole("alert")).toContainText("written before the operation was moved");
+  await expect(paper.getByRole("alert").filter({ hasText: "written before the operation was moved" })).toBeVisible();
   await expect(paper.getByRole("article")).toHaveCount(0);
   await paper.close();
   // this tab was filled for the old time: it cannot save, and what was typed stays in the box
@@ -366,7 +383,6 @@ test("an implant goes on a card the clinic prints and the patient opens on the p
   // the page has refreshed with the new time under a box filled for the old one, and says so
   await expect(prep.getByRole("note")).toContainText("changed after this box was filled");
   await expect(prep).toContainText("that paper is now out of date: tell the patient");
-  await expect(prep.getByRole("button", { name: "The patient has the new sheet" }), "the words are for the old time: there is no new sheet").toHaveCount(0);
   await prep.getByRole("button", { name: "The patient was told" }).click();
   await expect(prep).not.toContainText("that paper is now out of date");
   await expect(prep.getByRole("link", { name: /Print for a patient/ })).toHaveCount(0);

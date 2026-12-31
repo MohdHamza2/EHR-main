@@ -412,7 +412,7 @@ export async function implantRegister(actor: Actor, raw: unknown) {
   const has = { contains: like(q), mode: "insensitive" as const }, match = [{ lot: has }, { serial: has }, { deviceId: has }, { manufacturer: has }, { description: has }];
   const found = await db.operationImplant.findMany({
     where: { voidedAt: null, operation: { patient: { deletedAt: null } }, OR: match },
-    orderBy: { operation: { start: "desc" } }, take: 501, // closed records are dropped below, so more is read than is shown
+    orderBy: [{ operation: { start: "desc" } }, { at: "asc" }, { id: "asc" }], take: 501, // within one operation, in the order entered: without that the database may give them in any order // closed records are dropped below, so more is read than is shown
     select: { ...IMPLANT, operation: { select: { id: true, start: true, signInAt: true, patientId: true, patient: { select: { firstName: true, lastName: true, mrn: true } } } } },
   });
   const closed = await closedRecords(actor, found.map((m) => m.operation.patientId));
@@ -632,23 +632,30 @@ export async function preparationSheet(actor: Actor, id: string) {
   await assertChartAccess(actor, op.patientId);
   if (!canPrepare(op) || !op.preparation) throw notFound("Nothing is written on how to prepare for this operation.");
   if (preparationStale(op)) throw new AppError("These instructions were written before the operation was moved. Read them on the chart and save them for the new time before printing.", 409);
-  const paperOut = paperOld(op), stampedAt = paperOut ? op.preparationPrintedAt! : stampPast(op.preparationAt); // an earlier paper already out of date keeps its stamp
-  // the same guard as a save: the sheet carries exactly what was read, or it is not made
-  const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data: { preparationPrintedAt: stampedAt } });
-  if (!count) throw new AppError("This operation changed while the sheet was being made. Reload to print it as it is now.", 409);
+  // a paper already out keeps its stamp, whether it is this one again or an earlier one now out of date; a change under such a sheet is after that stamp, so it is flagged
+  const paperOut = paperOld(op), stampedAt = op.preparationPrintedAt ?? stampPast(op.preparationAt);
+  if (!op.preparationPrintedAt) {
+    // the first paper: the same guard as a save, so that it carries exactly what was read, or is not made
+    const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: null }, data: { preparationPrintedAt: stampedAt } });
+    if (!count) throw new AppError("This operation changed while the sheet was being made. Reload to print it as it is now.", 409);
+  }
   await audit(actor, { type: "read", action: "theatre.preparation.print", resourceType: "Operation", resourceId: op.id, patientId: op.patientId });
   return { ...op, preparation: op.preparation, stampedAt, paperOut };
 }
 
-const paperInput = z.object({ how: z.enum(["sheet", "told"]) });
-/** After a printed sheet went out of date: the patient now has the current one, or was told that the old one no longer holds. Only this clears the note. */
+const paperInput = z.object({ how: z.enum(["sheet", "told"]), seen: z.string().max(40).default(""), planned: z.string().max(80).default("") });
+/**
+ * After a printed sheet went out of date: the patient now has the current one, or was told that the old one no longer holds. Only this clears the note.
+ * "The patient has the new sheet" is said from that sheet, and carries the words and the plan it showed: if either has changed since, it is not the current one.
+ */
 export async function settlePaper(actor: Actor, id: string, raw: unknown) {
   authorize(actor, "theatre:manage");
   mustBeIds(id);
-  const { how } = paperInput.parse(raw);
+  const { how, seen, planned } = paperInput.parse(raw);
   const op = await operationOf(actor, id);
   if (!canPrepare(op) || !paperOld(op)) throw new AppError("No printed sheet of this operation is marked as out of date.", 409);
   if (how === "sheet" && (!op.preparation || preparationStale(op))) throw new AppError("There is no sheet to hand over: the instructions are not written for the planned time. Save them first, then print.", 409);
+  if (how === "sheet" && ((op.preparationAt?.toISOString() ?? "") !== seen || plannedAs(op) !== planned)) throw new AppError("The instructions or the plan changed after this sheet was opened, so it is not the current one. Open the sheet again and hand that one over.", 409);
   // a new sheet is out from now on, so a later change is flagged again; a patient who was told holds no paper that counts
   const { count } = await db.operation.updateMany({ where: { id: op.id, status: "BOOKED", start: op.start, theatreId: op.theatreId, preparationAt: op.preparationAt, preparationPrintedAt: op.preparationPrintedAt }, data: { preparationPrintedAt: how === "sheet" ? stampPast(op.preparationAt) : null } });
   if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);

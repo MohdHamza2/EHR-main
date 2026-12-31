@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { requireUser } from "@/lib/auth/session";
+import { can, requireUser } from "@/lib/auth/session";
+import { ActionButton } from "@/components/action-form";
+import { paperHandedAction } from "@/app/actions";
+import { plannedAs } from "@/lib/theatre";
 import { AppError } from "@/lib/errors";
 import { PreparationSheet, sheetLanguage } from "@/components/print/sheet";
 import { preparationSheet } from "@/server/theatre";
@@ -10,7 +13,8 @@ export const metadata = { title: "How to prepare" };
 
 export default async function Page({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ lang?: string }> }) {
   const { id } = await params, lang = sheetLanguage((await address(searchParams)).lang);
-  const op = await preparationSheet(await requireUser(), id).catch((e) => {
+  const actor = await requireUser();
+  const op = await preparationSheet(actor, id).catch((e) => {
     if (e instanceof AppError && (e.status === 404 || e.status === 403)) notFound(); // no theatre permission: the page does not exist for this person
     if (e instanceof AppError && e.status === 409) return e.message; // moved since the words were written: no paper is made, and the page says why
     throw e;
@@ -25,7 +29,8 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   return (
     <div className="space-y-4">
       <Link href={`/patients/${op.patientId}?tab=care#ops`} className="no-print text-sm font-medium text-primary hover:underline">← Back to the chart</Link>
-      <p className="no-print mx-auto max-w-3xl rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="note">{op.paperOut ? "An earlier sheet, of other words or for another time, may still be with the patient. Opening this one does not clear that note: after you hand this over, say so on the chart." : "Paper does not change. If this operation is moved or the instructions are changed after you hand this over, the chart and the theatre list will say that a printed sheet is out of date, until someone says on the chart that the patient has the new one or was told."}</p>
+      <p className="no-print mx-auto max-w-3xl rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="note">{op.paperOut ? "An earlier sheet, of other words or for another time, may still be with the patient, and the chart says so. Opening this one does not clear the note on the chart: after you hand this one over, say so here." : "Paper does not change. If this operation is moved or the instructions are changed after you hand this over, the chart and the theatre list will say that a printed sheet is out of date, until someone says that the patient has the new one or was told."}</p>
+      {op.paperOut && can(actor, "theatre:manage") && <div className="no-print mx-auto max-w-3xl"><ActionButton action={paperHandedAction.bind(null, op.patientId, op.id, op.preparationAt?.toISOString() ?? "-", plannedAs(op))} confirm="Record that the patient now has this sheet, in place of the earlier one? This cannot be undone.">The patient has this sheet</ActionButton></div>}
       <PreparationSheet op={op} lang={lang} path={`/theatre/operation/${id}/preparation`} />
     </div>
   );
