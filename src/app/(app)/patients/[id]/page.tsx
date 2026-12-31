@@ -28,7 +28,7 @@ import { speechReady } from "@/lib/ai/speech";
 import { careTeam, NOT_ON_TEAM, RESTRICTED, TEAM_REASONS, TEAM_VISIT_MONTHS } from "@/server/access";
 import { ROLE_LABEL } from "@/lib/auth/roles";
 import { attendingChoices, freeBeds, staysOf } from "@/server/inpatient";
-import { listPractitioners } from "@/server/appointments";
+import { listPractitioners, REMINDER_OUTCOMES } from "@/server/appointments";
 import { reportsFor, unfiledHistory, unfiledResults } from "@/server/lab";
 import { REPORT_TESTS } from "@/lib/labReport";
 import { LabReportCard } from "@/components/chart/lab-report";
@@ -607,6 +607,7 @@ async function CareTab({ chart, actor }: TabProps) {
                       )}
                       {o.canPrepare && o.preparation && !o.prepStale && dayOf(o.start) >= dayOf(new Date()) && <p><Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="text-sm font-medium text-primary hover:underline">Print for a patient without the portal<span className="sr-only">: how to prepare for {o.procedure}</span></Link></p>}
                       {o.canPrepare && o.preparationPrintedAt && !o.prepPaperOld && <p className="hint">{paperState(o.preparationHanded, formatDateTime(o.preparationPrintedAt))}</p>}
+                      <PrepCalls calls={o.calls} />
                       {o.canPrepare && o.preparation && !o.prepStale && o.preparationReadAt && (o.preparationReadByName ? (
                         <div className="flex flex-wrap items-center gap-2"><p className="hint">{o.preparationReadByName} recorded on {formatDateTime(o.preparationReadAt)} that the patient said, by phone or in person, that they have these instructions.</p>{book && <ActionButton action={act.preparationSaidAction.bind(null, chart.id, o.id, "mistake", String(o.preparationReadAt.getTime()))} confirm="Record that this was recorded by mistake? The patient is then no longer known to have these instructions.">Recorded by mistake<span className="sr-only">: that the patient confirmed how to prepare for {o.procedure}</span></ActionButton>}</div>
                       ) : <p className="hint">The patient said on the portal on {formatDateTime(o.preparationReadAt)} that they have read these instructions.</p>)}
@@ -850,6 +851,11 @@ async function RecordTab({ chart, actor }: TabProps) {
   );
 }
 
+/** The telephone calls made to the patient about preparing for one operation: kept in view here after the operation has left the preparation list. */
+function PrepCalls({ calls }: { calls: { outcome: string; note: string | null; byName: string; at: Date; earlier: boolean }[] }) {
+  return <>{calls.map((c, i) => <p key={i} className="hint">Telephoned {formatDateTime(c.at)}: {REMINDER_OUTCOMES[c.outcome as keyof typeof REMINDER_OUTCOMES] ?? c.outcome} · {c.byName}{c.note ? ` · ${c.note}` : ""}{c.earlier ? " (before the instructions or the plan last changed)" : ""}</p>)}</>;
+}
+
 /** For the front desk, which does not open the chart: the sheets on how to prepare that can be handed over, and papers that are out of date. The list says when and where; the sheet is the patient's paper and names the operation. */
 async function DeskPapers({ actor, patientId }: { actor: Actor; patientId: string }) {
   const { closed, rows } = await papersOf(actor, patientId);
@@ -866,6 +872,7 @@ async function DeskPapers({ actor, patientId }: { actor: Actor; patientId: strin
                 : o.paperOld ? <p className="text-amber-900">{paperNote(o.handed, formatDateTime(o.paperAt), false, o.printable ? "open the new sheet, hand it over and press \"The patient has this sheet\" there, or tell the patient" : "tell the patient; a new sheet can be printed once the theatre team has written the instructions for the planned time", o.openers)}</p>
                 : o.paperAt ? <p className="hint">{paperState(o.handed, formatDateTime(o.paperAt))}</p>
                 : !o.printable && <p className="hint">The instructions were written before this operation was moved. A sheet can be printed once the theatre team has saved them for the new time.</p>}
+              <PrepCalls calls={o.calls} />
               {o.said && <p className="hint">{o.said.byName === null ? `The patient said on the portal on ${formatDateTime(o.said.at)} that they have read these instructions.` : `${o.said.mine ? "You" : o.said.byName} recorded on ${formatDateTime(o.said.at)} that the patient said, by phone or in person, that they have these instructions.${o.said.mine ? "" : " If that is wrong, a nurse or physician takes it back on the chart."}`}</p>}
               <div className="flex flex-wrap items-center gap-3">
                 {o.printable && <Link prefetch={false} href={`/theatre/operation/${o.id}/preparation`} className="font-medium text-primary hover:underline">Print the sheet on how to prepare<span className="sr-only"> for the operation of {formatDateTime(o.start)}</span></Link>}

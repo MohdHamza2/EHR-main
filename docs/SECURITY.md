@@ -752,6 +752,17 @@ Three independent reads: a security read of the feature, then a reader on each r
 - **Accepted.** The note is free text. `noReminders` ("asked not to be telephoned about appointments") is read as covering this call. A double press can store a call twice. A clock stepped back could leave an earlier call showing (a marked shortcut). Calls are on no screen once the row leaves the list.
 - Not read by anyone independent: the changes made after the third reader.
 
+### Forty-fourth review, version 1.39.0
+
+One independent security read, which did not run the tests. No schema change.
+
+- **What changed.** Two existing reads return more: `operationsOf` (the chart; `theatre:read` after the check that the reader may open the chart) and `papersOf` (the front desk's patient page; `theatre:paper`) now carry each operation's last five calls about preparing, each marked when it was made before the instructions or the plan last changed.
+- **Critical, high, medium:** none.
+- **Found sound.** No new audience: `papersOf` returns before its query for a record closed to the desk, also one restricted after the note was written. The desk reads the notes on called-off operations with a paper out and on earlier calls; whoever wrote a note was already told the desk reads it. Nothing reaches the patient's downloaded record, the portal or the printed sheets. The existing audit entries cover the reads.
+- **Low, fixed.** The mark said "before the instructions last changed", untrue after a move. One test passed on an empty list. The list's sentence on who reads the note now names the patient's page.
+- **Accepted.** An operation with its instructions removed and no longer booked shows its calls on the chart to nobody. The five-call cap has no test. A call cannot be corrected.
+- Not read by anyone independent: the five small fixes.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.
