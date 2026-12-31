@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.38.0 (31 December 2026): a telephone call about preparing is recorded on the preparation list
+
+### Added
+
+- **A call to a patient about how to prepare is recorded on the preparation list:** what happened (spoke to the patient or family, left a message, no answer), a short note, who rang and when. A physician, nurse or front-desk clerk records it.
+- **Each row shows the number to ring and the last three calls,** so nobody rings twice and a patient who was not reached is seen.
+- **A call is offered only where it can help:** instructions stand for the planned time and the patient is not known to have them, or a printed sheet they may hold is out of date.
+- **A patient who asked not to be telephoned is not rung,** and the row says so. A row with no telephone number says that.
+- One table, `PreparationCall`, and one column, `Operation.preparationUnsetAt`.
+
+### Not offered, on purpose
+
+- **No SMS or WhatsApp.** The wording patients agreed to for messages covers a reminder before an appointment and a note that a visit is due. It does not cover an operation, and a message on a phone can be read by someone else.
+
+### Safety, from the three reviews
+
+- **A call is shown only against the state it was about.** The operation keeps when its instructions last stopped standing (removed, or moved to another time or theatre); the list shows calls made after that or after the instructions were last saved. Earlier calls are kept, not shown.
+- **A call is recorded as about what the page showed:** from a page loaded before the instructions changed or the operation moved, it is refused.
+- The page tells staff to say to a relative or an answering machine only that the clinic asks the patient to ring back, not that an operation is planned; and that the note is read by everyone who sees the list, the front desk included.
+- A record closed to the reader gives no number and takes no call. Nothing is recorded for a patient recorded as having died or an operation no longer to come.
+- On upgrade, an operation whose instructions were removed while a sheet was out counts from when that sheet was opened.
+
+### Not done, and limits
+
+- Calls show on the preparation list only: once the patient is known to have the instructions the row leaves the list, and its calls remain in the database and the audit trail but on no screen.
+- The note is free text. The page asks for no clinical detail; nothing enforces it.
+- "Asked not to be telephoned about appointments" is read as covering this call too.
+- A double press can store the same call twice.
+- If the server's clock were stepped back between a call and a later change, that call could still show (marked as a shortcut).
+
 ## 1.37.0 (31 December 2026): the front desk sees its record of the patient's word and takes back its own
 
 ### Added
