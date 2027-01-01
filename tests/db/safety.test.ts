@@ -84,7 +84,7 @@ describe("a result the laboratory sent that could not be filed", () => {
 
   it("shows a long list a page at a time with its true size, so nothing waits out of sight", async () => {
     const at = (n: number) => new Date(Date.UTC(2020, 0, 1, 0, n));
-    await db.unfiledResult.createMany({ data: Array.from({ length: 120 }, (_, n) => ({ patientId: farhan.id, testName: `Backlog ${String(n).padStart(3, "0")}`, reason: "unit not converted", messageId: "BACKLOG", facility: "Paging Lab", position: n, receivedAt: at(n) })) });
+    await db.unfiledResult.createMany({ data: Array.from({ length: 120 }, (_, n) => ({ patientId: farhan.id, testName: `Backlog ${String(n).padStart(3, "0")}`, reason: n >= 60 ? "URGENT: would be critical. Reported as 1" : "unit not converted", messageId: "BACKLOG", facility: "Paging Lab", position: n, receivedAt: at(n) })) });
     const first = await unfiledResults(who["dr.rao"]);
     expect(first.total).toBeGreaterThanOrEqual(124);
     expect(first.pages).toBe(Math.ceil(first.total / 50));
@@ -92,7 +92,11 @@ describe("a result the laboratory sent that could not be filed", () => {
     const seen = new Set<string>();
     for (let page = 1; page <= first.pages; page++) for (const u of (await unfiledResults(who["dr.rao"], undefined, page)).rows) seen.add(u.id);
     expect(seen.size, "every row is on exactly one page").toBe(first.total);
-    expect((await unfiledResults(who["dr.rao"], undefined, 1)).rows[0].testName).toBe("Backlog 000"); // oldest first
+    // the sixty that would be critical come first and run on to the second page; the rest follow, oldest first
+    expect(first.urgent).toBe(60);
+    expect(first.rows.map((u) => u.testName).slice(0, 2)).toEqual(["Backlog 060", "Backlog 061"]);
+    expect(first.rows.every((u) => u.urgent)).toBe(true);
+    expect((await unfiledResults(who["dr.rao"], undefined, 2)).rows.map((u) => [u.testName, u.urgent]).slice(9, 11)).toEqual([["Backlog 119", true], ["Backlog 000", false]]);
     expect((await unfiledResults(who["dr.rao"], undefined, first.pages + 5)).rows).toEqual([]);
     expect((await unfiledResults(who["dr.rao"], undefined, -3)).rows).toHaveLength(50); // a nonsense page number is the first page
     await db.unfiledResult.deleteMany({ where: { messageId: "BACKLOG" } });

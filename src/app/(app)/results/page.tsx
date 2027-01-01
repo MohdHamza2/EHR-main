@@ -29,9 +29,10 @@ export default async function ResultsPage({ searchParams }: { searchParams: Prom
     <div className="mx-auto max-w-4xl space-y-4">
       <header>
         <h1>Results to review</h1>
-        <p className="hint">Everything a laboratory has reported that a physician has not yet dealt with. Nothing leaves these lists until a physician acknowledges it, so none is lost between shifts. Each list shows 50 at a time, oldest first.</p>
+        <p className="hint">Everything a laboratory has reported that a physician has not yet dealt with. Nothing leaves these lists until a physician acknowledges it, so none is lost between shifts. Each list shows 50 at a time, oldest first; a result that was not filed and would be critical comes before the others.</p>
       </header>
       {results.critical > 0 && <Callout tone="red" title={`${results.critical} critical result${results.critical === 1 ? "" : "s"} not yet acknowledged`}>They are at the top of “Abnormal numbers”.</Callout>}
+      {unfiled.urgent > 0 && <Callout tone="red" title={`${unfiled.urgent} result${unfiled.urgent === 1 ? "" : "s"} a laboratory sent would be critical and ${unfiled.urgent === 1 ? "is" : "are"} not in the record`}>The unit could not be safely converted, so {unfiled.urgent === 1 ? "it was" : "they were"} not filed. <Link href="/results?list=unfiled" className="underline">At the top of “Sent but not filed”</Link>.</Callout>}
       <nav aria-label="Lists" className="flex flex-wrap gap-1 border-b">
         {tabs.map(([key, label, total, oldest]) => (
           <Link key={key} href={`/results?list=${key}`} aria-current={list === key ? "page" : undefined} className={cn("border-b-2 px-3 py-2 text-sm font-medium", list === key ? "border-primary text-primary" : "border-transparent text-foreground/70 hover:text-foreground")}>
@@ -84,7 +85,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: Prom
               {unfiled.rows.map((u) => (
                 <li key={u.id} className="space-y-2 py-3">
                   <p><Link href={`/patients/${u.patient.id}?tab=results`} className="font-medium text-primary hover:underline">{u.patient.firstName} {u.patient.lastName}</Link> <span className="hint">{u.patient.mrn} · received {formatDate(u.receivedAt)}{u.facility ? ` from ${u.facility}` : ""}</span></p>
-                  {u.hidden ? <p className="hint">Not shown: open the chart first, with a reason.</p> : <p><strong>{u.testName}</strong>: {u.reason}</p>}
+                  {u.hidden ? <p className="hint">Not shown: open the chart first, with a reason.{u.urgent && <strong className="text-red-800"> It would be critical.</strong>}</p> : <p><strong>{u.testName}</strong>: {u.urgent ? <><strong className="text-red-800">{u.reason.split(" Reported as ")[0]}</strong> Reported as {u.reason.split(" Reported as ").slice(1).join(" Reported as ")}</> : u.reason}</p>}
                   {mayAct && !u.hidden && (
                     <ActionForm action={resolveUnfiledAction.bind(null, u.id)} submit="Mark as dealt with" variant="outline" className="flex flex-wrap items-end gap-2">
                       <input name="resolution" required minLength={5} maxLength={300} aria-label={`What was done about ${u.testName} for ${u.patient.firstName} ${u.patient.lastName}`} className="field min-w-64 flex-1" placeholder="What was done: entered by hand, repeat requested, not needed" />

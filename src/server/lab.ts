@@ -171,8 +171,8 @@ export async function importHl7(actor: Actor, raw: unknown) {
     const would = convertToCatalogue(known, o.value, o.unit); // what it would be as this record's test: set when the unit is listed and it was the code that stopped it
     const sample = "check with the laboratory which test and sample this is before entering it";
     // it now waits on a list, so one that would be critical says so first
-    const urgent = would && interpretLab(would.value, known) === "critical" ? `URGENT: if this is this record's ${known.name} it is ${would.value}${known.unit && ` ${known.unit}`}, a critical value. ` : "";
-    const why = `${urgent}reported as ${o.value} "${(o.unit || "no unit").slice(0, 40)}"` + (!would ? `, this record uses ${known.unit || "no unit"} and that unit is not converted; ${foreign ? `it was sent under the code ${code.slice(0, 20)}, not this record's code for ${known.name} (${known.loinc}), so ${sample}` : code ? "enter it by hand" : `it has no LOINC code to say which test and sample it is, so ${sample}`}`
+    const urgent = would && interpretLab(would.value, known) === "critical" ? `${URGENT} if this is this record's ${known.name} it is ${would.value}${known.unit && ` ${known.unit}`}, a critical value. ` : "";
+    const why = `${urgent}${urgent ? "Reported" : "reported"} as ${o.value} "${(o.unit || "no unit").slice(0, 40)}"` + (!would ? `, this record uses ${known.unit || "no unit"} and that unit is not converted; ${foreign ? `it was sent under the code ${code.slice(0, 20)}, not this record's code for ${known.name} (${known.loinc}), so ${sample}` : code ? "enter it by hand" : `it has no LOINC code to say which test and sample it is, so ${sample}`}`
       : code ? ` under the code ${code.slice(0, 20)}, which is not this record's code for ${known.name} (${known.loinc}), so it is not converted; ${sample}`
       : ` with no LOINC code to say which test and sample it is, so it is not converted; ${sample}`);
     skipped.push(`${o.name}: ${why}`);
@@ -224,6 +224,8 @@ export async function importHl7(actor: Actor, raw: unknown) {
 }
 
 export const RESULTS_PAGE = 50;
+/** How the reason for an unfiled result starts when it would be critical as this record's test. */
+export const URGENT = "URGENT:";
 const who = { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } } as const;
 // shortcut: pages by position; an item dealt with meanwhile moves the rest up one. Fine for hundreds; use keyset paging for thousands.
 const paging = (page: number) => ({ skip: (Math.min(Math.max(1, Math.floor(page) || 1), 10_000) - 1) * RESULTS_PAGE, take: RESULTS_PAGE });
@@ -237,16 +239,22 @@ export async function unfiledResults(actor: Actor, patientId?: string, page = 1)
   if (patientId !== undefined) mustBeIds(patientId);
   if (patientId) await assertChartAccess(actor, patientId);
   const where = { resolvedAt: null, patientId, patient: { deletedAt: null } };
-  const [found, total, oldest] = await Promise.all([
-    db.unfiledResult.findMany({ where, orderBy: [{ receivedAt: "asc" }, { id: "asc" }], ...paging(page), include: who }),
+  // Those that would be critical come first, on whatever page; the rest follow, oldest first.
+  // shortcut: urgency is read from how the reason starts, not from a column of its own; add one when a second kind of urgency appears.
+  const first = { ...where, reason: { startsWith: URGENT } }, rest = { ...where, NOT: { reason: { startsWith: URGENT } } };
+  const { skip, take } = paging(page), orderBy = [{ receivedAt: "asc" as const }, { id: "asc" as const }];
+  const [urgent, top, total, oldest] = await Promise.all([
+    db.unfiledResult.count({ where: first }),
+    db.unfiledResult.findMany({ where: first, orderBy, skip, take, include: who }),
     db.unfiledResult.count({ where }),
     db.unfiledResult.findFirst({ where, orderBy: { receivedAt: "asc" }, select: { receivedAt: true } }),
   ]);
+  const found = top.length < take ? [...top, ...(await db.unfiledResult.findMany({ where: rest, orderBy, skip: Math.max(0, skip - urgent), take: take - top.length, include: who }))] : top;
   if (!patientId) await audit(actor, { type: "read", action: "results.unfiled.view", resourceType: "UnfiledResult" });
   // A restricted record this person has not opened: whose result is waiting, not what it is
   const closed = await closedRecords(actor, found.map((r) => r.patientId));
-  const rows = found.map((r) => (closed.has(r.patientId) ? { ...r, hidden: true, testName: "", reason: "", facility: "" } : { ...r, hidden: false }));
-  return { rows, total, pages: Math.max(1, Math.ceil(total / RESULTS_PAGE)), oldest: oldest?.receivedAt ?? null };
+  const rows = found.map((r) => ({ ...r, urgent: r.reason.startsWith(URGENT), ...(closed.has(r.patientId) ? { hidden: true, testName: "", reason: "", facility: "" } : { hidden: false }) }));
+  return { rows, total, urgent, pages: Math.max(1, Math.ceil(total / RESULTS_PAGE)), oldest: oldest?.receivedAt ?? null };
 }
 
 // ─── Reports in words: cultures, microscopy, any result that is not one number ──

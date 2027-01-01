@@ -414,7 +414,7 @@ async function ResultsTab({ chart, actor }: TabProps) {
       )}
       <section className="panel overflow-x-auto" aria-labelledby="all-results">
         <h2 id="all-results" className="mb-2">Results</h2>
-        {unfiled.length > 0 && <Callout tone="amber" title="Not everything the laboratory sent is here">{unfiled.length === 1 ? "A result" : `${unfiled.length} results`} from an outside laboratory could not be filed and {unfiled.length === 1 ? "is" : "are"} not shown below: {unfiled.map((u) => u.testName).join(", ")}. <Link href="/results" className="underline">See Results to review</Link>.</Callout>}
+        {unfiled.length > 0 && <Callout tone={unfiled.some((u) => u.urgent) ? "red" : "amber"} title="Not everything the laboratory sent is here">{unfiled.length === 1 ? "A result" : `${unfiled.length} results`} from an outside laboratory could not be filed and {unfiled.length === 1 ? "is" : "are"} not shown below: {unfiled.map((u) => u.testName).join(", ")}.{unfiled.some((u) => u.urgent) && <strong> Would be critical if it is this patient&apos;s: {unfiled.filter((u) => u.urgent).map((u) => u.testName).join(", ")}.</strong>} <Link href="/results?list=unfiled" className="underline">See Results to review</Link>.</Callout>}
         {dealtWith.length > 0 && (
           <details className="mb-2 text-sm">
             <summary className="cursor-pointer font-medium text-primary">Results a laboratory sent that could not be filed, and what was done ({dealtWith.length})</summary>

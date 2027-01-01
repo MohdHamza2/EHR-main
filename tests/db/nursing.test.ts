@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
 import { addLabResult } from "@/server/clinical";
 import * as ward from "@/server/inpatient";
-import { importHl7 } from "@/server/lab";
+import { importHl7, unfiledResults } from "@/server/lab";
 import * as nursing from "@/server/nursing";
 import { breakGlass, setRestricted } from "@/server/access";
 
@@ -346,9 +346,15 @@ describe("outside results in another unit", () => {
       { testName: "WBC", reason: 'reported as 8000 "/uL" under the code 26465-5, which is not this record\'s code for WBC (6690-2), so it is not converted; check with the laboratory which test and sample this is before entering it' },
       { testName: "WBC", reason: 'reported as 8 "/uL" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory which test and sample this is before entering it' },
       { testName: "Creatinine", reason: 'reported as 8.8 "mmol/L", this record uses mg/dL and that unit is not converted; it was sent under the code 2161-8, not this record\'s code for Creatinine (2160-0), so check with the laboratory which test and sample this is before entering it' },
-      { testName: "Platelets", reason: 'URGENT: if this is this record\'s Platelets it is 8 10^3/uL, a critical value. reported as 8000 "/cumm" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory which test and sample this is before entering it' },
+      { testName: "Platelets", reason: 'URGENT: if this is this record\'s Platelets it is 8 10^3/uL, a critical value. Reported as 8000 "/cumm" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory which test and sample this is before entering it' },
       { testName: "Creatinine", reason: 'reported as 8.8 "mmol/L", this record uses mg/dL and that unit is not converted; it has no LOINC code to say which test and sample it is, so check with the laboratory which test and sample this is before entering it' },
     ]);
+    // on the clinicians' list the one that would be critical comes first, ahead of older ones, and is counted
+    const waiting = await unfiledResults(who["dr.rao"], asha);
+    expect(waiting.rows.map((u) => [u.testName, u.urgent]).slice(0, 2)).toEqual([["Platelets", true], ["Potassium", false]]);
+    expect(waiting.rows.filter((u) => u.urgent)).toHaveLength(1);
+    expect(waiting.urgent).toBe(1);
+    expect((await unfiledResults(who["dr.rao"])).rows[0], "and on the list of every patient").toMatchObject({ testName: "Platelets", urgent: true });
     const filed = await db.labResult.findMany({ where: { sourceMessageId: "UNITCONV2" }, orderBy: [{ testName: "asc" }, { value: "asc" }] });
     expect(filed.map((l) => [l.testName, l.value, l.unit, l.referenceLow, l.referenceHigh, l.interpretation])).toEqual([
       ["Creatinine", 1.9, "mg/dL", 0.6, 1.3, "high"],
