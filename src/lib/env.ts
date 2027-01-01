@@ -19,6 +19,8 @@ const schema = z.object({
   AI_API_KEY: z.string().optional(),
   // Image-capable model for imaging drafts. Empty (the default) turns the feature off.
   AI_VISION_MODEL: z.string().default(""),
+  // "yes" takes the fingerprint of every stored image again at the next start: only after DATA_KEY was lost or changed. Remove it straight afterwards.
+  SEAL_SCANS_AGAIN: z.enum(["", "yes"]).default(""),
   // Embedding model for the reference library. Empty turns meaning-based search off (keywords still work).
   AI_EMBED_MODEL: z.string().default("nomic-embed-text"),
   AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
@@ -63,7 +65,7 @@ export function env(): Env {
     throw new Error("NEXTAUTH_SECRET is a placeholder. Generate a real one: openssl rand -base64 32");
   }
   if (process.env.NODE_ENV === "production" && !parsed.data.DATA_KEY) {
-    throw new Error("DATA_KEY is required in production (openssl rand -base64 32). It protects two-step secrets and the audit log, and must never change. Upgrading an existing installation: set DATA_KEY to the value NEXTAUTH_SECRET has now, so stored secrets stay readable.");
+    throw new Error("DATA_KEY is required in production (openssl rand -base64 32). It protects two-step secrets, the audit log and the fingerprints of stored images, and must never change. Upgrading an existing installation: set DATA_KEY to the value NEXTAUTH_SECRET has now, so stored secrets stay readable.");
   }
   if (parsed.data.ABDM_MODE === "sandbox" && !(parsed.data.ABDM_CLIENT_ID && parsed.data.ABDM_CLIENT_SECRET)) {
     throw new Error("ABDM_MODE=sandbox needs ABDM_CLIENT_ID and ABDM_CLIENT_SECRET, which ABDM issues to the organisation (docs/OWNER-DECISIONS.md, item 4).");
