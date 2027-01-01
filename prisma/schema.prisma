@@ -1205,6 +1205,7 @@ model ImagingImage {
   mime      String // image/png | image/jpeg | application/dicom
   bytes     Bytes
   sizeBytes Int
+  seal      String? // keyed fingerprint of the file as filed, checked before it is shown. A file filed before 1.42 gets one at the first server start on 1.42; after that a file without one is refused
   createdAt DateTime     @default(now())
 
   // DICOM instances only

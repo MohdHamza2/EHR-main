@@ -11,7 +11,7 @@ How to run Sanativa on one server. Read [SECURITY.md](SECURITY.md) and the "Need
    | --- | --- |
    | `POSTGRES_PASSWORD` | a long random value (`openssl rand -base64 32`) |
    | `NEXTAUTH_SECRET` | another long random value |
-   | `DATA_KEY` | another long random value. **Never change it afterwards**: it protects two-step sign-in secrets and the audit log. Keep a copy somewhere safe. |
+   | `DATA_KEY` | another long random value. **Never change it afterwards**: it protects two-step sign-in secrets, the audit log and the fingerprints of stored images. Keep a copy somewhere safe. |
    | `NEXTAUTH_URL` | the address people will type, for example `https://ehr.myclinic.example` |
    | `FIRST_ADMIN_EMAIL` | the email of the first administrator (needed once, on a new installation) |
 
@@ -61,6 +61,22 @@ npm start
 ## Upgrading from 1.1
 
 `DATA_KEY` is now required in production. Set it to the value `NEXTAUTH_SECRET` has now, so stored two-step secrets and audit fingerprints stay readable. Then deploy as usual; the new tables are added by the migration at start-up. A demo database gets wards, a price list and stock from `npm run db:seed`.
+
+## Upgrading to 1.42
+
+1. Stop every running copy of the app before starting the new one. An image filed by an old copy after the new one has started has no fingerprint and is refused.
+2. Start the new version. Its first start takes the fingerprint of every image already stored and prints "Taking the fingerprint of N stored image(s)". **The app does not answer until that is done**: seconds for a few hundred images, many minutes for tens of thousands of large scan files. Docker may call the container unhealthy meanwhile; leave it.
+3. When it answers, take an audit receipt (Administration, Audit) and keep it outside the server. It is the proof of when fingerprints were first taken.
+
+## If DATA_KEY was lost or changed
+
+With another key no stored image matches its fingerprint, so every image is refused ("could not be matched to the fingerprint taken when it was filed"). Two-step secrets and the audit check are affected too (see above).
+
+1. If you still have the old key, put it back. Nothing else is needed.
+2. If it is gone: set `SEAL_SCANS_AGAIN=yes` in `.env`, restart once, and read the log line "Image fingerprints: ...". Then **remove the setting and restart**. While it is set, every start accepts every stored image as it now is.
+3. The audit trail keeps two entries of the run, with how many fingerprints did not match. After a key change that is all of them. If the key did **not** change, a number above zero means those files really had changed.
+
+The same setting is the way to accept images an old copy of the app filed during an upgrade.
 
 ## Backups
 

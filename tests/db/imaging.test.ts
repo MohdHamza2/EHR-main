@@ -1,11 +1,12 @@
 // DICOM ingestion against a real database, with synthetic files only.
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
 import { isDicom, readDicom } from "@/lib/dicom";
 import { flatJpeg, phantomSlice, phantomStudy, writeDicom } from "@/lib/dicom-fixture";
 import { fhirEverything } from "@/server/fhir";
-import { imageBytes, listStudies, saveImagingReport, uploadDicom } from "@/server/imaging";
+import { greyPng } from "@/lib/png";
+import { imageBytes, listStudies, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy } from "@/server/imaging";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}".`);
@@ -132,5 +133,147 @@ describe("packed and colour DICOM files", () => {
     expect([...a.pixels.subarray(0, 3)].map((v, i) => Math.abs(v - [255, 0, 0][i]) <= 3)).toEqual([true, true, true]);
     expect(b.meta).toMatchObject({ colour: false, lossy: false, signed: true });
     expect([...b.pixels]).toEqual([...phantomSlice(32, 1, 3)]);
+  });
+});
+
+describe("the fingerprint of a stored file", () => {
+  const refusedAs = (studyId: string) => db.auditEvent.count({ where: { action: "imaging.image.mismatch", resourceId: studyId, outcome: "failure" } });
+  const flip = async (id: string) => {
+    const { bytes } = await db.imagingImage.findUniqueOrThrow({ where: { id }, select: { bytes: true } });
+    const changed = Buffer.from(bytes); changed[changed.length - 1] ^= 1; // one bit, in the picture data
+    await db.imagingImage.update({ where: { id }, data: { bytes: changed } });
+    return Buffer.from(bytes);
+  };
+  const refused = { status: 409, message: expect.stringMatching(/could not be matched to the fingerprint taken when it was filed, so it is not shown/) };
+  const served = { mime: "application/dicom" };
+  const starts = (action: string) => db.auditEvent.findMany({ where: { action }, orderBy: { seq: "asc" }, select: { outcomeDescription: true, userName: true, patientId: true } });
+  let first: string, second: string, other: string;
+
+  it("is taken for every file of a study when it is filed, and a file that still matches is served", async () => {
+    first = (await uploadDicom(who["dr.rao"], ramesh.id, {}, phantomStudy(ramesh.mrn, 3, 32, 5601).map(file))).id;
+    second = (await uploadDicom(who["dr.rao"], ramesh.id, {}, phantomStudy(ramesh.mrn, 2, 32, 5602).map(file))).id;
+    other = (await uploadDicom(who["dr.rao"], asha.id, {}, phantomStudy(asha.mrn, 2, 32, 5603).map(file))).id;
+    const images = await db.imagingImage.findMany({ where: { studyId: { in: [first, second, other] } }, select: { id: true, seal: true } });
+    expect(images).toHaveLength(7);
+    expect(images.every((im) => /^[0-9a-f]{64}$/.test(im.seal ?? ""))).toBe(true);
+    expect(new Set(images.map((im) => im.seal)).size).toBe(7);
+    // a later upload to the same study fingerprints what it adds
+    await uploadDicom(who["dr.rao"], ramesh.id, {}, phantomStudy(ramesh.mrn, 4, 32, 5602).map(file));
+    expect(await db.imagingImage.count({ where: { studyId: second } })).toBe(4);
+    expect(await db.imagingImage.count({ where: { seal: null } })).toBe(0); // nothing in the database is without one
+    for (const im of await db.imagingImage.findMany({ where: { studyId: { in: [first, second, other] } }, select: { id: true } })) await expect(imageBytes(who["nurse.priya"], im.id)).resolves.toMatchObject(served);
+    expect(await refusedAs(first) + await refusedAs(second) + await refusedAs(other)).toBe(0);
+  });
+
+  it("refuses a file in which one bit changed in storage, says which in the audit trail, and serves it again once it is put back", async () => {
+    const [im] = await db.imagingImage.findMany({ where: { studyId: first }, orderBy: { instanceNumber: "asc" }, select: { id: true } });
+    const original = await flip(im.id);
+    // the changed file is still a readable DICOM file of the same size: nothing but the fingerprint tells
+    const stored = (await db.imagingImage.findUniqueOrThrow({ where: { id: im.id }, select: { bytes: true } })).bytes;
+    expect([stored.length, readDicom(new Uint8Array(stored)).meta.rows]).toEqual([original.length, 32]);
+    await expect(imageBytes(who["nurse.priya"], im.id)).rejects.toMatchObject(refused);
+    await expect(imageBytes(who["dr.rao"], im.id)).rejects.toMatchObject(refused);
+    expect(await refusedAs(first)).toBe(2);
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "imaging.image.mismatch", resourceId: first }, select: { outcomeDescription: true, patientId: true } }))).toEqual({ outcomeDescription: `image ${im.id} does not match its fingerprint and was not shown`, patientId: ramesh.id });
+    // someone who may not see images is turned away before any of that, and no entry is written
+    await expect(imageBytes(who.frontdesk, im.id)).rejects.toEqual(status(403));
+    expect(await refusedAs(first)).toBe(2);
+    await db.imagingImage.update({ where: { id: im.id }, data: { bytes: original } });
+    await expect(imageBytes(who["nurse.priya"], im.id)).resolves.toMatchObject(served);
+    expect(await refusedAs(first)).toBe(2);
+  });
+
+  it("refuses a file moved, relabelled or put elsewhere in its series, and a study moved or relabelled, with the fingerprints left as they were", async () => {
+    const [im] = await db.imagingImage.findMany({ where: { studyId: first }, orderBy: { instanceNumber: "desc" }, select: { id: true, sopInstanceUid: true, instanceNumber: true } });
+    const back = { studyId: first, sopInstanceUid: im.sopInstanceUid, instanceNumber: im.instanceNumber, mime: "application/dicom" };
+    for (const [to, studyId] of [[{ studyId: second }, second], [{ studyId: other }, other], [{ sopInstanceUid: "2.25.1.2.3" }, first], [{ mime: "image/png" }, first], [{ instanceNumber: 1 }, first]] as const) {
+      const before = await refusedAs(studyId);
+      await db.imagingImage.update({ where: { id: im.id }, data: to });
+      await expect(imageBytes(who["dr.rao"], im.id)).rejects.toMatchObject(refused);
+      expect(await refusedAs(studyId)).toBe(before + 1);
+      await db.imagingImage.update({ where: { id: im.id }, data: back });
+      await expect(imageBytes(who["dr.rao"], im.id)).resolves.toMatchObject(served);
+    }
+    // the study itself: moved to another patient, or said to be another part of the body, another kind of scan, another day or done for another reason
+    const study = await db.imagingStudy.findUniqueOrThrow({ where: { id: first }, select: { patientId: true, bodyPart: true, modality: true, performedAt: true, indication: true } });
+    for (const to of [{ patientId: asha.id }, { bodyPart: "LEFT KNEE" }, { modality: "MR" }, { performedAt: new Date(study.performedAt.getTime() - 86_400_000) }, { indication: "Follow-up of a nodule" }]) {
+      await db.imagingStudy.update({ where: { id: first }, data: to });
+      await expect(imageBytes(who["dr.rao"], im.id)).rejects.toMatchObject(refused);
+      await db.imagingStudy.update({ where: { id: first }, data: study });
+      await expect(imageBytes(who["dr.rao"], im.id)).resolves.toMatchObject(served);
+    }
+  });
+
+  it("fingerprints earlier files once, at the first start, and after that refuses a file that has none and says so in the server's log", async () => {
+    const images = await db.imagingImage.findMany({ where: { studyId: other }, orderBy: { instanceNumber: "asc" }, select: { id: true, seal: true } });
+    await db.imagingImage.updateMany({ where: { studyId: other }, data: { seal: null } }); // as the upgrade leaves files filed before
+    expect(await starts("imaging.seal")).toEqual([]);
+    // until the server has started once on this version, such a file is not shown and is not given a fingerprint by being opened
+    await expect(imageBytes(who["nurse.priya"], images[0].id)).rejects.toMatchObject(refused);
+    expect((await db.auditEvent.findFirstOrThrow({ where: { action: "imaging.image.mismatch", resourceId: other }, orderBy: { seq: "desc" }, select: { outcomeDescription: true } })).outcomeDescription).toBe(`image ${images[0].id} has no fingerprint and was not shown`);
+    expect(await db.imagingImage.count({ where: { studyId: other, seal: null } })).toBe(2);
+    // the first start: both get the fingerprint they had, and one entry says so, in no patient's name
+    const log = vi.spyOn(console, "log").mockImplementation(() => {}), loud = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await sealStoredFiles(false)).toBe(2);
+    expect(await starts("imaging.seal")).toEqual([{ outcomeDescription: "fingerprints taken for 2 image(s) filed before fingerprints were kept", userName: "server start-up (image fingerprints)", patientId: null }]);
+    expect(log.mock.calls.map((c) => c[0])).toEqual(["Taking the fingerprint of 2 stored image(s). The app answers once this is done.", "Image fingerprints: fingerprints taken for 2 image(s) filed before fingerprints were kept."]);
+    expect((await db.imagingImage.findMany({ where: { studyId: other }, orderBy: { instanceNumber: "asc" }, select: { seal: true } })).map((im) => im.seal)).toEqual(images.map((im) => im.seal));
+    await expect(imageBytes(who["nurse.priya"], images[0].id)).resolves.toMatchObject(served);
+    // a later start with nothing amiss is silent
+    expect(await sealStoredFiles(false)).toBe(0);
+    expect(loud).not.toHaveBeenCalled();
+    // later starts: a fingerprint removed in the database, with the file changed, is not taken anew, and the log says a file has none
+    await flip(images[1].id);
+    await db.imagingImage.update({ where: { id: images[1].id }, data: { seal: null } });
+    expect(await sealStoredFiles(false)).toBe(0);
+    expect(loud.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^1 stored image\(s\) have no fingerprint, although fingerprints were taken at an earlier start\. They are refused when opened\./)]);
+    expect(await starts("imaging.seal")).toHaveLength(1);
+    expect(await db.imagingImage.count({ where: { seal: null } })).toBe(1);
+    await expect(imageBytes(who["nurse.priya"], images[1].id)).rejects.toMatchObject(refused);
+    await expect(imageBytes(who["nurse.priya"], images[0].id)).resolves.toMatchObject(served);
+    vi.restoreAllMocks();
+  });
+
+  it("takes every fingerprint again only when the person who runs the server asks, says in the audit trail how many did not match, and accepts each file as it now is", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const all = await db.imagingImage.count();
+    const before = await db.imagingImage.findMany({ select: { id: true, seal: true } });
+    const [kept] = await db.imagingImage.findMany({ where: { studyId: first }, orderBy: { instanceNumber: "asc" }, select: { id: true, seal: true } });
+    const none = await db.imagingImage.findFirstOrThrow({ where: { seal: null }, select: { id: true } }); // the file the last test left changed and without a fingerprint
+    await db.imagingImage.update({ where: { id: kept.id }, data: { seal: "0".repeat(64) } }); // as every fingerprint looks after the key was changed
+    await expect(imageBytes(who["dr.rao"], kept.id)).rejects.toMatchObject(refused);
+    expect(await sealStoredFiles(true)).toBe(all);
+    expect((await starts("imaging.seal.again")).map((e) => e.outcomeDescription)).toEqual([`SEAL_SCANS_AGAIN is set: the fingerprint of every stored image (${all}) is being taken again, each accepted as it now is`]);
+    expect((await starts("imaging.seal")).map((e) => e.outcomeDescription)).toEqual(["fingerprints taken for 2 image(s) filed before fingerprints were kept", `SEAL_SCANS_AGAIN: fingerprints taken again for ${all} stored image(s); 1 did not match the fingerprint they had`]);
+    // every file that was in order keeps the fingerprint it had; the one that had none is now accepted as it is, changed byte and all
+    const after = new Map((await db.imagingImage.findMany({ select: { id: true, seal: true } })).map((im) => [im.id, im.seal]));
+    expect(before.filter((im) => im.id !== none.id && after.get(im.id) !== im.seal)).toEqual([]);
+    expect(after.get(kept.id)).toBe(kept.seal);
+    expect(after.get(none.id)).toMatch(/^[0-9a-f]{64}$/);
+    await expect(imageBytes(who["dr.rao"], kept.id)).resolves.toMatchObject(served);
+    await expect(imageBytes(who["dr.rao"], none.id)).resolves.toMatchObject(served);
+    // and after such a run an ordinary start still takes nothing
+    await db.imagingImage.update({ where: { id: none.id }, data: { seal: null } });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await sealStoredFiles(false)).toBe(0);
+    await expect(imageBytes(who["dr.rao"], none.id)).rejects.toMatchObject(refused);
+    vi.restoreAllMocks();
+  });
+
+  it("covers a filed picture as it does a scan file", async () => {
+    const pictures = [greyPng(Uint8Array.from({ length: 64 }, (_, i) => i * 4), 8, 8), greyPng(new Uint8Array(64).fill(9), 8, 8)];
+    const study = await uploadStudy(who["dr.rao"], asha.id, { modality: "XR", bodyPart: "Chest PA", performedAt: "2026-12-01" }, pictures.map(file));
+    expect(Object.keys(study)).toEqual(["id"]);
+    const images = await db.imagingImage.findMany({ where: { studyId: study.id }, select: { id: true, seal: true, mime: true } });
+    expect(images.map((im) => [im.mime, /^[0-9a-f]{64}$/.test(im.seal ?? "")])).toEqual([["image/png", true], ["image/png", true]]);
+    const got = await imageBytes(who["nurse.priya"], images[0].id);
+    expect(pictures.some((p) => Buffer.from(got.bytes).equals(Buffer.from(p)))).toBe(true);
+    await flip(images[0].id);
+    await expect(imageBytes(who["nurse.priya"], images[0].id)).rejects.toMatchObject(refused);
+    await expect(imageBytes(who["nurse.priya"], images[1].id)).resolves.toMatchObject({ mime: "image/png" });
+    expect(await refusedAs(study.id)).toBe(1);
+    // the side of the body is part of what was filed
+    await db.imagingStudy.update({ where: { id: study.id }, data: { bodyPart: "Chest AP" } });
+    await expect(imageBytes(who["nurse.priya"], images[1].id)).rejects.toMatchObject(refused);
   });
 });

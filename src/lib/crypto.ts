@@ -2,7 +2,8 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } f
 import { env } from "@/lib/env";
 
 // One stable secret protects stored two-step secrets and the audit chain.
-// Changing it makes existing two-step secrets unreadable and earlier audit entries unverifiable.
+// Changing it makes existing two-step secrets unreadable and earlier audit entries unverifiable, and every stored
+// image is refused until its fingerprint is taken again (SEAL_SCANS_AGAIN).
 const key = (purpose: string) => Buffer.from(hkdfSync("sha256", env().DATA_KEY ?? env().NEXTAUTH_SECRET, "", `sanativa:${purpose}`, 32));
 
 /** Encrypt a short secret for storage (AES-256-GCM, random nonce). */

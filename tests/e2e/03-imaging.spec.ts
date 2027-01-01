@@ -1,7 +1,9 @@
 // Workflow 5: a DICOM study is filed, viewed, reported and signed. Synthetic phantom images only.
 // Then: a colour picture stored as lossy JPEG and a slice packed with JPEG Lossless are filed and shown.
 import { expect, test } from "@playwright/test";
+import { PrismaClient } from "@prisma/client";
 import { flatJpeg, phantomSlice, phantomStudy, writeDicom } from "../../src/lib/dicom-fixture";
+import { greyPng } from "../../src/lib/png";
 import { as, done, openChart } from "./helpers";
 
 const files = (mrn: string, seed: number, n = 5) => phantomStudy(mrn, n, 128, seed).map((b, i) => ({ name: `slice-${i + 1}.dcm`, mimeType: "application/dicom", buffer: Buffer.from(b) }));
@@ -130,4 +132,67 @@ test("a colour picture stored as lossy JPEG and a slice packed with JPEG Lossles
   expect((await at(second, 32, 44))[0]).toBe(255); // the dense "spine"
   await nurse.screenshot({ path: "test-results/evidence/dicom-jpeg-lossless.png", fullPage: true });
   await nurse.context().close();
+});
+
+test("an image that changed in storage is refused with the reason, in the viewer and as a picture, and the others are still shown", async ({ browser }) => {
+  // this test changes stored files directly, as a fault in storage would: only ever in the browser tests' own database
+  if (!/_e2e$/.test(new URL(process.env.DATABASE_URL!).pathname)) throw new Error("Refusing to change stored files outside the browser tests' database.");
+  const db = new PrismaClient();
+  try {
+    // the servers under test took the fingerprints of earlier files when they started: without that step an upgraded clinic would be refused every old image
+    expect(await db.auditEvent.count({ where: { action: "imaging.seal", userName: "server start-up (image fingerprints)" } })).toBeGreaterThanOrEqual(1);
+    const nurse = await as(browser, "nurse");
+    await openChart(nurse, "Sharma", "imaging");
+    const mrn = (await nurse.getByText(/MRN SH\d+/).first().innerText()).match(/SH\d+/)![0];
+    const uid = "2.25.9000004057";
+    const slices = [1, 2].map((n) => writeDicom({ patientId: mrn, studyUid: uid, sopUid: `${uid}.1.${n}`, instanceNumber: n, modality: "MR", bodyPart: "KNEE", description: "Synthetic phantom, not a patient", rows: 64, columns: 64, pixels: phantomSlice(64, n, 5), signed: true, windowCenter: 40, windowWidth: 400 }));
+    await nurse.getByLabel("DICOM files of one study").setInputFiles(slices.map((b, i) => ({ name: `knee-${i + 1}.dcm`, mimeType: "application/dicom", buffer: Buffer.from(b) })));
+    await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
+    await done(nurse, "2 images stored.");
+    await nurse.getByLabel("Body part").fill("Left wrist");
+    await nurse.getByLabel("Pictures").setInputFiles([1, 2].map((n) => ({ name: `wrist-${n}.png`, mimeType: "image/png", buffer: greyPng(Uint8Array.from({ length: 64 * 64 }, (_, i) => (i * n) % 256), 64, 64) })));
+    await nurse.getByRole("button", { name: "File study" }).click();
+
+    // as filed, everything is shown and nothing is refused
+    const knee = nurse.getByRole("article").filter({ has: nurse.getByRole("heading", { name: "MRI: KNEE" }) });
+    const wrist = nurse.getByRole("article").filter({ has: nurse.getByRole("heading", { name: "X-ray: Left wrist" }) });
+    const refusal = /This image could not be matched to the fingerprint taken when it was filed, so it is not shown\. Tell the administrator: the file may have changed in storage\./;
+    await expect(knee.getByRole("img", { name: "MRI of KNEE, image 1 of 2" })).toBeVisible();
+    await expect(knee.getByText(/64 × 64 pixels/)).toBeVisible();
+    await expect(wrist.getByRole("img")).toHaveCount(2);
+    for (const picture of await wrist.getByRole("img").all()) await expect.poll(() => picture.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(64); // loaded, not merely present
+    await expect(nurse.getByRole("alert").filter({ hasText: refusal })).toHaveCount(0);
+
+    // one bit changes in the second slice and in the first picture
+    const flip = async (where: object) => {
+      const im = await db.imagingImage.findFirstOrThrow({ where, select: { id: true, bytes: true } });
+      const changed = Buffer.from(im.bytes); changed[changed.length - 1] ^= 1;
+      await db.imagingImage.update({ where: { id: im.id }, data: { bytes: changed } });
+    };
+    await flip({ sopInstanceUid: `${uid}.1.2` });
+    const first = await db.imagingImage.findFirstOrThrow({ where: { study: { bodyPart: "Left wrist", source: "PICTURE" } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true } });
+    await flip({ id: first.id });
+    await nurse.reload();
+
+    // the first slice is shown; the second is refused in words, with nothing drawn; going back shows the first again
+    await expect(knee.getByRole("img", { name: "MRI of KNEE, image 1 of 2" })).toBeVisible();
+    await expect(knee.getByText(/64 × 64 pixels/)).toBeVisible();
+    await expect(knee.getByRole("alert")).toHaveCount(0);
+    await knee.getByRole("button", { name: "Next" }).click();
+    await expect(knee.getByRole("alert")).toHaveText(refusal);
+    await expect(knee.getByText(/64 × 64 pixels/)).toHaveCount(0);
+    expect(await knee.getByRole("img", { name: "MRI of KNEE, image 2 of 2" }).evaluate((c: HTMLCanvasElement) => { const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data; return d.every((v) => v === 0); })).toBe(true);
+    // the changed picture gives its reason in the picture's place, and the other picture is still there
+    await expect(wrist.getByRole("alert")).toHaveText(refusal);
+    await expect(wrist.getByRole("alert")).toContainText("X-ray of Left wrist, picture 1 of 2:"); // it says which picture
+    await expect(wrist.getByRole("img")).toHaveCount(1);
+    await expect(wrist.getByRole("img", { name: "X-ray of Left wrist, picture 2 of 2" })).toBeVisible();
+    await nurse.screenshot({ path: "test-results/evidence/image-changed-in-storage.png", fullPage: true });
+    await knee.getByRole("button", { name: "Previous" }).click();
+    await expect(knee.getByRole("alert")).toHaveCount(0);
+    await expect(knee.getByText(/64 × 64 pixels/)).toBeVisible();
+    await nurse.context().close();
+  } finally {
+    await db.$disconnect();
+  }
 });

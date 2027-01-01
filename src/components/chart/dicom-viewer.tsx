@@ -29,7 +29,8 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
     const load = (imageId: string) => {
       if (!cache.current.has(imageId)) {
         cache.current.set(imageId, fetch(`/api/imaging/${imageId}`).then(async (r) => {
-          if (!r.ok) throw new Error(r.status === 401 ? "You have been signed out. Sign in again to see this image." : "The image could not be loaded.");
+          // 409: the stored file does not carry the fingerprint of what was filed, and the server says so in words
+          if (!r.ok) throw new Error(r.status === 401 ? "You have been signed out. Sign in again to see this image." : r.status === 409 ? ((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? "The image could not be loaded." : "The image could not be loaded.");
           return readDicom(new Uint8Array(await r.arrayBuffer()));
         }));
       }

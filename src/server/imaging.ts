@@ -1,11 +1,13 @@
 // Imaging: DICOM studies, or photographs and exported pictures of X-rays, scans and ultrasound, are filed against
 // the patient, viewed by clinicians and reported by a physician. An AI draft is optional, off unless an image model is
 // configured, and never becomes a report without a physician editing and signing it.
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { mustBeIds, textId } from "@/lib/bound";
+import { mustBeFlags, mustBeIds, textId } from "@/lib/bound";
+import { mac } from "@/lib/crypto";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
-import { audit } from "@/lib/audit";
+import { appendAudit, audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { imagingDraft } from "@/lib/ai/tasks";
@@ -52,6 +54,74 @@ export async function uploadDicom(actor: Actor, patientId: string, raw: unknown,
 type ParsedDicom = { bytes: Uint8Array; meta: DicomMeta };
 
 /**
+ * The fingerprint of a stored file: of its bytes, of where it was filed (the patient, the study and, for a DICOM file, the
+ * image and its place in the series) and of what the study is labelled as (kind, body part, date and reason, which never
+ * change after filing). It is keyed (DATA_KEY), so someone who can change the database but does not hold the key cannot
+ * make a changed file, a file moved from another patient or study, or a relabelled study pass. JPEG data has no checksum
+ * of its own, and neither has an unpacked file: without this, a file changed in storage would be drawn as if it were the
+ * original. It does not cover the report, a picture copied over another picture of the same study, or an image that was
+ * deleted.
+ */
+type Label = { id: string; patientId: string; modality: string; bodyPart: string; performedAt: Date; indication: string | null };
+const LABEL = { id: true, patientId: true, modality: true, bodyPart: true, performedAt: true, indication: true } as const;
+const sealOf = (study: Label, file: { mime: string; bytes: Uint8Array; sopInstanceUid?: string | null; instanceNumber?: number | null }) =>
+  mac("scan", JSON.stringify([study.patientId, study.id, study.modality, study.bodyPart, study.performedAt.toISOString(), study.indication, file.mime, file.sopInstanceUid ?? null, file.instanceNumber ?? null, createHash("sha256").update(file.bytes).digest("hex")]));
+
+type Stored = { id: string; mime: string; bytes: Uint8Array; seal: string | null; sopInstanceUid: string | null; instanceNumber: number | null };
+const STORED = { id: true, mime: true, bytes: true, seal: true, sopInstanceUid: true, instanceNumber: true } as const;
+
+/** Refuses a stored file that does not carry the fingerprint of what was filed. Nothing of it is shown or sent on, and a file with no fingerprint is not given one here. */
+async function assertIntact(actor: Actor, study: Label, img: Stored) {
+  if (img.seal !== null && img.seal === sealOf(study, img)) return;
+  await audit(actor, { type: "read", action: "imaging.image.mismatch", resourceType: "ImagingStudy", resourceId: study.id, patientId: study.patientId, outcome: "failure", detail: `image ${img.id} ${img.seal === null ? "has no fingerprint" : "does not match its fingerprint"} and was not shown` });
+  throw new AppError("This image could not be matched to the fingerprint taken when it was filed, so it is not shown. Tell the administrator: the file may have changed in storage.", 409);
+}
+
+const SEALED = "imaging.seal";
+/**
+ * Run at server start. Files filed before fingerprints were kept (version 1.42) get theirs here, once, and the audit trail
+ * keeps an entry. While that entry is there a file without a fingerprint is never given one: it is refused when opened,
+ * and each later start says so in the server's log. The limit: someone who can write the database, and removes that entry
+ * together with every entry after it, gets files without a fingerprint accepted at the next start. Only a receipt of the
+ * audit trail kept outside the database shows that.
+ * `again` (SEAL_SCANS_AGAIN=yes, set by whoever runs the server, outside the database) takes every file's fingerprint
+ * anew. It is the way back after DATA_KEY was lost or changed, and it accepts every stored file as it now is.
+ * A file the database cannot read is left as it is, so it stays refused, and is counted.
+ */
+export async function sealStoredFiles(again: boolean): Promise<number> {
+  mustBeFlags(again);
+  const entry = (action: string, outcomeDescription: string) => appendAudit({ type: "update", action, userName: "server start-up (image fingerprints)", resourceType: "ImagingImage", outcome: "success", outcomeDescription });
+  if (!again && (await db.auditEvent.findFirst({ where: { action: SEALED }, select: { id: true } }))) {
+    const without = await db.imagingImage.count({ where: { seal: null } });
+    if (without) console.error(`${without} stored image(s) have no fingerprint, although fingerprints were taken at an earlier start. They are refused when opened. See docs/RADIOLOGY.md, "The fingerprint of a stored file".`);
+    return 0;
+  }
+  const which = again ? {} : { seal: null };
+  const total = await db.imagingImage.count({ where: which });
+  if (total) console.log(`Taking the fingerprint of ${total} stored image(s). The app answers once this is done.`);
+  if (again) await entry("imaging.seal.again", `SEAL_SCANS_AGAIN is set: the fingerprint of every stored image (${total}) is being taken again, each accepted as it now is`);
+  let count = 0, differed = 0, unreadable = 0;
+  for (let after = ""; ;) {
+    const next = await db.imagingImage.findFirst({ where: { ...which, id: { gt: after } }, orderBy: { id: "asc" }, select: { id: true } });
+    if (!next) break;
+    after = next.id;
+    try {
+      const im = await db.imagingImage.findUnique({ where: { id: next.id }, select: { ...STORED, study: { select: LABEL } } }); // one file in memory at a time
+      if (!im) continue;
+      const now = sealOf(im.study, im);
+      if (im.seal !== null && im.seal !== now) differed++;
+      count += (await db.imagingImage.updateMany({ where: { ...which, id: im.id }, data: { seal: now } })).count;
+    } catch {
+      unreadable++;
+    }
+  }
+  const said = `${again ? `SEAL_SCANS_AGAIN: fingerprints taken again for ${count} stored image(s); ${differed} did not match the fingerprint they had` : `fingerprints taken for ${count} image(s) filed before fingerprints were kept`}${unreadable ? `; ${unreadable} could not be read and stay refused` : ""}`;
+  await entry(SEALED, said);
+  if (total) console.log(`Image fingerprints: ${said}.`);
+  return count;
+}
+
+/**
  * Reads each file in turn, and lets other requests have a turn between two: unpacking one large packed picture can take
  * about half a second, and a request may hold 200. The first file that cannot be read refuses them all.
  */
@@ -73,7 +143,7 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
   const first = parsed[0].meta;
   const elsewhere = await db.imagingStudy.findFirst({ where: { studyInstanceUid: first.studyInstanceUid, patientId: { not: patientId } }, select: { id: true } });
   if (elsewhere) throw new AppError("This study is already filed under another patient. Nothing was stored.", 409);
-  const existing = await db.imagingStudy.findFirst({ where: { patientId, studyInstanceUid: first.studyInstanceUid }, select: { id: true, status: true, images: { select: { sopInstanceUid: true } } } });
+  const existing = await db.imagingStudy.findFirst({ where: { patientId, studyInstanceUid: first.studyInstanceUid }, select: { ...LABEL, status: true, images: { select: { sopInstanceUid: true } } } });
   if (existing?.status === "REPORTED") throw new AppError("This study has been reported, so no images can be added to it.", 409);
   const have = new Set(existing?.images.map((i) => i.sopInstanceUid));
   const fresh = parsed.filter((p, n) => !have.has(p.meta.sopInstanceUid) && parsed.findIndex((q) => q.meta.sopInstanceUid === p.meta.sopInstanceUid) === n);
@@ -88,16 +158,21 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
       // Takes the study's row lock, so images cannot slip into a study while its report is being signed
       const open = await tx.imagingStudy.updateMany({ where: { id: existing.id, status: "AWAITING_REPORT" }, data: { status: "AWAITING_REPORT" } });
       if (!open.count) throw new AppError("This study has been reported, so no images can be added to it.", 409);
-      await tx.imagingImage.createMany({ data: images.map((i) => ({ ...i, studyId: existing.id })), skipDuplicates: true });
+      await tx.imagingImage.createMany({ data: images.map((i) => ({ ...i, studyId: existing.id, seal: sealOf(existing, i) })), skipDuplicates: true });
       return existing;
-    })
-    : await db.imagingStudy.create({
-      data: {
-        patientId, source: "DICOM", studyInstanceUid: first.studyInstanceUid, accessionNumber: first.accessionNumber.slice(0, 64) || null, modality: DICOM_MODALITY[first.modality] ?? "OTHER",
-        bodyPart: (first.bodyPart || first.description || "Not stated").slice(0, 80), indication: first.description.slice(0, 300) || null, performedAt, uploadedById: actor.id, images: { create: images },
-      },
-      select: { id: true },
-    }).catch((e: { code?: string }) => {
+    }, { timeout: 30_000 })
+    // The study first, then its images: an image's fingerprint names the study it is filed in
+    : await db.$transaction(async (tx) => {
+      const made = await tx.imagingStudy.create({
+        data: {
+          patientId, source: "DICOM", studyInstanceUid: first.studyInstanceUid, accessionNumber: first.accessionNumber.slice(0, 64) || null, modality: DICOM_MODALITY[first.modality] ?? "OTHER",
+          bodyPart: (first.bodyPart || first.description || "Not stated").slice(0, 80), indication: first.description.slice(0, 300) || null, performedAt, uploadedById: actor.id,
+        },
+        select: LABEL, // as stored: the fingerprint is taken of exactly that
+      });
+      await tx.imagingImage.createMany({ data: images.map((i) => ({ ...i, studyId: made.id, seal: sealOf(made, i) })) });
+      return made;
+    }, { timeout: 30_000 }).catch((e: { code?: string }) => {
       // studyInstanceUid is unique in the database: the same new study uploaded twice at the same moment is filed once
       if (e.code === "P2002") throw new AppError("This study is being filed by another upload right now. Reload the page, then add any images still missing.", 409);
       throw e;
@@ -155,7 +230,11 @@ export async function uploadStudy(actor: Actor, patientId: string, raw: unknown,
     if (!mime) throw new AppError("Only PNG and JPEG pictures can be stored. Export the image from the viewer as JPEG, or photograph the film.", 400);
     return { mime, bytes, sizeBytes: bytes.length };
   }));
-  const study = await db.imagingStudy.create({ data: { patientId, ...i, uploadedById: actor.id, images: { create: images } }, select: { id: true } });
+  const study = await db.$transaction(async (tx) => {
+    const made = await tx.imagingStudy.create({ data: { patientId, ...i, uploadedById: actor.id }, select: LABEL });
+    await tx.imagingImage.createMany({ data: images.map((im) => ({ ...im, studyId: made.id, seal: sealOf(made, im) })) });
+    return { id: made.id };
+  }, { timeout: 30_000 });
   await audit(actor, { type: "create", action: "imaging.upload", resourceType: "ImagingStudy", resourceId: study.id, patientId, detail: `${i.modality}, ${images.length} image(s)` });
   return study;
 }
@@ -165,7 +244,7 @@ export async function listStudies(actor: Actor, patientId: string) {
   mustBeIds(patientId);
   await assertChartAccess(actor, patientId);
   await audit(actor, { type: "read", action: "imaging.view", resourceType: "ImagingStudy", patientId });
-  return db.imagingStudy.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { performedAt: "desc" }, take: 30, include: { images: { select: { id: true }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }] } } });
+  return db.imagingStudy.findMany({ where: { patientId, patient: { deletedAt: null } }, orderBy: { performedAt: "desc" }, take: 30, include: { images: { select: { id: true }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }] } } });
 }
 
 /** One stored picture, for the image route. */
@@ -189,9 +268,10 @@ function seriesViewed(actor: Actor, studyId: string, patientId: string) {
 export async function imageBytes(actor: Actor, imageId: string) {
   authorize(actor, "imaging:read");
   mustBeIds(imageId);
-  const img = await db.imagingImage.findFirst({ where: { id: imageId, study: { patient: { deletedAt: null } } }, select: { mime: true, bytes: true, study: { select: { id: true, patientId: true } } } });
+  const img = await db.imagingImage.findFirst({ where: { id: imageId, study: { patient: { deletedAt: null } } }, select: { ...STORED, study: { select: LABEL } } });
   if (!img) throw notFound("Image not found.");
   await assertChartAccess(actor, img.study.patientId);
+  await assertIntact(actor, img.study, img);
   if (img.mime === "application/dicom") await seriesViewed(actor, img.study.id, img.study.patientId);
   else await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: img.study.id, patientId: img.study.patientId });
   return { mime: img.mime, bytes: img.bytes };
@@ -237,12 +317,13 @@ export async function draftImagingReport(actor: Actor, id: string) {
   mustBeIds(id);
   authorize(actor, "ai:use");
   if (!visionModel()) throw new AppError("No image model is configured for this clinic (AI_VISION_MODEL). Write the report directly.", 400);
-  const study = await db.imagingStudy.findFirst({ where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } }, include: { images: { orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }], select: { id: true } } } });
+  const study = await db.imagingStudy.findFirst({ where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } }, include: { images: { orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }], select: { id: true } } } });
   if (!study) throw notFound("Study not found or already reported.");
   await assertChartAccess(actor, study.patientId);
   // Up to three images, evenly spread through the study. A DICOM slice is shown to the model as a picture in the window stored in the file.
   const ids = (study.images.length <= MAX_IMAGES ? study.images : [0, 0.5, 1].map((f) => study.images[Math.round(f * (study.images.length - 1))])).map((im) => im.id);
-  const pick = await db.imagingImage.findMany({ where: { id: { in: ids } }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }], select: { mime: true, bytes: true } }); // only the chosen images are loaded
+  const pick = await db.imagingImage.findMany({ where: { id: { in: ids } }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }], select: STORED }); // only the chosen images are loaded
+  for (const im of pick) await assertIntact(actor, study, im); // a changed file is not sent to the model either
   const pictures = pick.map((im) => {
     if (im.mime !== "application/dicom") return `data:${im.mime};base64,${Buffer.from(im.bytes).toString("base64")}`;
     const { meta, pixels } = (() => { try { return readDicom(new Uint8Array(im.bytes)); } catch (e) { throw new AppError(e instanceof DicomError ? e.message : "An image of this study could not be read.", 400); } })();
