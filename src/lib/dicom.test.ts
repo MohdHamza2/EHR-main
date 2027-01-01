@@ -1,11 +1,24 @@
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { CT_WINDOWS, defaultWindow, DicomError, isDicom, decodeRle, readDicom, RLE, windowImage } from "./dicom";
-import { phantomSlice, phantomStudy, writeDicom } from "./dicom-fixture";
+import { CT_WINDOWS, defaultWindow, DicomError, isDicom, decodeRle, jpegHeader, readDicom, RLE, windowImage } from "./dicom";
+import { flatJpeg, losslessJpeg, phantomSlice, phantomStudy, writeDicom } from "./dicom-fixture";
 import { imageType } from "./image";
 import { greyPng } from "./png";
 
 const base = { patientId: "SH0000000001", studyUid: "2.25.100", sopUid: "2.25.100.1.1", rows: 2, columns: 3 };
+/** The packed frame of a synthetic file: it is the last item before the 8-byte closing delimiter, and its 4-byte length sits before it. */
+const readFrame = (file: Uint8Array) => {
+  const tag = [0xfe, 0xff, 0x00, 0xe0];
+  let at = -1;
+  for (let i = file.length - 12; i > 0; i--) if (tag.every((b, k) => file[i + k] === b)) { at = i; break; }
+  const length = new DataView(file.buffer, file.byteOffset).getUint32(at + 4, true);
+  let frame = file.slice(at + 8, at + 8 + length);
+  if (frame[frame.length - 1] === 0 && frame[frame.length - 3] === 0xff && frame[frame.length - 2] === 0xd9) frame = frame.slice(0, -1); // the padding byte of an odd-length stream
+  return frame;
+};
+/** Where a two-byte marker first stands in a stream, and the stream with bytes put in, or taken out, at a place. */
+const markerAt = (f: Uint8Array, m: number) => f.findIndex((b, i) => b === 0xff && f[i + 1] === m);
+const splice = (f: Uint8Array, at: number, remove: number, add: number[] = []) => Uint8Array.from([...f.slice(0, at), ...add, ...f.slice(at + remove)]);
 
 describe("reading a DICOM file", () => {
   it("reads the identifiers, geometry and values of an uncompressed image", () => {
@@ -54,14 +67,346 @@ describe("reading a DICOM file", () => {
   it("refuses what it cannot show faithfully, and says why", () => {
     const px = new Uint16Array(6);
     expect(() => readDicom(new Uint8Array(400))).toThrow("not a DICOM file");
-    expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.70" }))).toThrow(/compressed/);
-    expect(() => readDicom(writeDicom({ ...base, pixels: px, samplesPerPixel: 3 }))).toThrow(/colour/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.90" }))).toThrow(/compressed with JPEG 2000/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.80" }))).toThrow(/compressed with JPEG-LS/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.100" }))).toThrow(/compressed in a form this viewer does not read/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: px, samplesPerPixel: 3 }))).toThrow(/colours in a way this viewer does not read \(MONOCHROME2, 3 values a pixel\)/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: new Uint8Array(6), photometric: "PALETTE COLOR" }))).toThrow(/palette/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: new Uint8Array(18), samplesPerPixel: 3, photometric: "YBR_FULL_422" }))).toThrow(/colours in a way/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: new Uint16Array(18), samplesPerPixel: 3, photometric: "RGB" }))).toThrow(/16 bits per value/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: new Uint8Array(18), samplesPerPixel: 3, photometric: "RGB", transferSyntax: RLE }))).toThrow(/packed with RLE/);
     // a "deflated" file is refused before anything is unpacked: a small upload could otherwise expand to gigabytes
     expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.1.99" }))).toThrow(/compressed/);
     expect(() => readDicom(writeDicom({ ...base, rows: 9, pixels: px }))).toThrow(/no complete image/);
     expect(() => readDicom(writeDicom({ ...base, sopUid: "not-a-uid", pixels: px }))).toThrow(DicomError);
     expect(() => readDicom(writeDicom({ ...base, pixels: px }).slice(0, 200))).toThrow(DicomError);
     expect(imageType(writeDicom({ ...base, pixels: px }))).toBeNull(); // a DICOM file is never mistaken for a picture
+  });
+});
+
+describe("colour", () => {
+  // red, green, blue, white, black, a mid grey: 3 across, 2 down
+  const rgb = Uint8Array.from([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 90, 90, 90]);
+  const colour = { ...base, samplesPerPixel: 3, photometric: "RGB" };
+
+  it("reads red, green and blue for each pixel, and says the image is colour and exact", () => {
+    const { meta, pixels } = readDicom(writeDicom({ ...colour, pixels: rgb, planar: 0 }));
+    expect([meta.colour, meta.lossy, meta.signed, meta.bitsAllocated]).toEqual([true, false, false, 8]);
+    expect(pixels).toBeInstanceOf(Uint8Array);
+    expect([...pixels]).toEqual([...rgb]);
+    expect(readDicom(writeDicom({ ...base, pixels: new Uint16Array(6) })).meta).toMatchObject({ colour: false, lossy: false });
+  });
+
+  it("puts the channels back in turn when the file holds all the reds, then the greens, then the blues", () => {
+    const planes = Uint8Array.from([0, 1, 2].flatMap((c) => [0, 1, 2, 3, 4, 5].map((i) => rgb[i * 3 + c])));
+    expect([...readDicom(writeDicom({ ...colour, pixels: planes, planar: 1 })).pixels]).toEqual([...rgb]);
+    expect([...readDicom(writeDicom({ ...colour, pixels: planes, planar: 0 })).pixels]).toEqual([...planes]); // and only then
+  });
+
+  it("turns YBR_FULL into red, green, blue by the DICOM equations", () => {
+    // the same six colours as luminance and two colour differences (PS3.3 C.7.6.3.1.2), rounded
+    const ybr = Uint8Array.from([76, 85, 255, 150, 44, 21, 29, 255, 107, 255, 128, 128, 0, 128, 128, 90, 128, 128]);
+    const back = [...readDicom(writeDicom({ ...colour, photometric: "YBR_FULL", pixels: ybr })).pixels];
+    expect(back.length).toBe(18);
+    back.forEach((v, i) => expect(Math.abs(v - rgb[i])).toBeLessThanOrEqual(2));
+    expect(back.slice(9)).toEqual([255, 255, 255, 0, 0, 0, 90, 90, 90]); // greys are exact: no colour difference to round
+  });
+
+  it("marks an image that was lossy at an earlier step, even when it is stored unpacked now", () => {
+    expect(readDicom(writeDicom({ ...colour, pixels: rgb, lossy: true })).meta.lossy).toBe(true);
+    expect(readDicom(writeDicom({ ...base, pixels: new Uint16Array(6), lossy: true })).meta.lossy).toBe(true);
+  });
+
+  it("writes a colour picture as a truecolour PNG", () => {
+    const png = greyPng(rgb, 3, 2, 3);
+    expect(imageType(png)).toBe("image/png");
+    expect(png[25]).toBe(2); // colour type: truecolour
+    const rows = inflateSync(png.subarray(png.indexOf("IDAT") + 4, png.indexOf("IEND") - 8));
+    expect([...rows]).toEqual([0, ...rgb.subarray(0, 9), 0, ...rgb.subarray(9)]);
+    expect(() => greyPng(rgb, 3, 2)).toThrow(/size/);
+  });
+});
+
+describe("JPEG Lossless", () => {
+  const lossless = "1.2.840.10008.1.2.4.70";
+  // long flat runs, steps, single values, the two ends of the range and sign changes
+  const values = (n: number, lo: number, hi: number) => Array.from({ length: n }, (_, i) => (i < 40 ? lo : i % 11 === 0 ? hi : i % 7 === 0 ? lo : Math.round(lo + ((hi - lo) * ((i * 37) % 101)) / 100)));
+
+  it("gives back exactly the stored values: 16-bit signed, 16-bit unsigned and 8-bit", () => {
+    const shape = { ...base, rows: 12, columns: 20, transferSyntax: lossless };
+    for (const px of [Int16Array.from(values(240, -32768, 32767)), Uint16Array.from(values(240, 0, 65535)), Uint8Array.from(values(240, 0, 255))]) {
+      const plain = readDicom(writeDicom({ ...shape, transferSyntax: undefined, pixels: px, signed: px instanceof Int16Array }));
+      const packed = readDicom(writeDicom({ ...shape, pixels: px, signed: px instanceof Int16Array }));
+      expect(packed.pixels).toBeInstanceOf(px.constructor);
+      expect([...packed.pixels]).toEqual([...px]);
+      expect({ ...packed.meta }).toEqual({ ...plain.meta });
+      expect(packed.meta.lossy).toBe(false);
+    }
+    expect([...readDicom(writeDicom({ ...shape, transferSyntax: "1.2.840.10008.1.2.4.57", pixels: Uint8Array.from(values(240, 0, 255)) })).pixels]).toEqual(values(240, 0, 255));
+  });
+
+  it("carries the sign up when a signed value is stored in 12 bits", () => {
+    const px = Int16Array.from(values(240, -2048, 2047));
+    const { pixels } = readDicom(writeDicom({ ...base, rows: 12, columns: 20, transferSyntax: lossless, pixels: px, signed: true, bitsStored: 12 }));
+    expect([...pixels]).toEqual([...px]);
+    // unsigned: the same 12 bits stay as they are
+    const un = Uint16Array.from(values(240, 0, 4095));
+    expect([...readDicom(writeDicom({ ...base, rows: 12, columns: 20, transferSyntax: lossless, pixels: un, bitsStored: 12 })).pixels]).toEqual([...un]);
+  });
+
+  it("gives back a colour image exactly", () => {
+    const rgb = Uint8Array.from(values(5 * 4 * 3, 0, 255));
+    const { meta, pixels } = readDicom(writeDicom({ ...base, rows: 4, columns: 5, transferSyntax: lossless, pixels: rgb, samplesPerPixel: 3, photometric: "RGB" }));
+    expect([meta.colour, meta.lossy]).toEqual([true, false]);
+    expect([...pixels]).toEqual([...rgb]);
+  });
+
+  it("refuses a stream that is cut short, damaged, or not the size its header says", () => {
+    const px = Int16Array.from(values(240, -1000, 3000));
+    const good = writeDicom({ ...base, rows: 12, columns: 20, transferSyntax: lossless, pixels: px, signed: true });
+    expect([...readFrame(good).slice(-2)]).toEqual([0xff, 0xd9]); // the helper finds the whole stream
+    // the file says 13 rows, the stream 12
+    expect(() => readDicom(writeDicom({ ...base, rows: 13, columns: 20, transferSyntax: lossless, pixels: new Int16Array(260), signed: true, frame: readFrame(good) }))).toThrow(/damaged/);
+    // a lossless stream in a file that says it is lossy JPEG, and the other way round
+    expect(() => readDicom(writeDicom({ ...base, rows: 12, columns: 20, transferSyntax: "1.2.840.10008.1.2.4.50", pixels: new Uint8Array(240), frame: readFrame(good) }))).toThrow(/damaged/);
+    expect(() => readDicom(writeDicom({ ...base, rows: 8, columns: 8, transferSyntax: lossless, pixels: new Uint8Array(64), frame: flatJpeg([[7]], 1) }))).toThrow(/damaged/);
+    // more bits a value than the file has room for
+    expect(() => readDicom(writeDicom({ ...base, rows: 12, columns: 20, transferSyntax: lossless, pixels: new Uint8Array(240), frame: readFrame(good) }))).toThrow(/damaged/);
+    // not a JPEG stream at all
+    expect(() => readDicom(writeDicom({ ...base, rows: 12, columns: 20, transferSyntax: lossless, pixels: px, signed: true, frame: new Uint8Array(300) }))).toThrow(/damaged/);
+    // cut in the middle of the picture, cut just before the end, and with a piece lost from the middle
+    const whole = readFrame(good), cut = (frame: Uint8Array) => () => readDicom(writeDicom({ ...base, rows: 12, columns: 20, transferSyntax: lossless, pixels: px, signed: true, frame }));
+    expect([...cut(whole)().pixels]).toEqual([...px]);
+    expect(cut(whole.slice(0, 120))).toThrow(/damaged/);
+    expect(cut(whole.slice(0, whole.length - 4))).toThrow(/damaged/);
+    expect(cut(Uint8Array.from([...whole.slice(0, 150), ...whole.slice(170)]))).toThrow(/damaged/);
+    // bytes the picture did not need, left before the end marker: the decoder finishes every row and stops short of the end
+    expect(cut(splice(whole, whole.length - 2, 0, [1, 2, 3, 4, 5, 6]))).toThrow(/damaged/);
+    // the same stream relabelled as a lossy process, which this decoder would unpack all the same
+    const sof = markerAt(whole, 0xc3), sos = markerAt(whole, 0xda);
+    expect(cut(splice(whole, sof + 1, 1, [0xc1]))).toThrow(/damaged/);
+    // a point transform, which is not read here, and a restart interval that does not fit the picture
+    expect(cut(splice(whole, sos + 9, 1, [1]))).toThrow(/of a kind this viewer does not read/);
+    expect(cut(splice(whole, sos, 0, [0xff, 0xdd, 0, 4, 0, 20]))).toThrow(/of a kind this viewer does not read/);
+    expect(cut(splice(whole, sof + 11, 1, [0x22]))).toThrow(/of a kind this viewer does not read/); // values at two resolutions
+    expect(cut(splice(whole, sos + 6, 1, [0x10]))).toThrow(/of a kind this viewer does not read/); // a code table that was never given
+    expect(cut(splice(whole, sos + 7, 1, [0]))).toThrow(/of a kind this viewer does not read/); // no predictor
+    // relabelled as a baseline stream throughout: it passes as one, and only the check of the process refuses it here
+    expect(jpegHeader(splice(splice(whole, sof + 1, 1, [0xc0]), sos + 7, 2, [0, 63]))).toMatchObject({ process: 0 });
+    expect(cut(splice(splice(whole, sof + 1, 1, [0xc0]), sos + 7, 2, [0, 63]))).toThrow(/damaged/);
+    // values the stream's own bit depth cannot hold: 12-bit values in a stream that says 8
+    const twelve = losslessJpeg(Uint16Array.from(values(240, 0, 4095)), 12, 20, 1, 12); twelve[markerAt(twelve, 0xc3) + 4] = 8;
+    expect(() => readDicom(writeDicom({ ...base, rows: 12, columns: 20, transferSyntax: lossless, pixels: new Uint8Array(240), frame: twelve }))).toThrow(/damaged/);
+  });
+
+  const shape = { ...base, rows: 12, columns: 20, transferSyntax: lossless };
+  // A stream written out by hand, so that its codes are of three lengths: "0" for size 1, "10" for size 0, "110" for size 2.
+  // 9C EF is then 1 0 | 0 1 | 110 01 | 110 11 + filling: differences 0, +1, -2, +3 from 128.
+  const byHand = (rows: number, data: number[], restart = 0, table = [1, 1, 1, 1, 0, 2]) => Uint8Array.from([0xff, 0xd8,
+    0xff, 0xc3, 0, 11, 8, 0, rows, 0, 4, 1, 1, 0x11, 0,
+    0xff, 0xc4, 0, 22, 0, ...table.slice(0, 3), ...Array(13).fill(0), ...table.slice(3),
+    ...(restart ? [0xff, 0xdd, 0, 4, 0, restart] : []),
+    0xff, 0xda, 0, 8, 1, 1, 0, 1, 0, 0, ...data, 0xff, 0xd9]);
+  const small = (rows: number, frame: Uint8Array) => () => [...readDicom(writeDicom({ ...base, rows, columns: 4, transferSyntax: lossless, pixels: new Uint8Array(rows * 4), frame })).pixels];
+
+  it("reads codes of different lengths, and a restart interval of more than one row", () => {
+    expect(small(1, byHand(1, [0x9c, 0xef]))()).toEqual([128, 129, 127, 130]);
+    // three rows, a restart marker after two: the second row is predicted from the first, the third starts afresh
+    expect(small(3, byHand(3, [0x9c, 0xee, 0x73, 0xbf, 0xff, 0xd0, 0x9c, 0xef], 8))()).toEqual([128, 129, 127, 130, 128, 129, 127, 130, 128, 129, 127, 130]);
+  });
+
+  it("refuses bits that are no code, a table that cannot be one, and a restart marker that is not where it is due", () => {
+    const one = losslessJpeg([5], 1, 1, 1, 8), data = markerAt(one, 0xda) + 10;
+    expect(() => readDicom(writeDicom({ ...base, rows: 1, columns: 1, transferSyntax: lossless, pixels: new Uint8Array(1), frame: Uint8Array.from([...one.slice(0, data), 0xf8, 0, 0xff, 0xd9]) }))).toThrow(/damaged and could not be read/);
+    // three codes of one bit, where there can be two
+    expect(small(1, byHand(1, [0x0f], 0, [3, 0, 0, 0, 0, 1]))).toThrow(/damaged and could not be read/);
+    // one spare byte before the restart marker, and no second row after it: the marker must not be read as the row
+    const spare = byHand(2, [0x0f, 0x00, 0xff, 0xd0], 4, [1, 1, 1, 0, 1, 2]);
+    expect(jpegHeader(spare)).not.toBeNull();
+    expect(small(2, spare)).toThrow(/damaged and could not be read/);
+  });
+
+  it("does not guess a sign when the file and the stream disagree about the bits stored", () => {
+    const px = Int16Array.from(values(240, -2048, 2047)), frame = losslessJpeg(px, 12, 20, 1, 12);
+    expect([...readDicom(writeDicom({ ...shape, pixels: px, signed: true, bitsStored: 12, frame })).pixels]).toEqual([...px]);
+    expect(() => readDicom(writeDicom({ ...shape, pixels: px, signed: true, bitsStored: 16, frame }))).toThrow(/disagree about how many bits hold a value/);
+    // unsigned values have no sign to place, and a full 16-bit stream in a file that stores 12 is read as it is
+    const un = Uint16Array.from(values(240, 0, 4095));
+    expect([...readDicom(writeDicom({ ...shape, pixels: un, bitsStored: 16, frame: losslessJpeg(un, 12, 20, 1, 12) })).pixels]).toEqual([...un]);
+    expect([...readDicom(writeDicom({ ...shape, pixels: px, signed: true, bitsStored: 12, frame: losslessJpeg(px, 12, 20, 1, 16) })).pixels]).toEqual([...px]);
+  });
+
+  it("reads ordinary values whose bytes happen to look like the run refused in lossy streams", () => {
+    const px = Uint16Array.from([4081, 4082, 36850, 36850, 36850, ...Array(9).fill(36847), ...Array(5).fill(8160)]), frame = losslessJpeg(px, 1, 19, 1, 16);
+    const scan = frame.slice(markerAt(frame, 0xda) + 10);
+    expect([...scan.slice(1, 5)]).toEqual([0xff, 0, 0, 0xe0]); // the run is there
+    expect([...readDicom(writeDicom({ ...base, rows: 1, columns: 19, transferSyntax: lossless, pixels: px, frame })).pixels]).toEqual([...px]);
+  });
+
+  it("reads a picture that ends exactly on a byte, down to its last value", () => {
+    // the decoder first used for this dropped the last value of such a stream
+    for (const [rows, columns] of [[2, 4], [1, 8], [8, 8], [3, 5], [16, 16]]) for (const v of [128, 0, 77]) {
+      const flat = new Uint8Array(rows * columns).fill(v);
+      expect([...readDicom(writeDicom({ ...base, rows, columns, transferSyntax: lossless, pixels: flat })).pixels]).toEqual([...flat]);
+    }
+  });
+
+  it("reads each of the seven predictors, at 8, 12 and 16 bits, in greyscale and colour", () => {
+    for (let predictor = 1; predictor <= 7; predictor++) {
+      for (const [px, precision, signed] of [[Uint8Array.from(values(240, 0, 255)), 8, false], [Int16Array.from(values(240, -2048, 2047)), 12, true], [Uint16Array.from(values(240, 0, 65535)), 16, false], [Int16Array.from(values(240, -32768, 32767)), 16, true]] as const) {
+        const frame = losslessJpeg(px, 12, 20, 1, precision, false, predictor);
+        expect(jpegHeader(frame)?.scan.predictor).toBe(predictor);
+        expect([...readDicom(writeDicom({ ...shape, pixels: px, signed, bitsStored: precision, frame })).pixels]).toEqual([...px]);
+      }
+      const rgb = Uint8Array.from(values(7 * 6 * 3, 0, 255));
+      expect([...readDicom(writeDicom({ ...shape, rows: 6, columns: 7, pixels: rgb, samplesPerPixel: 3, photometric: "RGB", frame: losslessJpeg(rgb, 6, 7, 3, 8, false, predictor) })).pixels]).toEqual([...rgb]);
+    }
+    // the predictors do differ: a stream written with one and read with another is not the picture
+    const px = Uint8Array.from(values(240, 0, 255)), mixed = losslessJpeg(px, 12, 20, 1, 8, false, 4); mixed[markerAt(mixed, 0xda) + 7] = 7;
+    const wrong = (() => { try { return [...readDicom(writeDicom({ ...shape, pixels: px, frame: mixed })).pixels]; } catch { return []; } })();
+    expect(wrong).not.toEqual([...px]);
+  });
+
+  it("starts prediction afresh at each restart marker, in greyscale and colour", () => {
+    const px = Int16Array.from(values(240, -1000, 3000));
+    for (const predictor of [1, 4, 7]) {
+      const rowByRow = losslessJpeg(px, 12, 20, 1, 16, true, predictor); // a restart marker before each row but the first
+      expect([markerAt(rowByRow, 0xdd) > 0, rowByRow.filter((b, i) => rowByRow[i - 1] === 0xff && b >= 0xd0 && b <= 0xd7).length]).toEqual([true, 11]);
+      expect([...readDicom(writeDicom({ ...shape, pixels: px, signed: true, frame: rowByRow })).pixels]).toEqual([...px]);
+    }
+    const rgb = Uint8Array.from(values(7 * 6 * 3, 0, 255));
+    expect([...readDicom(writeDicom({ ...shape, rows: 6, columns: 7, pixels: rgb, samplesPerPixel: 3, photometric: "RGB", frame: losslessJpeg(rgb, 6, 7, 3, 8, true) })).pixels]).toEqual([...rgb]);
+    // a restart marker gone, two out of order, and an interval that is not a whole number of rows
+    const good = losslessJpeg(px, 12, 20, 1, 16, true), first = markerAt(good, 0xd0), read = (frame: Uint8Array) => () => readDicom(writeDicom({ ...shape, pixels: px, signed: true, frame }));
+    expect(read(splice(good, first, 2))).toThrow(/of a kind this viewer does not read/);
+    expect(read(splice(good, first + 1, 1, [0xd3]))).toThrow(/of a kind this viewer does not read/);
+    expect(read(splice(good, markerAt(good, 0xdd) + 5, 1, [19]))).toThrow(/of a kind this viewer does not read/);
+  });
+});
+
+describe("lossy JPEG", () => {
+  const baseline = "1.2.840.10008.1.2.4.50";
+  const jpeg = { ...base, rows: 16, columns: 16, transferSyntax: baseline, pixels: new Uint8Array(0) };
+  const block = (px: ArrayLike<number>, step: number, bx: number, by: number) => [0, 1, 2].slice(0, step).map((c) => px[((by * 8 + 3) * 16 + bx * 8 + 5) * step + c]);
+
+  it("reads a greyscale image, one value a pixel, and marks it lossy", () => {
+    const { meta, pixels } = readDicom(writeDicom({ ...jpeg, frame: flatJpeg([[0], [255], [100], [201]], 2) }));
+    expect([meta.colour, meta.lossy, meta.bitsAllocated, pixels.length]).toEqual([false, true, 8, 256]);
+    expect(pixels).toBeInstanceOf(Uint8Array);
+    expect([block(pixels, 1, 0, 0), block(pixels, 1, 1, 0), block(pixels, 1, 0, 1), block(pixels, 1, 1, 1)].flat()).toEqual([0, 255, 100, 201]);
+    expect(new Set(pixels.subarray(0, 8)).size).toBe(1); // a block is flat
+    expect(readDicom(writeDicom({ ...jpeg, transferSyntax: "1.2.840.10008.1.2.4.51", frame: flatJpeg([[0], [255], [100], [201]], 2) })).pixels[0]).toBe(0);
+  });
+
+  // one block of pure red stored as luminance and colour differences, one stored as red, green, blue
+  const asYbr = [[76, 85, 255], [76, 85, 255], [76, 85, 255], [76, 85, 255]], red = (v: number[]) => v[0] > 250 && v[1] < 5 && v[2] < 5;
+  const first = (frame: Uint8Array, photometric: string) => { const r = readDicom(writeDicom({ ...jpeg, frame, samplesPerPixel: 3, photometric })); expect([r.meta.colour, r.meta.lossy, r.pixels.length]).toEqual([true, true, 768]); return block(r.pixels, 3, 1, 1); };
+
+  it("takes the colour model from the DICOM header when the stream does not say", () => {
+    expect(red(first(flatJpeg(asYbr, 2), "YBR_FULL"))).toBe(true);
+    expect(red(first(flatJpeg(asYbr, 2), "YBR_FULL_422"))).toBe(true);
+    expect(first(flatJpeg(asYbr, 2), "RGB")).toEqual([76, 85, 255]); // stored as it is: no conversion
+    expect(first(flatJpeg([[255, 0, 0], [0, 255, 0], [0, 0, 255], [9, 8, 7]], 2), "RGB")).toEqual([9, 8, 7]);
+  });
+
+  it("believes the stream's own marker over the header", () => {
+    expect(red(first(flatJpeg(asYbr, 2, "JFIF"), "RGB"))).toBe(true);
+    expect(red(first(flatJpeg(asYbr, 2, "Adobe, YCbCr"), "RGB"))).toBe(true);
+    expect(first(flatJpeg(asYbr, 2, "Adobe, as stored"), "YBR_FULL")).toEqual([76, 85, 255]);
+  });
+
+  it("refuses 12-bit lossy JPEG, and a stream that does not match its header or is cut short", () => {
+    const grey = flatJpeg([[0], [255], [100], [201]], 2);
+    expect(() => readDicom(writeDicom({ ...jpeg, pixels: new Uint16Array(0), frame: grey }))).toThrow(/12-bit lossy JPEG/);
+    const twelve = grey.slice(); twelve[twelve.indexOf(0xc0, 2) + 3] = 12; // the frame header's "bits a value"
+    expect(jpegHeader(twelve)?.precision).toBe(12);
+    expect(() => readDicom(writeDicom({ ...jpeg, frame: twelve }))).toThrow(/12-bit lossy JPEG/);
+    expect(() => readDicom(writeDicom({ ...jpeg, rows: 8, frame: grey }))).toThrow(/damaged/); // 16 rows in the stream
+    expect(() => readDicom(writeDicom({ ...jpeg, frame: grey, samplesPerPixel: 3, photometric: "RGB" }))).toThrow(/damaged/); // one component, not three
+    expect(() => readDicom(writeDicom({ ...jpeg, frame: flatJpeg(asYbr, 2) }))).toThrow(/damaged/); // three, not one
+    expect(() => readDicom(writeDicom({ ...jpeg, frame: new Uint8Array(200) }))).toThrow(/damaged/);
+    expect(() => readDicom(writeDicom({ ...jpeg, frame: grey.slice(0, grey.length - 6) }))).toThrow(/damaged/);
+  });
+
+  it("reads what a JPEG stream says about itself, and nothing from bytes that are not one", () => {
+    expect(jpegHeader(flatJpeg(asYbr, 2))).toMatchObject({ process: 0, precision: 8, rows: 16, columns: 16, components: 3, ycc: undefined, subsampled: false });
+    expect(jpegHeader(flatJpeg([[1]], 1, "JFIF"))).toMatchObject({ process: 0, precision: 8, rows: 8, columns: 8, components: 1, ycc: true, subsampled: false });
+    const unusual = flatJpeg(asYbr, 2, "Adobe, YCbCr"); unusual[11] = 0x58; // "AdobeX": not the marker the decoder knows, so not believed here either
+    expect(jpegHeader(unusual)).toMatchObject({ ycc: undefined });
+    expect(jpegHeader(flatJpeg(asYbr, 2, "Adobe, as stored"))?.ycc).toBe(false);
+    expect(jpegHeader(new Uint8Array(0))).toBeNull();
+    expect(jpegHeader(Uint8Array.from([0xff, 0xd8, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]))).toBeNull(); // picture data with no frame header before it
+    expect(jpegHeader(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xff, 1, 2]))).toBeNull(); // a segment longer than the bytes
+    expect(jpegHeader(Uint8Array.from([0xff, 0xd8, 0xff, 0xc0, 0, 4, 8, 0]))).toBeNull(); // a frame header too short to hold a size
+  });
+
+  const grey4 = () => flatJpeg([[10], [200], [50], [90]], 2);
+  const refused = (frame: Uint8Array, shape: object = {}) => { expect(jpegHeader(frame)).toBeNull(); expect(() => readDicom(writeDicom({ ...jpeg, frame, ...shape }))).toThrow(/damaged, or is of a kind this viewer does not read/); };
+
+  it("refuses, before anything is decoded, a stream built to keep the server busy", () => {
+    const good = grey4();
+    expect(jpegHeader(good)).not.toBeNull();
+    refused(splice(good, 2, 0, Array.from({ length: 2000 }, () => [0xff, 0xc4, 0, 2]).flat())); // thousands of empty table segments
+    refused(splice(good, 2, 0, Array.from({ length: 70 }, () => [0xff, 0xfe, 0, 3, 65]).flat())); // more segments than any real file has
+    expect(jpegHeader(splice(good, 2, 0, Array.from({ length: 20 }, () => [0xff, 0xfe, 0, 3, 65]).flat()))).not.toBeNull(); // a few comments are fine
+    const sof = markerAt(good, 0xc0), sos = markerAt(good, 0xda);
+    refused(splice(good, sof, 0, [...good.slice(sof, sof + 13)])); // a second frame header
+    refused(splice(good, sos, 0, Array.from({ length: 50 }, () => [0xff, 0xda, 0, 6, 0, 0, 63, 0]).flat())); // scans that carry nothing
+    refused(splice(good, sos + 10, 0, [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0])); // a second scan after the first
+    refused(splice(good, 2, 0, [0xff, 0xc4, (2 + 17 + 4080) >> 8, (2 + 17 + 4080) & 255, 0, ...Array(16).fill(255), ...Array(4080).fill(0)])); // a table of 4080 values, all of them there
+    refused(splice(good, 2, 0, [0xff, 0xdb, 0, 3, 0])); // a quantisation table one byte long
+    refused(splice(good, 2, 0, [0xff, 0xf0, 0, 2])); // a marker that has no place in a picture
+    refused(splice(good, sof + 1, 1, [0xc2])); // progressive
+  });
+
+  it("refuses a picture that is only partly there", () => {
+    const wide = { rows: 8, columns: 32 };
+    const whole = flatJpeg([[10], [200], [50], [90]], 4, undefined, 2);
+    expect([0, 8, 16, 24].map((x) => readDicom(writeDicom({ ...jpeg, ...wide, frame: whole })).pixels[x])).toEqual([10, 200, 50, 90]);
+    const rst = markerAt(whole, 0xd0);
+    refused(Uint8Array.from([...whole.slice(0, rst), 0xff, 0xd9]), wide); // ends at a restart marker: half the picture
+    refused(splice(whole, rst, 2), wide); // the restart marker itself is gone
+    refused(splice(whole, rst + 1, 1, [0xd1]), wide); // restart markers out of order
+    refused(Uint8Array.from([...grey4().slice(0, markerAt(grey4(), 0xda)), 0xff, 0xd9])); // tables and a frame header, no picture
+    const three = flatJpeg(asYbr, 2), sos = markerAt(three, 0xda);
+    expect(jpegHeader(splice(three, sos, 12, [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]))).toBeNull(); // a scan that carries one of three components
+    expect(jpegHeader(Uint8Array.from([...grey4(), 0xff]))).not.toBeNull(); // one padding byte, as DICOM adds to an odd length
+    expect(jpegHeader(Uint8Array.from([...grey4(), 0, 0, 0]))).not.toBeNull(); // or zeros
+    refused(Uint8Array.from([...grey4(), 1, 2]));
+    // built on purpose: where the restart marker is due, bytes this decoder takes for a damaged segment, so that it skips the marker and leaves half the picture blank
+    const sixteen = flatJpeg(Array.from({ length: 16 }, () => [200]), 4, undefined, 8), due = markerAt(sixteen, 0xd0);
+    expect(readDicom(writeDicom({ ...jpeg, rows: 32, columns: 32, frame: sixteen })).pixels[31 * 32 + 31]).toBe(200);
+    refused(Uint8Array.from([...sixteen.slice(0, due), 0xff, 0, 0, 0xe0, 0, 4, 0xff, 0xd0, 0xff, 0xd9]), { rows: 32, columns: 32 });
+    // two components under one number: the decoder would read one of them twice
+    const twice = three.slice(); twice[markerAt(three, 0xc0) + 13] = 1; twice[sos + 7] = 1;
+    expect(jpegHeader(twice)).toBeNull();
+    refused(grey4().slice(0, -2)); // no end marker
+  });
+
+  it("reads a stream with restart markers, also when the last interval is a short one", () => {
+    const three = flatJpeg([[10], [200], [50]], 3, undefined, 2); // two blocks, a restart marker, one block
+    expect(markerAt(three, 0xd0)).toBeGreaterThan(0);
+    expect([0, 8, 16].map((x) => readDicom(writeDicom({ ...jpeg, rows: 8, columns: 24, frame: three })).pixels[x])).toEqual([10, 200, 50]);
+    // the same with a sampling factor on its one component, which means nothing but which some writers put there
+    const factor = splice(three, markerAt(three, 0xc0) + 11, 1, [0x22]);
+    expect([0, 8, 16].map((x) => readDicom(writeDicom({ ...jpeg, rows: 8, columns: 24, frame: factor })).pixels[x])).toEqual([10, 200, 50]);
+    const colour = readDicom(writeDicom({ ...jpeg, frame: flatJpeg([[255, 0, 0], [0, 255, 0], [0, 0, 255], [9, 8, 7]], 2, undefined, 1), samplesPerPixel: 3, photometric: "RGB" }));
+    expect([block(colour.pixels, 3, 0, 0), block(colour.pixels, 3, 1, 0), block(colour.pixels, 3, 0, 1), block(colour.pixels, 3, 1, 1)]).toEqual([[255, 0, 0], [0, 255, 0], [0, 0, 255], [9, 8, 7]]);
+  });
+
+  it("refuses colours whose two labels cannot both be right", () => {
+    // the first component at twice the resolution of the other two: how luminance and colour are stored, under a header that says red, green, blue
+    const plain = flatJpeg(asYbr, 2), sampled = splice(plain, markerAt(plain, 0xc0) + 11, 1, [0x22]);
+    expect(jpegHeader(sampled)).toMatchObject({ subsampled: true, ycc: undefined });
+    expect(() => readDicom(writeDicom({ ...jpeg, frame: sampled, samplesPerPixel: 3, photometric: "RGB" }))).toThrow(/laid out as luminance and colour/);
+    // a JFIF marker says one thing and an Adobe marker the other
+    const jfif = flatJpeg(asYbr, 2, "JFIF"), adobe = flatJpeg(asYbr, 2, "Adobe, as stored");
+    refused(splice(jfif, 20, 0, [...adobe.slice(2, 18)]), { samplesPerPixel: 3, photometric: "YBR_FULL" });
+    expect(jpegHeader(splice(jfif, 20, 0, [...flatJpeg(asYbr, 2, "Adobe, YCbCr").slice(2, 18)]))?.ycc).toBe(true); // two that agree
+    const fourColour = adobe.slice(); fourColour[17] = 2;
+    refused(fourColour, { samplesPerPixel: 3, photometric: "YBR_FULL" });
+    const shifted = plain.slice(); shifted[markerAt(plain, 0xda) + 11] = 1; // a point transform
+    refused(shifted, { samplesPerPixel: 3, photometric: "YBR_FULL" });
   });
 });
 
