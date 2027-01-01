@@ -13,7 +13,8 @@ What the imaging module does, what was checked, and where it stops. The AI part 
 
 ## Checks made when DICOM files arrive
 
-- The file must be a real DICOM Part 10 file with greyscale, single-frame pixel data, either uncompressed or (since 1.6) packed with RLE Lossless, which loses nothing. Anything else is refused with a plain message that says why: other compressed forms, the retired big-endian form, colour, multi-frame, or a bit depth other than 8 or 16.
+- The file must be a real DICOM Part 10 file with single-frame pixel data, greyscale or (since 1.41) colour. It may be uncompressed, packed with RLE Lossless (since 1.6), or packed with JPEG Lossless or lossy JPEG (since 1.41). Anything else is refused with a plain message that names the form: JPEG 2000, JPEG-LS, 12-bit lossy JPEG, palette colour, 16-bit colour, colour RLE, the retired big-endian form, multi-frame, or a bit depth other than 8 or 16.
+- JPEG data is walked from start to end before it is decoded: one frame and one scan, tables of the right length, restart markers in order and as many as the picture size calls for, and the end marker where the data ends. The picture size and bit depth in the JPEG data must agree with the DICOM header. A file that fails any of these is refused whole; nothing is stored and nothing is shown half-drawn.
 - The patient number inside the files must equal the record number of the chart they are uploaded to. Files for another patient are refused and nothing is stored.
 - Files with the patient number removed are accepted only when the person ticks a box saying they checked the files belong to this patient.
 - All files in one upload must belong to one study. A study already filed under one patient cannot be filed under another.
@@ -23,6 +24,14 @@ What the imaging module does, what was checked, and where it stops. The AI part 
 ## How pictures are drawn
 
 Pixel values are converted with the rescale slope and intercept in the file and shown with the DICOM linear window function (PS3.3 C.11.2.1.2). The code is in `src/lib/dicom.ts` with tests in `src/lib/dicom.test.ts`. The viewer says on screen that it is **not a certified diagnostic display**: report from the diagnostic workstation where there is one.
+
+**Colour (1.41).** A colour image is drawn as stored. Window level, width and the CT presets mean nothing for colour and are hidden; Invert still works. Luminance-and-colour files (YBR_FULL) are converted with the equations in PS3.3 C.7.6.3.1.2. Inside JPEG data, the stream's own marker says how its colours are stored; without one, the DICOM header does (PS3.5 8.2.1). When the two contradict each other the file is refused. The screen is not colour-calibrated.
+
+**Lossy images (1.41).** An image packed with lossy JPEG, or marked by its file as having been through a lossy step earlier, carries an amber notice in the viewer: fine detail may differ from what was acquired and cannot be restored.
+
+**JPEG Lossless (1.41)** is decoded by code in `src/lib/dicom.ts` written from ITU-T T.81 Annex H: all seven predictors, 2 to 16 bits, restart markers, greyscale and colour. Lossy JPEG is decoded by jpeg-js (see `THIRD-PARTY-NOTICES.md`).
+
+**What damage is and is not caught.** JPEG has no checksum. A stream that was cut short, lost bytes, or was padded is refused, because the picture no longer ends where the data ends or a value no longer fits the bit depth. A stream in which bits were changed, but which still decodes to a whole picture, cannot be told from the original: in the reviewer's measurements most such changes passed. The uncompressed and RLE forms have the same weakness. Storing a fingerprint at upload and checking it before display is on the roadmap.
 
 ## Audit
 
@@ -40,11 +49,15 @@ Off unless `AI_VISION_MODEL` names an image-capable model on the configured endp
 - A browser test uploads a 5-image synthetic CT study, checks that the wrong patient's files are refused, reads pixel shades off the screen in three windows, scrolls by button and keyboard, re-uploads the same files, and has a physician sign the report (`tests/e2e/03-imaging.spec.ts`).
 - **Real scans (1.6).** `scripts/check-dicom-samples.ts` ran the reader over files kept outside the repository: one X-ray, one CT and one MR series (22 images) from the de-identified set of TCIA's Pseudo-PHI-DICOM-Data, all read; and nine pydicom test files, where the same MR slice stored explicit, implicit and RLE-packed gave identical values and five unsupported files were refused with their reason. The RLE reader also has unit tests with damaged frames. Nobody compared the pictures with a diagnostic workstation.
   Data citation: Rutherford, M., Mun, S.K., Levine, B., Bennett, W.C., Smith, K., Farmer, P., Jarosz, Q., Wagner, U., Farahani, K., Prior, F. (2021). *A DICOM dataset for evaluation of medical image de-identification (Pseudo-PHI-DICOM-Data)*. The Cancer Imaging Archive. https://doi.org/10.7937/s17z-r072 (CC BY 4.0). pydicom test files: https://github.com/pydicom/pydicom (MIT).
+- **Colour and JPEG (1.41).** 25 more unit tests for the reader (35 in all), built on streams written by the test suite itself: every predictor at 8, 12 and 16 bits, restart markers, hand-written streams with codes of different lengths, and cut, padded, relabelled and crafted streams that must be refused. In 62 switch-off checks on the reader's rules, 58 fail a test and the other four are backed by a second rule. The same streams were decoded by an independent decoder with the same values (apart from that decoder's own known faults). Two database tests and one browser test cover filing and viewing.
+- **Real files (1.41).** 18 more pydicom test files (MIT, from https://github.com/pydicom/pydicom and https://github.com/pydicom/pydicom-data), kept outside the repository with their licences. Of the 27 now held, 19 are read and 8 refused with the reason. A JPEG Lossless colour file gives exactly the values of its uncompressed twin. The 8-bit JPEG Lossless ultrasound is byte-for-byte what ffmpeg decodes. A plane-by-plane colour file equals its pixel-by-pixel twin. Lossy files differ from their originals by at most 6 in 255. The one 16-bit JPEG Lossless file (a bone scan) gives a clean picture that matches a lossy copy of the same scan closely (correlation 0.95); there was no exact reference for it.
 - Synthetic test images come from `npx tsx scripts/make-sample-dicom.ts <record number>`. No identifiable patient image was used anywhere.
 
 ## Not built
 
-- Lossy and wavelet-compressed images (JPEG, JPEG 2000, JPEG-LS), colour images and multi-frame files such as cine loops and most ultrasound. Many scanners export compressed files by default; export uncompressed, or see the roadmap.
+- Multi-frame files such as cine loops, JPEG 2000, JPEG-LS, 12-bit lossy JPEG and palette colour. Export those uncompressed, or see the roadmap.
+- A few valid but unusual JPEG layouts are refused: a fill byte before the end marker, a JPEG Lossless stream whose single component carries a sampling factor, a restart interval longer than the picture, progressive and multi-scan JPEG. A JPEG Lossless file whose values do not fit the bit depth it declares is refused as damaged.
+- A signed file packed with JPEG Lossless whose DICOM header and JPEG data disagree about the bits stored is refused, because the sign of its values could not be told.
 - Query and retrieve (QIDO-RS, WADO-RS) and DICOM network services (C-STORE). Since 1.3 a gateway can send studies in over DICOMweb (see [INTEROPERABILITY.md](INTEROPERABILITY.md)); this was tested with synthetic studies built by the test suite, never with a real scanner, gateway or PACS.
 - Measurements, annotations, side-by-side comparison with earlier studies, 3D or multi-plane views.
 - Images are stored in the database (`// shortcut` in `src/server/imaging.ts`); move them to object storage before volumes grow.

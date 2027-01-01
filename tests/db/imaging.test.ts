@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
 import { isDicom, readDicom } from "@/lib/dicom";
-import { phantomStudy, writeDicom } from "@/lib/dicom-fixture";
+import { flatJpeg, phantomSlice, phantomStudy, writeDicom } from "@/lib/dicom-fixture";
 import { fhirEverything } from "@/server/fhir";
 import { imageBytes, listStudies, saveImagingReport, uploadDicom } from "@/server/imaging";
 
@@ -102,5 +102,35 @@ describe("a study sent by a scanner gateway (DICOMweb)", () => {
     expect(study).toMatchObject({ patientId: p.id, source: "DICOM", status: "AWAITING_REPORT" });
     expect(study._count.images).toBe(3);
     expect(await db.auditEvent.count({ where: { action: "imaging.dicom.receive", outcome: "failure" } })).toBe(1);
+  });
+});
+
+describe("packed and colour DICOM files", () => {
+  const uid = "2.25.9000004056";
+  const study = () => ({ patientId: asha.mrn, studyUid: uid, modality: "US", bodyPart: "ABDOMEN" });
+
+  it("refuses by name a packed form it does not read, and a JPEG stream that was cut short, storing nothing", async () => {
+    const j2k = writeDicom({ ...study(), sopUid: `${uid}.9`, rows: 2, columns: 2, pixels: new Uint16Array(4), transferSyntax: "1.2.840.10008.1.2.4.90" });
+    await expect(uploadDicom(who["dr.rao"], asha.id, {}, [file(j2k)])).rejects.toThrow(/File 1: This DICOM file is compressed with JPEG 2000, which this viewer does not read/);
+    const whole = flatJpeg([[10], [200]], 2);
+    const cut = writeDicom({ ...study(), sopUid: `${uid}.8`, rows: 8, columns: 16, pixels: new Uint8Array(0), transferSyntax: "1.2.840.10008.1.2.4.50", frame: whole.slice(0, whole.length - 5) });
+    await expect(uploadDicom(who["dr.rao"], asha.id, {}, [file(cut)])).rejects.toThrow(/File 1: The JPEG data in this DICOM file is damaged, or is of a kind this viewer does not read/);
+    expect(await db.imagingStudy.count({ where: { studyInstanceUid: uid } })).toBe(0);
+  });
+
+  it("files an ultrasound still stored as colour JPEG and a slice packed with JPEG Lossless, and serves them back unchanged", async () => {
+    const colour = writeDicom({ ...study(), sopUid: `${uid}.1`, instanceNumber: 1, rows: 8, columns: 16, pixels: new Uint8Array(0), samplesPerPixel: 3, photometric: "YBR_FULL", transferSyntax: "1.2.840.10008.1.2.4.50", frame: flatJpeg([[76, 85, 255], [29, 255, 107]], 2), lossy: true });
+    const slice = writeDicom({ ...study(), sopUid: `${uid}.2`, instanceNumber: 2, rows: 32, columns: 32, pixels: phantomSlice(32, 1, 3), signed: true, transferSyntax: "1.2.840.10008.1.2.4.70" });
+    const r = await uploadDicom(who["dr.rao"], asha.id, {}, [colour, slice].map(file));
+    expect(r).toMatchObject({ stored: 2, skipped: 0 });
+    const filed = (await listStudies(who["nurse.priya"], asha.id)).find((s) => s.id === r.id)!;
+    expect(filed).toMatchObject({ source: "DICOM", modality: "US", bodyPart: "ABDOMEN", status: "AWAITING_REPORT" });
+    const got = await Promise.all(filed.images.map((im) => imageBytes(who["nurse.priya"], im.id)));
+    expect(Buffer.from(got[0].bytes).equals(Buffer.from(colour))).toBe(true); // the file is kept as it came: nothing is re-packed
+    const [a, b] = got.map((g) => readDicom(new Uint8Array(g.bytes)));
+    expect(a.meta).toMatchObject({ colour: true, lossy: true, rows: 8, columns: 16 });
+    expect([...a.pixels.subarray(0, 3)].map((v, i) => Math.abs(v - [255, 0, 0][i]) <= 3)).toEqual([true, true, true]);
+    expect(b.meta).toMatchObject({ colour: false, lossy: false, signed: true });
+    expect([...b.pixels]).toEqual([...phantomSlice(32, 1, 3)]);
   });
 });

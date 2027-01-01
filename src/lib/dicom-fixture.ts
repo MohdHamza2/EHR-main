@@ -31,8 +31,76 @@ const join = (parts: Uint8Array[]) => {
 export interface SyntheticDicom {
   patientId: string; patientName?: string; birthDate?: string; studyUid: string; seriesUid?: string; sopUid: string;
   modality?: string; bodyPart?: string; description?: string; studyDate?: string; accession?: string; instanceNumber?: number;
-  rows: number; columns: number; pixels: Uint16Array | Int16Array; signed?: boolean; inverted?: boolean;
+  /** One value for each pixel (8 or 16 bits by the array's type); for a colour image, three bytes for each pixel. */
+  rows: number; columns: number; pixels: Uint8Array | Uint16Array | Int16Array; signed?: boolean; inverted?: boolean;
   slope?: number; intercept?: number; windowCenter?: number; windowWidth?: number; transferSyntax?: string; samplesPerPixel?: number;
+  /** With samplesPerPixel 3: "RGB" or "YBR_FULL". Left out: MONOCHROME2, or MONOCHROME1 when `inverted`. */
+  photometric?: string; planar?: 0 | 1; bitsStored?: number; lossy?: boolean;
+  /** A packed frame made elsewhere (see `flatJpeg`), stored as it is. `pixels` then only tells the bit depth. */
+  frame?: Uint8Array;
+}
+
+/** Bits written most significant first, with the zero byte JPEG puts after each 0xFF, and ones to fill the last byte (ITU-T T.81 F.1.2.3). */
+function bitWriter(out: number[]) {
+  let acc = 0, n = 0;
+  const put = (v: number, len: number) => { for (let b = len - 1; b >= 0; b--) { acc = (acc << 1) | ((v >> b) & 1); if (++n === 8) { out.push(acc); if (acc === 0xff) out.push(0); acc = 0; n = 0; } } };
+  /** A difference as JPEG codes it: its size category in `bits` bits, then that many bits of the value (one less for a negative one). */
+  const diff = (d: number, bits: number) => { const s = d === 0 ? 0 : 32 - Math.clz32(Math.abs(d)); put(s, bits); if (s > 0 && s < 16) put(d < 0 ? d - 1 : d, s); };
+  /** Fills the last byte with ones, then writes a marker: the end of the picture, or a restart marker. */
+  const mark = (marker = 0xd9) => { if (n) put((1 << (8 - n)) - 1, 8 - n); out.push(0xff, marker); };
+  return { put, diff, mark };
+}
+const be = (v: number) => [v >> 8, v & 255];
+const listed = (n: number, each: (c: number) => number[]) => Array.from({ length: n }, (_, c) => each(c)).flat();
+
+/**
+ * A baseline JPEG (ITU-T T.81) in which every 8 by 8 block is one flat value, so a test knows exactly what must come back:
+ * the quantiser is 8, which makes a block's value 128 plus its DC coefficient. `blocks` holds, for each block in turn, one
+ * value for each component. `marker` adds the segment that tells a decoder how colours are stored; `restart` puts a
+ * restart marker after every so many blocks.
+ */
+export function flatJpeg(blocks: number[][], blocksAcross: number, marker?: "JFIF" | "Adobe, as stored" | "Adobe, YCbCr", restart = 0): Uint8Array {
+  const n = blocks[0].length, rows = (blocks.length / blocksAcross) * 8, columns = blocksAcross * 8;
+  const out = [0xff, 0xd8,
+    ...(marker === "JFIF" ? [0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0] : marker ? [0xff, 0xee, 0, 14, 0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0, marker === "Adobe, YCbCr" ? 1 : 0] : []),
+    0xff, 0xdb, 0, 67, 0, ...Array(64).fill(8),
+    0xff, 0xc0, 0, 8 + 3 * n, 8, ...be(rows), ...be(columns), n, ...listed(n, (c) => [c + 1, 0x11, 0]),
+    0xff, 0xc4, 0, 31, 0x00, 0, 0, 0, 12, ...Array(12).fill(0), ...Array.from({ length: 12 }, (_, i) => i), // DC: twelve size categories, four bits each
+    0xff, 0xc4, 0, 20, 0x10, 1, ...Array(15).fill(0), 0, // AC: only "end of block", one bit
+    ...(restart ? [0xff, 0xdd, 0, 4, ...be(restart)] : []),
+    0xff, 0xda, 0, 6 + 2 * n, n, ...listed(n, (c) => [c + 1, 0x00]), 0, 63, 0];
+  const w = bitWriter(out), last = Array(n).fill(0);
+  blocks.forEach((block, k) => {
+    if (restart && k && k % restart === 0) { w.mark(0xd0 + ((k / restart - 1) % 8)); last.fill(0); } // prediction starts afresh after a restart marker
+    block.forEach((v, c) => { w.diff(v - 128 - last[c], 4); last[c] = v - 128; w.put(0, 1); });
+  });
+  w.mark();
+  return Uint8Array.from(out);
+}
+
+/**
+ * JPEG Lossless (ITU-T T.81 Annex H): each value is coded as its difference from a prediction. With predictor 1 that is the
+ * value to its left; 2, the one above; 3, the one above and to the left; 4 to 7, a mix of the three (table H.1). The first
+ * row predicts from the left and the first value of a row from above, whatever the predictor. With `restartEachRow`, a
+ * restart marker stands before every row but the first and prediction starts afresh there.
+ */
+export function losslessJpeg(values: ArrayLike<number>, rows: number, columns: number, n: number, precision: number, restartEachRow = false, predictor = 1): Uint8Array {
+  const out = [0xff, 0xd8,
+    0xff, 0xc3, 0, 8 + 3 * n, precision, ...be(rows), ...be(columns), n, ...listed(n, (c) => [c + 1, 0x11, 0]),
+    0xff, 0xc4, 0, 36, 0x00, 0, 0, 0, 0, 17, ...Array(11).fill(0), ...Array.from({ length: 17 }, (_, i) => i), // seventeen size categories, five bits each
+    ...(restartEachRow ? [0xff, 0xdd, 0, 4, ...be(columns)] : []),
+    0xff, 0xda, 0, 6 + 2 * n, n, ...listed(n, (c) => [c + 1, 0x00]), predictor, 0, 0];
+  const w = bitWriter(out), mask = (1 << precision) - 1, at = (i: number) => values[i] & mask;
+  for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) for (let c = 0; c < n; c++) {
+    if (restartEachRow && y && !x && !c) w.mark(0xd0 + ((y - 1) % 8));
+    const i = (y * columns + x) * n + c, top = y === 0 || restartEachRow;
+    const a = x ? at(i - n) : 0, b = top ? 0 : at(i - columns * n), corner = x && !top ? at(i - columns * n - n) : 0;
+    const predicted = top ? (x ? a : 1 << (precision - 1)) : !x ? b : [a, b, corner, a + b - corner, a + ((b - corner) >> 1), b + ((a - corner) >> 1), (a + b) >> 1][predictor - 1];
+    const d = (at(i) - predicted) & 0xffff; // differences are taken modulo 65536
+    w.diff(d > 32768 ? d - 65536 : d, 5);
+  }
+  w.mark();
+  return Uint8Array.from(out);
 }
 
 /** PackBits, as DICOM RLE uses it: runs of three or more equal bytes are folded, the rest is copied. */
@@ -49,14 +117,17 @@ function packBits(b: Uint8Array): number[] {
   if (out.length % 2) out.push(0); // segments have even length
   return out;
 }
-/** The pixel data element of an RLE Lossless file: an empty offset table, then one frame of two segments (high bytes, low bytes). */
-function rleElement(bytes: Uint8Array): Uint8Array {
+/** One RLE Lossless frame of two segments (high bytes, low bytes). */
+function rleFrame(bytes: Uint8Array): Uint8Array {
   const plane = (k: number) => packBits(bytes.filter((_, i) => i % 2 === k));
   const high = plane(1), low = plane(0), head = new DataView(new ArrayBuffer(64));
   head.setUint32(0, 2, true); head.setUint32(4, 64, true); head.setUint32(8, 64 + high.length, true);
-  const frame = Uint8Array.from([...new Uint8Array(head.buffer), ...high, ...low]);
+  return Uint8Array.from([...new Uint8Array(head.buffer), ...high, ...low]);
+}
+/** The pixel data element of a packed file (PS3.5 A.4): an empty offset table, then the frame as one fragment of even length. */
+function encapsulated(frame: Uint8Array): Uint8Array {
   const item = (body: Uint8Array) => { const h = new DataView(new ArrayBuffer(8)); h.setUint16(0, 0xfffe, true); h.setUint16(2, 0xe000, true); h.setUint32(4, body.length, true); return join([new Uint8Array(h.buffer), body]); };
-  return join([Uint8Array.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]), item(new Uint8Array(0)), item(frame), Uint8Array.from([0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0])]);
+  return join([Uint8Array.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]), item(new Uint8Array(0)), item(frame.length % 2 ? Uint8Array.from([...frame, 0]) : frame), Uint8Array.from([0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0])]);
 }
 
 export function writeDicom(s: SyntheticDicom): Uint8Array {
@@ -67,15 +138,18 @@ export function writeDicom(s: SyntheticDicom): Uint8Array {
   ] as Element[]).map(element));
   const optional = (tag: number, vr: string, v: string | number | undefined): Element[] => (v === undefined ? [] : [[tag, vr, String(v)]]);
   const pixelBytes = new Uint8Array(s.pixels.buffer, s.pixels.byteOffset, s.pixels.byteLength);
+  const syntax = s.transferSyntax ?? "", samples = s.samplesPerPixel ?? 1, bits = s.pixels.BYTES_PER_ELEMENT * 8, stored = s.bitsStored ?? bits;
+  const frame = s.frame ?? (syntax === "1.2.840.10008.1.2.5" ? rleFrame(pixelBytes) : /^1\.2\.840\.10008\.1\.2\.4\.(57|70)$/.test(syntax) ? losslessJpeg(s.pixels, s.rows, s.columns, samples, stored) : undefined);
   const data = join([...([
     [0x00080016, "UI", sopClass], [0x00080018, "UI", s.sopUid], [0x00080020, "DA", s.studyDate ?? "20260115"], ...optional(0x00080050, "SH", s.accession),
     [0x00080060, "CS", s.modality ?? "CT"], ...optional(0x00081030, "LO", s.description),
     [0x00100010, "PN", s.patientName ?? "SYNTHETIC^PHANTOM"], [0x00100020, "LO", s.patientId], ...optional(0x00100030, "DA", s.birthDate), ...optional(0x00180015, "CS", s.bodyPart),
     [0x0020000d, "UI", s.studyUid], [0x0020000e, "UI", s.seriesUid ?? `${s.studyUid}.1`], ...optional(0x00200013, "IS", s.instanceNumber),
-    [0x00280002, "US", s.samplesPerPixel ?? 1], [0x00280004, "CS", s.inverted ? "MONOCHROME1" : "MONOCHROME2"], [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
-    [0x00280030, "DS", "0.7\\0.7"], [0x00280100, "US", 16], [0x00280101, "US", 16], [0x00280102, "US", 15], [0x00280103, "US", s.signed ? 1 : 0],
+    [0x00280002, "US", samples], [0x00280004, "CS", s.photometric ?? (s.inverted ? "MONOCHROME1" : "MONOCHROME2")], ...(s.planar === undefined ? [] : [[0x00280006, "US", s.planar] as Element]), [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
+    [0x00280030, "DS", "0.7\\0.7"], [0x00280100, "US", bits], [0x00280101, "US", stored], [0x00280102, "US", stored - 1], [0x00280103, "US", s.signed ? 1 : 0],
     ...optional(0x00281050, "DS", s.windowCenter), ...optional(0x00281051, "DS", s.windowWidth), [0x00281052, "DS", String(s.intercept ?? 0)], [0x00281053, "DS", String(s.slope ?? 1)],
-  ] as Element[]).map(element), s.transferSyntax === "1.2.840.10008.1.2.5" ? rleElement(pixelBytes) : element([0x7fe00010, "OW", pixelBytes])]);
+    ...optional(0x00282110, "CS", s.lossy ? "01" : undefined),
+  ] as Element[]).map(element), frame ? encapsulated(frame) : element([0x7fe00010, "OW", pixelBytes])]);
   const preamble = new Uint8Array(132);
   preamble.set([0x44, 0x49, 0x43, 0x4d], 128);
   return join([preamble, element([0x00020000, "UL", meta.length]), meta, data]);

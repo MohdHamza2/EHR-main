@@ -21,7 +21,7 @@ for (const name of readdirSync(folder).sort()) {
     let min = Infinity, max = -Infinity;
     for (const v of pixels) { if (v < min) min = v; if (v > max) max = v; }
     shown++;
-    console.log(`${name}: ${meta.modality ?? "?"} ${meta.columns}x${meta.rows}, stored values ${min} to ${max}, window centre ${Math.round(w.center)} width ${Math.round(w.width)}, values fingerprint ${createHash("sha256").update(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)).digest("hex").slice(0, 12)}`);
+    console.log(`${name}: ${meta.modality || "?"} ${meta.columns}x${meta.rows}${meta.colour ? " colour" : ""}${meta.lossy ? " LOSSY" : ""}, stored values ${min} to ${max}, window centre ${Math.round(w.center)} width ${Math.round(w.width)}, values fingerprint ${createHash("sha256").update(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)).digest("hex").slice(0, 12)}`);
   } catch (e) {
     refused++;
     console.log(`${name}: REFUSED: ${(e as Error).message}`);
