@@ -778,6 +778,17 @@ Four independent reads of the unit conversions, none of which ran the tests. No 
 - **Sources.** Unit names: the UCUM table and the HL7 list of common UCUM codes. The four molar LOINC codes: two published lists, not loinc.org itself. "cumm" and "lakh": a laboratory's own page only.
 - Not read by anyone independent: the follow-ups after the fourth reader.
 
+### Forty-sixth review, version 1.40.1
+
+One independent security read, which did not run the tests. No schema change and no new permission.
+
+- **What changed.** `unfiledResults` returns the rows whose reason starts with "URGENT:" before the others on every page, marks each row, and counts them. The results page and the chart's notice show it.
+- **Critical, high:** none.
+- **Found sound.** Paging: every row on exactly one page for 0, 1, 49, 50, 51 and 120 urgent rows. Forging: `importHl7` is the only writer of a reason, and a reason can only open with one of four fixed texts, so a laboratory's message cannot make a row urgent or hide that it is. Disclosure: a restricted record's row tells a reader who may not open the chart that the result would be critical; the abnormal list already shows as much for a result in the record.
+- **Medium, fixed.** A row written by 1.40.0 has "reported as" in lower case and would have been drawn with a dangling "Reported as".
+- **Low, fixed.** A test counted urgent rows exactly and depended on which test file ran first. The banner gave the wrong reason. A restricted record's urgent row had no test.
+- Not read by anyone independent: those fixes.
+
 ## Known limits
 
 - **The test for server functions asks about ids and switches by name.** Since 1.28.2 every server function checks the ids (arguments named `id` or ending in `Id`) and true/false switches it is handed, and a test that reads the source fails if one does not. Text arguments under other names (a day, a status, a price code, a billing handle) are read by each function's own rules; the two reviewers of 1.28.2 read them by hand. A new function that takes a record's key under another name would not be caught by the test. Because the audit entry was what failed, the audit trail cannot show whether the weakness closed in 1.28.1 was ever used before then.

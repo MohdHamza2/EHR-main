@@ -209,3 +209,38 @@ test("a result typed in the unit the laboratory printed is converted with the or
   await expect(doctor.getByText(/Hemoglobin is recorded here in g\/dL, and "mmol\/L" is not a unit this system converts/)).toBeVisible();
   await doctor.context().close();
 });
+
+test("a laboratory's count that cannot be safely converted waits on the clinicians' list with its value and a warning, and another code is named on the chart", async ({ browser, request }) => {
+  const doctor = await as(browser, "doctor");
+  const id = await openChart(doctor, "Khan", "results");
+  const mrn = (await doctor.getByText(/MRN SH\d+/).first().innerText()).match(/SH\d+/)![0];
+  const dob = (await (await doctor.request.get(`/api/fhir/Patient/${id}/$everything`)).json()).entry[0].resource.birthDate.replace(/-/g, "");
+  const sent = await request.post("/api/hl7", { headers: { Authorization: `Bearer ${process.env.HL7_API_KEY}` }, data: [
+    `MSH|^~\\&|LIS|CITY LAB|||20261223120000||ORU^R01|UNIT${Date.now()}|P|2.5.1`, `PID|1||${mrn}^^^CLINIC^MR||Khan^X||${dob}|M`, "OBR|1|||CBC^Blood count^L",
+    "OBX|1|NM|6690-2^WBC^LN||7500|cells/cumm|4000-11000||||F", // this record's code: converted
+    "OBX|2|NM|PLT^Platelets^L||8000|/cumm|150000-450000||||F", // the laboratory's own code: nothing says which sample, and it would be critical
+    "OBX|3|NM|6298-4^Potassium^LN||4.4|mmol/L|3.5-5.1||||F", // another code in this record's unit: filed, and said
+  ].join("\r") });
+  expect([sent.status(), await sent.text()]).toEqual([200, expect.stringMatching(/2 results imported.*1 NOT filed: Platelets/)]);
+
+  await doctor.goto("/results?list=unfiled");
+  const item = doctor.getByRole("region", { name: /Sent by a laboratory but not filed/ }).getByRole("listitem").filter({ hasText: "Platelets" });
+  await expect(item).toContainText("URGENT: if this is this record's Platelets it is 8 10^3/uL, a critical value.");
+  await expect(doctor.getByText("1 result a laboratory sent would be critical and is not in the record")).toBeVisible();
+  await expect(doctor.getByRole("region", { name: /Sent by a laboratory but not filed/ }).getByRole("listitem").first(), "ahead of what has waited longer").toContainText("Platelets");
+  await expect(item).toContainText('Reported as 8000 "/cumm" with no LOINC code to say which test and sample it is, so it is not converted; check with the laboratory which test and sample this is before entering it');
+  await doctor.screenshot({ path: "test-results/evidence/unfiled-critical.png", fullPage: true });
+
+  await doctor.goto(`/patients/${id}?tab=results`);
+  await expect(doctor.getByText("Reported as 7500 cells/cumm; converted to 7.5 10^3/uL (÷ 1000).")).toBeVisible();
+  await expect(doctor.getByText("Sent under the code 6298-4, which is not this record's code for Potassium (2823-3): check that it is the same test and sample.")).toBeVisible();
+  await expect(doctor.getByRole("row", { name: /Platelets/ }), "the count that was not converted is nowhere among the results").toHaveCount(0);
+  await expect(doctor.getByText("Would be critical if it is this patient's: Platelets.")).toBeVisible();
+  await doctor.screenshot({ path: "test-results/evidence/result-other-code.png", fullPage: true });
+
+  await doctor.goto("/results?list=unfiled"); // dealt with, so the next person is not sent after it again
+  await item.getByLabel(/What was done about Platelets/).fill("Phoned the laboratory: a blood sample, count confirmed. Entered by hand and the ward told.");
+  await item.getByRole("button", { name: "Mark as dealt with" }).click();
+  await expect(item).toHaveCount(0);
+  await doctor.context().close();
+});
