@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.41.0 (1 January 2027): colour scans and JPEG-compressed scans are read
+
+Until now the viewer read greyscale files only, uncompressed or RLE-packed. Most ultrasound stills are colour, and many scanners send JPEG-compressed files, so those uploads were refused.
+
+### Added
+
+- **Colour images.** Red-green-blue and luminance-and-colour (YBR_FULL) files are read, stored pixel by pixel or plane by plane. A colour image is shown as stored: window level, width and the CT presets do not apply and are hidden. Invert still works.
+- **JPEG Lossless files** (transfer syntaxes 1.2.840.10008.1.2.4.57 and .4.70), 8 to 16 bits, greyscale or colour, all seven prediction modes, with or without restart markers. The values are exactly those the scanner stored. The decoder is written in this project from the standard (ITU-T T.81 Annex H); see "Changed course" below.
+- **Lossy JPEG files** (baseline and extended, 8 bits; transfer syntaxes .4.50 and .4.51), greyscale or colour, decoded by the free library jpeg-js (BSD-3-Clause; its notice is in the new `THIRD-PARTY-NOTICES.md`).
+- **A notice on every lossy image:** "Lossy compression. This image was stored with lossy compression, so fine detail may differ from what was acquired. It cannot be restored here." It also shows for a file that says an earlier step was lossy.
+- **Refusals by name.** JPEG 2000, JPEG-LS, 12-bit lossy JPEG, palette colour, 16-bit colour and colour RLE are refused with a sentence that names the form and says to export the study uncompressed.
+- **Strict reading of JPEG data.** Before anything is decoded the whole stream is walked: one frame, one scan, tables of the right length, restart markers in order and as many as the picture size calls for, and the end marker where the data ends. A cut or padded stream, one with bytes lost, or one built to make the decoder skip part of the picture is refused; nothing is shown half-drawn.
+- **The image-model draft** (still off by default) is sent colour images in colour.
+
+### Changed
+
+- The server reads the files of an upload one at a time and lets other requests have a turn between two, so a large upload of packed files does not hold the server up.
+- The upload hint on the chart lists the forms that are read and the ones that are not.
+
+### Changed course during the work
+
+- A free JPEG Lossless decoder (jpeg-lossless-decoder-js) was used first. The second review measured that it dropped the last value of some valid files, gave wrong values for one prediction mode at 16 bits, did not start prediction afresh at restart markers, and read past the end of a cut file. It was removed and replaced by about sixty lines written here, which a third reviewer checked against the standard with about 37,000 round trips, including streams from an encoder that reviewer wrote separately.
+
+### Checked
+
+- 509 unit tests (25 new), 150 database tests (2 new), browser tests (1 new), the access check and the dependency audit: see README.
+- 62 switch-off checks on the reader's rules: 58 make a test fail. The other four are backed by a second rule that refuses the same files, as the third reviewer confirmed.
+- Real files, kept outside the repository: all 22 de-identified scans still read, and 19 of 27 library test files read and 8 refused with the reason (two big-endian, 12-bit lossy JPEG, two JPEG 2000, one JPEG-LS, one with 1 bit a value, one with 32). A JPEG Lossless colour file decodes to exactly the values of its uncompressed twin; the 8-bit lossless ultrasound is byte-for-byte what ffmpeg decodes; a plane-by-plane colour file equals its pixel-by-pixel twin; lossy files differ from their originals by at most 6 in 255.
+
+### Limits
+
+- **JPEG carries no checksum.** A stream whose bits were changed, but which still decodes to a whole picture of the right size, cannot be told from the original. Cut streams and lost bytes are caught; changed bits mostly are not. A fingerprint stored at upload and checked before display is on the roadmap.
+- Not read: JPEG 2000, JPEG-LS, 12-bit lossy JPEG, palette colour, multi-frame clips (cine loops), and a few unusual but valid JPEG layouts (listed in docs/RADIOLOGY.md).
+- One real 16-bit JPEG Lossless file was available. Its picture is right to the eye and matches a lossy copy of the same scan closely, but there was no exact reference for it.
+- No radiologist has looked at any of this, nothing was compared with a diagnostic workstation, and no scanner or PACS has sent a file. Colour on an uncalibrated screen is not a diagnostic display.
+
 ## 1.40.1 (1 January 2027): an unfiled result that would be critical comes first
 
 A browser test was added for what 1.40.0 left unseen: the clinicians' list with a result a laboratory sent that was not filed. Looking at that screen showed the warning for a would-be critical value sat below older items, in plain text, and that neither the page's banner nor the chart's notice mentioned it.

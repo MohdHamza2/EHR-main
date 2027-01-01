@@ -60,12 +60,16 @@ This is a first check, not an accuracy figure for a clinic: six synthetic senten
 | --- | --- | --- | --- |
 | TCIA "Pseudo-PHI-DICOM-Data", de-identified set: one X-ray (CR), one CT and one MR series, patients Pseudo-PHI-006, -011 and -021 | CC BY 4.0 | 22 | 5.4 MB as downloaded |
 | pydicom test files: `CT_small`, `MR_small`, `MR_small_implicit`, `MR_small_bigendian`, `ExplVR_BigEnd`, `MR_small_RLE`, `JPEG2000`, `liver_1frame`, `rtdose_1frame` | MIT (see the licence file kept beside them) | 9 | 0.13 MB |
+| Added 1 January 2027 for colour and JPEG (1.41), under the same decision: 18 more pydicom test files, among them `JPEG-LL`, `JPEG-lossy`, `JPGLosslessP14SV1_1s_1f_8b`, `US1_UNCR`, `color-pl`, `color-px`, `SC_rgb` and its JPEG twins, `MR_small_jpeg_ls_lossless`. Some come from pydicom's second store, pydicom-data | MIT (both licence files kept beside them) | 18 | 2.1 MB |
 
 **What they showed** (`npx tsx scripts/check-dicom-samples.ts <folder>`):
 
 - All 22 real scans are read: the 1760 x 1760 X-ray, both CT images and all 19 MR slices, with sensible value ranges and windows.
 - The same MR slice stored three ways (explicit, implicit and RLE-packed) gives exactly the same values, which checks the RLE reader added in 1.6 against a file this project did not write.
 - Five files are refused with a plain reason, as intended: two in the retired big-endian form, one JPEG 2000, one with 1 bit per value and one with 32.
+- Since 1.41, of the 27 library files, 19 are read (colour ultrasound stills, JPEG and JPEG Lossless among them) and 8 refused with the reason. A JPEG Lossless colour file gives exactly the values of its uncompressed twin.
+
+**One thing for a lawyer, before the app is given to anyone outside the clinic:** since 1.41 the app ships one outside decoder (jpeg-js), whose licence asks that its notice travel with the software. The notice is in `THIRD-PARTY-NOTICES.md`; whether that file is enough for the way the app is distributed is a legal question.
 
 **Not done:** nobody compared the pictures with a diagnostic workstation, and they were not looked at in the viewer by a radiologist. The attribution TCIA asks for is in `ATTRIBUTION.txt` and in [RADIOLOGY.md](RADIOLOGY.md).
 
