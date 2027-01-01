@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.42.0 (2 January 2027): a stored image that has changed is refused, not shown
+
+A scan file carries no checksum of its own. Until now a file changed in storage (a disk fault, a bad restore, or someone editing the database) would have been drawn as if it were the original.
+
+### Added
+
+- **A keyed fingerprint of every stored image**, scan file or picture, taken when it is filed. It covers the file's bytes, the patient and study it is filed under, its place in the series, and the study's label (kind, body part, date and reason). The key is derived from `DATA_KEY`, so someone who can change the database but does not hold the key cannot make a changed file pass.
+- **Checked every time an image is opened**, and before an image is sent to the optional image model. A file that does not match, or has no fingerprint, is refused: the viewer says "This image could not be matched to the fingerprint taken when it was filed, so it is not shown. Tell the administrator: the file may have changed in storage." The other images of the study are still shown.
+- **Each refusal is written to the audit trail**, naming the image, and appears in the patient's "Who has seen my record".
+- **Images filed before this version get their fingerprint once, when the server first starts on 1.42.** The audit trail keeps an entry with the count. After that a file without a fingerprint is never given one: it is refused, and every later start says so in the server's log.
+- **A way back after a lost or changed `DATA_KEY`:** `SEAL_SCANS_AGAIN=yes` for one start takes every fingerprint again, accepting each file as it now is, and records how many did not match. See docs/DEPLOYMENT.md.
+- **A filed picture that is refused gives its reason in the picture's place**, where before a picture that failed to load showed only its description.
+
+### Changed
+
+- A study and its images are now stored in one step with a 30-second limit, in every upload path.
+- Images of one study that were filed in the same moment are always listed in the same order.
+
+### Found on the way
+
+- The browser test showed that a refused picture's reason did not appear when the picture failed before the page became interactive. Fixed.
+- The first review showed that taking a missing fingerprint when a file is first opened would let someone who can edit the database get a changed file accepted. Fingerprints for earlier files are now taken at server start only.
+- The second review showed that a database hiccup, or one unreadable file, during that start-up step would have stopped the whole app from starting, and that the recovery setting never reached the Docker container. Both fixed: the app starts regardless, an unreadable file is counted and stays refused.
+
+### Checked
+
+- 157 database tests (7 new), 53 browser tests (1 new), the upgrade test, the access check: see README.
+- 26 rules of the fingerprint code were each switched off in turn; every one makes a test fail.
+- On the development database, the first start on this version fingerprinted the two images filed earlier and wrote one audit entry.
+
+### Limits
+
+- **The fingerprint says a file has not changed since it was filed.** A file that was already damaged when it arrived is filed as it came.
+- **It does not cover** the report, an image that was deleted, or a picture copied over another picture of the same study.
+- **Someone who can write the database, and removes the start-up entry from the audit trail together with every entry after it,** gets files without a fingerprint accepted at the next start. A receipt of the audit trail kept outside the database shows that; take one right after upgrading.
+- **A file is checked when it is opened.** Nothing yet checks every stored image in one run, for example after a restore.
+- **The first start after upgrading waits** until every earlier image is fingerprinted: seconds for a small clinic, many minutes for tens of thousands of large files.
+- **Not tested:** a file the database itself cannot read (it is counted and left refused, by code that no test exercises), and a failure of the start-up step as a whole.
+
 ## 1.41.0 (1 January 2027): colour scans and JPEG-compressed scans are read
 
 Until now the viewer read greyscale files only, uncompressed or RLE-packed. Most ultrasound stills are colour, and many scanners send JPEG-compressed files, so those uploads were refused.
