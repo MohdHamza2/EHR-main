@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.40.1 (1 January 2027): an unfiled result that would be critical comes first
+
+A browser test was added for what 1.40.0 left unseen: the clinicians' list with a result a laboratory sent that was not filed. Looking at that screen showed the warning for a would-be critical value sat below older items, in plain text, and that neither the page's banner nor the chart's notice mentioned it.
+
+### Changed
+
+- **A result left unfiled that would be critical comes before the others** on "Sent but not filed", on every page of the list, with its warning in red.
+- **A red banner at the top of Results to review counts such results** and links to them, beside the banner for critical results already in the record.
+- **The chart's notice turns red and names the test** ("Would be critical if it is this patient's: Platelets").
+- **On a restricted record the row still says it would be critical,** without saying what the result is.
+- The warning sentence is followed by a capital letter ("… a critical value. Reported as 8000 …").
+
+### From the review
+
+- A row written by 1.40.0 would have shown its warning with a dangling "Reported as"; both spellings are now read.
+- The banner said the unit could not be converted; the true reason is that nothing confirmed which test and sample it is.
+
+### Not done, and limits
+
+- Urgency is read from how the stored reason starts, not from a column of its own. Marked as a shortcut.
+- No message or alarm is sent for such a result; it is seen when someone opens Results to review or the chart.
+- No database change.
+
 ## 1.40.0 (1 January 2027): more units are converted for results from outside laboratories
 
 ### Added

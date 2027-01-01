@@ -46,6 +46,7 @@ Digital twin, genomics, "agent swarm", predictive timeline, WhatsApp sync. They 
 
 Search for `// shortcut:`.
 
+- Since 1.40.1 a result left unfiled is put first when its stored reason starts with "URGENT:" (`unfiledResults` in `src/server/lab.ts`). Urgency is read from that text, not from a column of its own. Upgrade when a second kind of urgency appears, or when such a result should raise a message.
 - Since 1.2 a laboratory message's result is matched to this record's test by its name. One under another LOINC code that arrives in this record's unit, or in a unit that is only another name for it, is filed as this record's test (`importHl7` in `src/server/lab.ts`); since 1.40 it carries a note naming the code, and a unit that needs arithmetic is no longer converted. Urine creatinine in mg/dL named "Creatinine" would still be filed as the serum test. Upgrade when a laboratory lead has listed, test by test, which codes are the same test.
 - Since 1.38 the stamps that order calls about preparing pass the operation's own stamps, not its newest call (`recordPreparationCall` in `src/server/theatre.ts`). A server clock stepped back between a call and a later change could leave that call showing. Pass the newest call's time if the clock cannot be trusted.
 - Since 1.34 the preparation list reads the first 500 booked operations of its 14 days and sorts out what is missing in code (`preparationWorklist` in `src/server/theatre.ts`). Query on what is missing if a hospital ever books more.
