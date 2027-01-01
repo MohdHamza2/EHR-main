@@ -367,5 +367,6 @@ describe("outside results in another unit", () => {
     expect(filed.map((l) => l.notes?.includes("Sent under the code") ?? false), "only the results under another code say so").toEqual([false, false, true, true, false, false]);
     expect(filed[2].notes).toBe("Reported as 4.3 mEq/L; converted to 4.3 mmol/L (same quantity, another name for the unit). Sent under the code 2828-2, which is not this record's code for Potassium (2823-3): check that it is the same test and sample.");
     expect(filed[3].notes).toBe("Sent under the code 6298-4, which is not this record's code for Potassium (2823-3): check that it is the same test and sample.");
+    await db.unfiledResult.deleteMany({ where: { messageId: "UNITCONV2" } }); // other files count what waits on the list
   });
 });

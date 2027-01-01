@@ -191,6 +191,10 @@ describe("a result the laboratory sent that could not be filed", () => {
     await setRestricted(who["dr.rao"], farhan.id, true);
     const seen = (await mine(who["nurse.priya"]))[0];
     expect(seen).toMatchObject({ hidden: true, testName: "", reason: "", facility: "" });
+    // that it would be critical is still said, and it still comes first: someone must open the chart today
+    const urgent = await db.unfiledResult.create({ data: { patientId: farhan.id, testName: "Platelets", reason: "URGENT: if this is this record's Platelets it is 8 10^3/uL, a critical value. Reported as 8000", messageId: "CLOSEDURGENT" } });
+    expect((await mine(who["nurse.priya"]))[0]).toMatchObject({ id: urgent.id, hidden: true, urgent: true, testName: "", reason: "" });
+    await db.unfiledResult.delete({ where: { id: urgent.id } });
     const closed = (await reportsToReview(who["nurse.priya"])).rows.find((r) => r.patientId === farhan.id)!; // the report from the first message is still unread
     expect(closed).toMatchObject({ hidden: true, testName: "", text: "", isolates: [] });
     await expect(reportsFor(who["nurse.priya"], farhan.id)).rejects.toEqual(status(423));
