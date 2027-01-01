@@ -40,14 +40,7 @@ export async function uploadDicom(actor: Actor, patientId: string, raw: unknown,
   if (chosen.some((f) => f.size > MAX_DICOM_BYTES)) throw new AppError("Each DICOM file must be 8 MB or smaller.", 400);
   const patient = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { mrn: true } });
   if (!patient) throw notFound("Patient not found.");
-  const parsed = await Promise.all(chosen.map(async (f, n) => {
-    const bytes = new Uint8Array(await f.arrayBuffer());
-    try {
-      return { bytes, meta: readDicom(bytes).meta };
-    } catch (e) {
-      throw new AppError(`File ${n + 1}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
-    }
-  }));
+  const parsed = await readAll(await Promise.all(chosen.map(async (f) => new Uint8Array(await f.arrayBuffer()))), "File");
   const first = parsed[0].meta;
   if (parsed.some((p) => p.meta.studyInstanceUid !== first.studyInstanceUid)) throw new AppError("These files come from more than one study. Upload one study at a time.", 400);
   if (parsed.some((p) => p.meta.patientId && p.meta.patientId !== patient.mrn)) throw new AppError(`These files carry a different patient number from this record (${patient.mrn}). Nothing was stored. Check you have the right patient.`, 400);
@@ -57,6 +50,23 @@ export async function uploadDicom(actor: Actor, patientId: string, raw: unknown,
 }
 
 type ParsedDicom = { bytes: Uint8Array; meta: DicomMeta };
+
+/**
+ * Reads each file in turn, and lets other requests have a turn between two: unpacking one large packed picture can take
+ * about half a second, and a request may hold 200. The first file that cannot be read refuses them all.
+ */
+async function readAll(files: Uint8Array[], called: "File" | "Image"): Promise<ParsedDicom[]> {
+  const parsed: ParsedDicom[] = [];
+  for (const [n, bytes] of files.entries()) {
+    try {
+      parsed.push({ bytes, meta: readDicom(bytes).meta });
+    } catch (e) {
+      throw new AppError(`${called} ${n + 1}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
+    }
+    await new Promise((turn) => setImmediate(turn));
+  }
+  return parsed;
+}
 
 /** Stores the images of one study under one patient. Callers have authorized, confirmed the patient and bounded the sizes. */
 async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[], action: string) {
@@ -109,13 +119,7 @@ export async function receiveDicom(actor: Actor, files: Uint8Array[]) {
   if (files.length < 1) throw new AppError("The request holds no DICOM files.", 400);
   if (files.length > MAX_DICOM_INSTANCES) throw new AppError(`Send at most ${MAX_DICOM_INSTANCES} images in one request.`, 400);
   if (files.some((f) => f.length > MAX_DICOM_BYTES)) throw new AppError("Each DICOM file must be 8 MB or smaller.", 400);
-  const parsed = files.map((bytes, n) => {
-    try {
-      return { bytes, meta: readDicom(bytes).meta };
-    } catch (e) {
-      throw new AppError(`Image ${n + 1}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
-    }
-  });
+  const parsed = await readAll(files, "Image");
   const first = parsed[0].meta;
   if (parsed.some((p) => p.meta.studyInstanceUid !== first.studyInstanceUid)) throw new AppError("Send one study in each request.", 400);
   if (!first.patientId || !first.patientBirthDate || parsed.some((p) => p.meta.patientId !== first.patientId || p.meta.patientBirthDate !== first.patientBirthDate)) throw new AppError("Every image must carry the same patient number (0010,0020) and date of birth (0010,0030). Nothing was stored.", 400);
@@ -241,7 +245,8 @@ export async function draftImagingReport(actor: Actor, id: string) {
   const pick = await db.imagingImage.findMany({ where: { id: { in: ids } }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }], select: { mime: true, bytes: true } }); // only the chosen images are loaded
   const pictures = pick.map((im) => {
     if (im.mime !== "application/dicom") return `data:${im.mime};base64,${Buffer.from(im.bytes).toString("base64")}`;
-    const { meta, pixels } = readDicom(new Uint8Array(im.bytes));
+    const { meta, pixels } = (() => { try { return readDicom(new Uint8Array(im.bytes)); } catch (e) { throw new AppError(e instanceof DicomError ? e.message : "An image of this study could not be read.", 400); } })();
+    if (meta.colour) return `data:image/png;base64,${greyPng(pixels as Uint8Array, meta.columns, meta.rows, 3).toString("base64")}`;
     const w = defaultWindow(pixels, meta);
     return `data:image/png;base64,${greyPng(windowImage(pixels, meta, w.center, w.width), meta.columns, meta.rows).toString("base64")}`;
   });
