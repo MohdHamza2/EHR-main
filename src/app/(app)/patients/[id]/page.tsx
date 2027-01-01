@@ -24,6 +24,7 @@ import { TrendChart } from "@/components/chart/trend-chart";
 import * as act from "@/app/actions";
 import { LetterEditor } from "@/components/chart/letter-editor";
 import { DicomViewer } from "@/components/chart/dicom-viewer";
+import { StoredPicture } from "@/components/chart/stored-picture";
 import { speechReady } from "@/lib/ai/speech";
 import { careTeam, NOT_ON_TEAM, RESTRICTED, TEAM_REASONS, TEAM_VISIT_MONTHS } from "@/server/access";
 import { ROLE_LABEL } from "@/lib/auth/roles";
@@ -464,10 +465,7 @@ async function ImagingTab({ chart, actor }: TabProps) {
           {s.source === "DICOM" ? <DicomViewer imageIds={s.images.map((im) => im.id)} label={`${MODALITIES[s.modality as keyof typeof MODALITIES] ?? s.modality} of ${s.bodyPart}`} ct={s.modality === "CT"} /> : <>
           <div className="flex flex-wrap gap-3">
             {s.images.map((im, i) => (
-              <a key={im.id} href={`/api/imaging/${im.id}`} target="_blank" rel="noreferrer" className="block rounded border bg-black">
-                {/* eslint-disable-next-line @next/next/no-img-element -- patient images are served by an authorized, audited route, not the public image pipeline */}
-                <img src={`/api/imaging/${im.id}`} alt={`${MODALITIES[s.modality as keyof typeof MODALITIES] ?? s.modality} of ${s.bodyPart}, picture ${i + 1} of ${s.images.length}`} className="max-h-80 w-auto" />
-              </a>
+              <StoredPicture key={im.id} id={im.id} alt={`${MODALITIES[s.modality as keyof typeof MODALITIES] ?? s.modality} of ${s.bodyPart}, picture ${i + 1} of ${s.images.length}`} />
             ))}
           </div>
           <p className="hint">These are pictures, not diagnostic-quality originals. Report from the original study where one exists.</p>
