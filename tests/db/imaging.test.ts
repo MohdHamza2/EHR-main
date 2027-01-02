@@ -175,11 +175,12 @@ describe("DICOM upload", () => {
     const gate = new Promise<void>((r) => { sign = r; }), holding = new Promise<void>((r) => { held = r; });
     const signing = db.$transaction(async (tx) => { await tx.imagingStudy.update({ where: { id: shot.id }, data: { status: "REPORTED" } }); held(); await gate; }, { timeout: 20_000 });
     await holding;
-    const removal = removeStudy(nurse, shot.id).then(() => "removed", (e: { status?: number }) => e.status);
+    const removal = removeStudy(nurse, shot.id).then(() => "removed", (e: { status?: number; message?: string }) => ({ status: e.status, message: e.message }));
     await new Promise((r) => setTimeout(r, 500)); // it has read "not reported" and now waits for the row
     sign();
     await signing;
-    expect(await removal).toBe(409);
+    // the words of the check made under the lock: had the removal not started in time, the earlier check would have answered in other words
+    expect(await removal).toEqual({ status: 409, message: expect.stringMatching(/just been reported or removed/) });
     expect(await db.imagingStudy.count({ where: { id: shot.id } })).toBe(1);
 
     // A fault in the audit trail itself (its counter set back) is passed on as it is, not as "being filed by another upload"
@@ -199,18 +200,26 @@ describe("DICOM upload", () => {
   it("keeps the audit trail one line when several filings and other entries are written at once", async () => {
     const nurse = who["nurse.priya"], seeds = [790, 791, 792];
     // The trail's lock is held while they all start, so they are all waiting to write their entry when it is let go
-    let go!: () => void, held!: () => void;
+    let go!: () => void, held!: () => void, holder!: Parameters<Parameters<typeof db.$transaction>[0]>[0];
     const gate = new Promise<void>((r) => { go = r; }), holding = new Promise<void>((r) => { held = r; });
-    const open = db.$transaction(async (tx) => { await tx.$executeRaw`SELECT pg_advisory_xact_lock(7203)`; held(); await gate; }, { timeout: 20_000 });
+    const open = db.$transaction(async (tx) => { await tx.$executeRaw`SELECT pg_advisory_xact_lock(7203)`; holder = tx; held(); await gate; }, { timeout: 20_000 });
     await holding;
-    const filings = seeds.map((seed) => uploadDicom(nurse, ramesh.id, {}, phantomStudy(ramesh.mrn, 1, 16, seed).map(file)));
-    const readings = [listStudies(nurse, ramesh.id), listStudies(who["dr.rao"], asha.id)]; // each writes a plain entry
-    await new Promise((r) => setTimeout(r, 700));
-    expect(await db.imagingStudy.count({ where: { studyInstanceUid: { in: seeds.map((n) => `2.25.${9000000000 + n}`) } } })).toBe(0); // none is on the chart before its entry is written
-    go();
+    // settled at once, so that one refused for want of a connection is reported below and not as an unhandled rejection
+    const settled = <T>(p: Promise<T>) => p.then((value) => ({ value }), (reason: unknown) => ({ reason }));
+    const filings = seeds.map((seed) => settled(uploadDicom(nurse, ramesh.id, {}, phantomStudy(ramesh.mrn, 1, 16, seed).map(file))));
+    const readings = [settled(listStudies(nurse, ramesh.id)), settled(listStudies(who["dr.rao"], asha.id))]; // each writes a plain entry
+    let before = -1;
+    try {
+      await new Promise((r) => setTimeout(r, 700));
+      // asked on the connection that holds the lock: on a small machine every other one is waiting for it
+      before = await holder.imagingStudy.count({ where: { studyInstanceUid: { in: seeds.map((n) => `2.25.${9000000000 + n}`) } } });
+    } finally {
+      go(); // always: a lock left held would fail every later test's audit entry
+    }
     await open;
-    expect(await Promise.all(filings)).toEqual(seeds.map(() => expect.objectContaining({ stored: 1, skipped: 0 })));
-    await Promise.all(readings);
+    expect(before).toBe(0); // none is on the chart before its entry is written
+    expect(await Promise.all(filings)).toEqual(seeds.map(() => ({ value: expect.objectContaining({ stored: 1, skipped: 0 }) })));
+    expect((await Promise.all(readings)).filter((r) => "reason" in r)).toEqual([]);
     expect(await verifyAuditChain(who.admin)).toMatchObject({ intact: true });
     await db.imagingStudy.deleteMany({ where: { studyInstanceUid: { in: seeds.map((n) => `2.25.${9000000000 + n}`) } } });
   });

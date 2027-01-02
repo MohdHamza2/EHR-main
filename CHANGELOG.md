@@ -11,6 +11,7 @@ The audit entry that says who filed a scan was written after the images were sav
 - **Removing a study filed by mistake and its audit entry the same.** A removal cannot be repeated either.
 - **A study signed in the same instant as its removal stays.** The check and the removal were two steps; a signed report could be removed between them.
 - A fault in the audit trail itself is reported as it is, where it could have read "being filed by another upload".
+- When images are being added to a study that is removed in the same instant, the refusal says "reported or removed".
 
 ### Limits
 

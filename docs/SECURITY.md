@@ -878,7 +878,7 @@ Two independent reads of a part of an upload being sent again by itself: the fir
 
 ### Fifty-third review, version 1.45.2
 
-One independent read of the audit entry being written inside the filing of a scan. No new table, address, permission, dependency or setting. The audit writer (`src/lib/audit.ts`) can now write in a caller's transaction.
+Two independent reads of the audit entry being written inside the filing of a scan: the change, then the fixes. No new table, address, permission, dependency or setting. The audit writer (`src/lib/audit.ts`) can now write in a caller's transaction.
 
 - **What changed.** Filing a scan (files, joined pieces, the imaging interface, pictures), saving or signing a report, and removing a study now write their audit entry as the last step of the same database transaction. The trail's lock is then held until that transaction ends.
 - **Found sound.** No deadlock: after taking the trail's lock a transaction only reads and inserts audit rows and commits, so it never waits for something another audit writer holds. The chain stays one line: the last entry is read after the lock is granted, and numbers are given under the lock. The repeat of a new study that met another upload writes exactly one entry with the right count. Return values, entry texts and counts are unchanged.
@@ -886,10 +886,14 @@ One independent read of the audit entry being written inside the filing of a sca
 - **Medium, older, fixed and tested. Removing a study had the same gap, and it could not be repeated:** the study was gone and nothing said who removed it. Removal and entry are one transaction now.
 - **Medium, older, fixed and tested. A study signed in the instant of its removal could be removed**, against the rule that a reported study stays. The removal is conditional on "not reported" now.
 - **Low, older, fixed and tested. Saving or signing a report** wrote its entry afterwards; a failed entry on signing could never be written later.
+- **High (second read), a test only, fixed.** A new test held one database connection and started five more pieces of work, then asked a question on a seventh. A machine with two processor cores has five connections, so the test would have failed on GitHub every time and left the trail's lock held for later tests. It now asks on the connection it holds and always lets go. It passes with three connections.
+- **Medium (second read), fixed.** Saving a report now waits for the study's row inside a transaction, which gives up after five seconds by default; a signing during a long addition of images to the same study would have failed (nothing lost, the text stays in the form). It has 30 seconds, as filing and removal have. No test covers this limit.
+- **Low (second read), applied.** The removal test checks the words of the refusal made under the lock, so it cannot pass by the earlier check. When images are being added and the study is removed in the same instant, the refusal says "reported or removed".
+- **Low (second read), written down.** Which column a "unique" error names is read from the database's English message. A server set to another language would report a clash of two uploads as a plain error; nothing is stored twice and sending again finds the study. Three other modules rely on the same reading.
 - **Low, applied.** The writer's comment states that the caller's transaction must be the default kind and must not be followed by a plain audit write. A test files several studies while other entries are written and checks the chain.
 - **Not measured.** How long other audit writes wait while a 64 MB file is committed. They give up after five seconds, so a very slow commit would fail reads of patient data behind it; PostgreSQL writes most of a large transaction before the commit, so the added time is expected to be small.
 - **Not checked.** That an entry written inside a filing still carries the request's address and browser; the tests run outside a request.
-- Not read by anyone independent: the changes made after the read (the three older points and the narrower error reading). Codex was asked on the pull request; its result is recorded there.
+- Not read by anyone independent: the changes made after the second read. Codex was asked on the pull request; its result is recorded there.
 
 ## Known limits
 

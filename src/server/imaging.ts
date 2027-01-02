@@ -295,7 +295,7 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
     ? await db.$transaction(async (tx) => {
       // Takes the study's row lock, so images cannot slip into a study while its report is being signed
       const open = await tx.imagingStudy.updateMany({ where: { id: existing.id, status: "AWAITING_REPORT" }, data: { status: "AWAITING_REPORT" } });
-      if (!open.count) throw new AppError("This study has been reported, so no images can be added to it.", 409);
+      if (!open.count) throw new AppError("This study has just been reported or removed, so no images were added to it.", 409);
       // Looked for again now that the lock is held: another upload may have added images since, the same ones or others
       const now = new Set((await tx.imagingImage.findMany({ where: { studyId: existing.id }, select: { sopInstanceUid: true } })).map((i) => i.sopInstanceUid));
       const add = images.filter((i) => !now.has(i.sopInstanceUid));
@@ -467,7 +467,7 @@ export async function saveImagingReport(actor: Actor, id: string, raw: unknown, 
     if (!count) throw new AppError("This study is already reported, or no longer exists.", 409);
     // with the report or not at all: a signing cannot be repeated to record it
     await audit(actor, { type: "update", action: sign ? "imaging.report.sign" : "imaging.report.draft", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId }, tx);
-  });
+  }, { timeout: 30_000 }); // as for filing: it may wait for the study's row while images are being added to it
 }
 
 export const visionModel = () => env().AI_VISION_MODEL || null;
