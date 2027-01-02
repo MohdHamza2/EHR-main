@@ -23,7 +23,7 @@ export async function POST(req: Request) {
   if (!Number.isInteger(length) || length <= 0 || !req.body) return refuse(411, "The upload did not say how large it is, so it was not accepted.");
   if (length > MAX_FORM_BYTES) return tooLarge();
   const body = await readCapped(req, MAX_FORM_BYTES).catch(() => "cut off" as const);
-  if (body === "cut off") return refuse(400, "The upload was cut off before it had all arrived. Nothing was stored. Try again.");
+  if (body === "cut off") return refuse(408, "The upload was cut off before it had all arrived. Nothing was stored. Try again."); // 408, as for a piece: the form sends it again
   if (!body) return tooLarge();
   // Nothing here waits for the turn large files take: joining pieces takes it for itself (filePieces), and a turn must never be asked for inside itself
   return file(actor, body, req.headers.get("content-type") ?? "");

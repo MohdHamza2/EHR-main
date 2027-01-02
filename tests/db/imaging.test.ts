@@ -69,11 +69,20 @@ describe("DICOM upload", () => {
 
   it("files one study once under simultaneous uploads", async () => {
     const twin = () => phantomStudy(ramesh.mrn, 3, 64, 777).map(file);
-    const both = await Promise.allSettled([uploadDicom(who["nurse.priya"], ramesh.id, {}, twin()), uploadDicom(who["nurse.priya"], ramesh.id, {}, twin())]);
-    expect(both.some((r) => r.status === "fulfilled")).toBe(true);
-    for (const r of both) if (r.status === "rejected") expect(r.reason).toEqual(status(409));
+    // as when a sending got no answer and the form sent it again while the first was still being filed: neither is refused
+    const before = new Date();
+    const both = await Promise.all([uploadDicom(who["nurse.priya"], ramesh.id, {}, twin()), uploadDicom(who["nurse.priya"], ramesh.id, {}, twin())]);
+    expect(both[0].id).toBe(both[1].id);
+    expect([both[0].stored + both[1].stored, both[0].skipped + both[1].skipped]).toEqual([3, 3]); // each image counted as stored once
     expect(await db.imagingStudy.count({ where: { studyInstanceUid: "2.25.9000000777" } })).toBe(1);
     expect(await db.imagingImage.count({ where: { study: { studyInstanceUid: "2.25.9000000777" } } })).toBe(3);
+    // the same into a study that is already there: the audit trail does not say the images were stored twice
+    const more = () => phantomStudy(ramesh.mrn, 6, 64, 777).map(file);
+    const added = await Promise.all([uploadDicom(who["nurse.priya"], ramesh.id, {}, more()), uploadDicom(who["nurse.priya"], ramesh.id, {}, more())]);
+    expect([added[0].stored + added[1].stored, added[0].skipped + added[1].skipped]).toEqual([3, 9]);
+    const trail = await db.auditEvent.findMany({ where: { action: "imaging.dicom.upload", resourceId: both[0].id, createdAt: { gte: before } }, select: { outcomeDescription: true } });
+    expect(trail.map((t) => Number(/(\d+) image\(s\) stored/.exec(t.outcomeDescription ?? "")?.[1])).reduce((a, b) => a + b, 0)).toBe(6);
+    expect(await db.imagingImage.count({ where: { study: { studyInstanceUid: "2.25.9000000777" } } })).toBe(6);
   });
 
   it("is reported by a physician, after which it is closed to new images and appears in the FHIR export", async () => {

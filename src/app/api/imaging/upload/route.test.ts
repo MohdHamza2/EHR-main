@@ -88,7 +88,7 @@ describe("POST /api/imaging/upload", () => {
     expect((await POST(request({ ...here, "content-type": "multipart/form-data; boundary=x", "content-length": "1000" }, endless))).status).toBe(413);
     expect(sent).toBeLessThan(MAX_FORM_BYTES / megabyte.length + 40); // it did not go on reading
     const broken = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("connection reset")); } });
-    expect(await said(await POST(request({ ...here, "content-type": "multipart/form-data; boundary=x", "content-length": "1000" }, broken)))).toMatchObject({ status: 400, error: expect.stringContaining("cut off") });
+    expect(await said(await POST(request({ ...here, "content-type": "multipart/form-data; boundary=x", "content-length": "1000" }, broken)))).toMatchObject({ status: 408, error: expect.stringContaining("cut off") }); // 408: the form sends it again
     expect(mocks.uploadDicom).not.toHaveBeenCalled();
   });
 

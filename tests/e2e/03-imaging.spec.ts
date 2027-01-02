@@ -25,7 +25,7 @@ test("a DICOM study is uploaded and checked, scrolled and windowed in the viewer
   await nurse.route("**/api/imaging/upload", (route) => (sendings++ ? route.continue() : route.abort("connectionreset")));
   await nurse.getByLabel("DICOM files of one study").setInputFiles(files(mrn, 32));
   await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
-  await expect(nurse.getByRole("button", { name: "No answer. Sending it again…" })).toBeDisabled();
+  await expect(nurse.getByRole("button", { name: "Did not go through. Sending it again…" })).toBeDisabled();
   await done(nurse, "5 images stored.");
   expect(sendings).toBe(2);
   await nurse.unroute("**/api/imaging/upload");
@@ -368,8 +368,8 @@ test("a clip larger than one request is sent in pieces, carries on after a broke
   await nurse.route(fourth, (route) => route.abort("connectionreset"));
   await nurse.getByLabel("DICOM files of one study").setInputFiles([{ name: "liver-clip.dcm", mimeType: "application/dicom", buffer: clip }]);
   await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
-  await expect(nurse.getByRole("button", { name: /^(Sending piece \d of 6…|No answer\. Trying piece 4 of 6 again…)$/ })).toBeDisabled();
-  await expect(nurse.getByRole("button", { name: "No answer. Trying piece 4 of 6 again…" })).toBeDisabled({ timeout: 30_000 });
+  await expect(nurse.getByRole("button", { name: /^(Sending piece \d of 6…|Did not go through\. Trying piece 4 of 6 again…)$/ })).toBeDisabled();
+  await expect(nurse.getByRole("button", { name: "Did not go through. Trying piece 4 of 6 again…" })).toBeDisabled({ timeout: 30_000 });
   await expect(nurse.getByRole("alert").filter({ hasText: "liver-clip.dcm" })).toHaveText("liver-clip.dcm could not be sent: the connection was lost, or the server did not answer. It was not filed. Check the connection, leave the files chosen and press the upload button again: the pieces that have arrived are not sent again.", { timeout: 60_000 });
   expect(pieces).toEqual([0, 1, 2, 3, 3, 3, 3]); // the piece was tried four times, and nothing after it was sent
   // The connection is back. Pressing the button again sends only what had not arrived, and the file is joined and filed.

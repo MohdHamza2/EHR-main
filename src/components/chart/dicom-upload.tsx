@@ -41,7 +41,7 @@ export function DicomUpload({ patientId, children }: { patientId: string; childr
         const big = part.length === 1 && files[part[0]].size > PART_BYTES ? files[part[0]] : null;
         if (!big) {
           for (const i of part) body.append("files", files[i]);
-          return answerOf(await fetch("/api/imaging/upload", { method: "POST", body, signal: AbortSignal.timeout(300_000) })); // as for a piece: a connection gone quiet is given up
+          return answerOf(await fetch("/api/imaging/upload", { method: "POST", body, signal: AbortSignal.timeout(600_000) })); // a connection gone quiet is given up; twice a piece's time, since a part is twice the size and is checked and filed before the answer comes
         }
         const held = pieces.current.get(big) ?? { upload: newId(), sent: new Set<number>() }, of = pieceCount(big.size);
         pieces.current.set(big, held);
@@ -52,12 +52,12 @@ export function DicomUpload({ patientId, children }: { patientId: string; childr
           // a connection that has gone quiet is given up after the five minutes the server itself allows a request
           async (index, from, to) => answerOf(await fetch(`/api/imaging/upload/piece?patient=${patientId}&upload=${held.upload}&index=${index}&of=${of}&size=${big.size}`, { method: "POST", body: big.slice(from, to), signal: AbortSignal.timeout(300_000) })),
           async () => { setBusy("All of it has arrived. Checking and filing…"); return answerOf(await fetch("/api/imaging/upload", { method: "POST", body })); },
-          (n, total, again) => { if (!again) progress(); setBusy(`${again ? "No answer. Trying" : "Sending"} ${where ? `${where}, ` : ""}piece ${n} of ${total}${again ? " again" : ""}…`); },
+          (n, total, again) => { if (!again) progress(); setBusy(`${again ? "Did not go through. Trying" : "Sending"} ${where ? `${where}, ` : ""}piece ${n} of ${total}${again ? " again" : ""}…`); },
           undefined, held);
       }, (n, of, again) => {
         if (!again) progress();
         where = of > 1 ? `part ${n} of ${of}` : "";
-        setBusy(again ? `No answer. Sending ${where || "it"} again…` : where ? `Sending ${where}…` : "Sending…");
+        setBusy(again ? `Did not go through. Sending ${where || "it"} again…` : where ? `Sending ${where}…` : "Sending…");
       });
       if (result.ok) { form.current?.reset(); pieces.current.clear(); }
       setState(result);
