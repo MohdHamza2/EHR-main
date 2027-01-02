@@ -45,7 +45,8 @@ export function IdleLogout({ minutes = 15 }: { minutes?: number }) {
     };
     let touched = Date.now();
     const used = () => { touched = Date.now(); reset(); };
-    // "sanativa:activity": a scan upload is sending its next part or piece (dicom-upload.tsx; not when one is tried again).
+    // "sanativa:activity": a scan upload is sending a part or piece, or sending one again (dicom-upload.tsx). One sending
+    // may take ten minutes and is tried four times, which would not fit in the idle time.
     // A large file on a slow line takes longer than the idle time, and signing out would start it again from nothing. It
     // holds the sign-out off for two hours after the last key or touch, no longer, so a screen left alone does not stay open.
     const uploading = () => { if (Date.now() - touched < 2 * 60 * 60_000) reset(); };

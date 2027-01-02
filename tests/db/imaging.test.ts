@@ -85,6 +85,41 @@ describe("DICOM upload", () => {
     expect(await db.imagingImage.count({ where: { study: { studyInstanceUid: "2.25.9000000777" } } })).toBe(6);
   });
 
+  it("files each image once and keeps to 200 when uploads of one study meet, made to meet for certain", async () => {
+    const nurse = who["nurse.priya"], uid = "2.25.9000000778", all = phantomStudy(ramesh.mrn, 201, 16, 778).map(file), pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    /** Runs `uploads` while `hold` keeps a transaction open, so that they are all waiting on it when it ends. */
+    const meeting = async <T>(hold: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => Promise<unknown>, uploads: () => Promise<T>[]) => {
+      let go!: () => void;
+      const gate = new Promise<void>((r) => { go = r; });
+      let held!: () => void;
+      const holding = new Promise<void>((r) => { held = r; });
+      const open = db.$transaction(async (tx) => { await hold(tx); held(); await gate; }, { timeout: 20_000 });
+      await holding;
+      const started = uploads().map((u) => u.then((value) => ({ value }), (reason: unknown) => ({ reason })));
+      await pause(700); // each has looked for the study and is now waiting
+      go();
+      await open;
+      return Promise.all(started);
+    };
+    // A new study: someone else's sending of it has created the study but not yet committed. Ours waits, then adds to it.
+    const [first] = await meeting(
+      (tx) => tx.imagingStudy.create({ data: { patientId: ramesh.id, source: "DICOM", studyInstanceUid: uid, modality: "CT", bodyPart: "CHEST", performedAt: new Date(), uploadedById: nurse.id } }),
+      () => [uploadDicom(nurse, ramesh.id, {}, all.slice(0, 198))],
+    );
+    expect(first).toMatchObject({ value: { stored: 198, skipped: 0 } });
+    const study = await db.imagingStudy.findFirstOrThrow({ where: { studyInstanceUid: uid }, select: { id: true } });
+    const lock = (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => tx.imagingStudy.updateMany({ where: { id: study.id }, data: { status: "AWAITING_REPORT" } });
+    // The same image sent twice at once into the study: stored once, and said to be stored once
+    const same = await meeting(lock, () => [uploadDicom(nurse, ramesh.id, {}, all.slice(198, 199)), uploadDicom(nurse, ramesh.id, {}, all.slice(198, 199))]);
+    expect(same.map((r) => "value" in r && [r.value.stored, r.value.skipped]).sort()).toEqual([[0, 1], [1, 0]]);
+    // The study holds 199. Two different images, each of which would fit but not both: the second is refused, and the study holds 200
+    const over = await meeting(lock, () => [uploadDicom(nurse, ramesh.id, {}, all.slice(199, 200)), uploadDicom(nurse, ramesh.id, {}, all.slice(200, 201))]);
+    expect(over.filter((r) => "value" in r)).toHaveLength(1);
+    expect(over.find((r) => "reason" in r)).toMatchObject({ reason: { status: 400, message: expect.stringContaining("A study can hold 200 images") } });
+    expect(await db.imagingImage.count({ where: { studyId: study.id } })).toBe(200);
+    await db.imagingStudy.delete({ where: { id: study.id } });
+  });
+
   it("is reported by a physician, after which it is closed to new images and appears in the FHIR export", async () => {
     await expect(saveImagingReport(who["nurse.priya"], studyId, { findings: "x", impression: "y" }, true)).rejects.toEqual(status(403));
     await saveImagingReport(who["dr.rao"], studyId, { findings: "Synthetic phantom: two lucent regions and one dense region.", impression: "Test object, not a patient." }, true);

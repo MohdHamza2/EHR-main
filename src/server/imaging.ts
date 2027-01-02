@@ -292,8 +292,11 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
       // Takes the study's row lock, so images cannot slip into a study while its report is being signed
       const open = await tx.imagingStudy.updateMany({ where: { id: existing.id, status: "AWAITING_REPORT" }, data: { status: "AWAITING_REPORT" } });
       if (!open.count) throw new AppError("This study has been reported, so no images can be added to it.", 409);
-      // counted as stored only if it was: another upload may have filed the same images since they were looked for
-      stored = (await tx.imagingImage.createMany({ data: images.map((i) => ({ ...i, studyId: existing.id, seal: sealOf(existing, i) })), skipDuplicates: true })).count;
+      // Looked for again now that the lock is held: another upload may have added images since, the same ones or others
+      const now = new Set((await tx.imagingImage.findMany({ where: { studyId: existing.id }, select: { sopInstanceUid: true } })).map((i) => i.sopInstanceUid));
+      const add = images.filter((i) => !now.has(i.sopInstanceUid));
+      if (now.size + add.length > MAX_DICOM_INSTANCES) throw new AppError(`A study can hold ${MAX_DICOM_INSTANCES} images here. For larger studies, upload the key series.`, 400);
+      stored = (await tx.imagingImage.createMany({ data: add.map((i) => ({ ...i, studyId: existing.id, seal: sealOf(existing, i) })), skipDuplicates: true })).count;
       return existing;
     }, { timeout: 30_000 })
     // The study first, then its images: an image's fingerprint names the study it is filed in

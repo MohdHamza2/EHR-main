@@ -23,7 +23,7 @@ export function DicomUpload({ patientId, children }: { patientId: string; childr
   const [state, setState] = useState<ActionState>({});
   const [busy, setBusy] = useState("");
   const pieces = useRef(new Map<File, { upload: string; sent: Set<number>; asked?: boolean }>()); // kept until the upload succeeds or the chart is left
-  const progress = () => window.dispatchEvent(new Event("sanativa:activity")); // an upload that is getting somewhere is not an idle screen
+  const progress = () => window.dispatchEvent(new Event("sanativa:activity")); // each sending, a repeat included, counts as use of the page; IdleLogout allows that for two hours after the last key or touch
 
   const send = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -52,10 +52,10 @@ export function DicomUpload({ patientId, children }: { patientId: string; childr
           // a connection that has gone quiet is given up after the five minutes the server itself allows a request
           async (index, from, to) => answerOf(await fetch(`/api/imaging/upload/piece?patient=${patientId}&upload=${held.upload}&index=${index}&of=${of}&size=${big.size}`, { method: "POST", body: big.slice(from, to), signal: AbortSignal.timeout(300_000) })),
           async () => { setBusy("All of it has arrived. Checking and filing…"); return answerOf(await fetch("/api/imaging/upload", { method: "POST", body })); },
-          (n, total, again) => { if (!again) progress(); setBusy(`${again ? "Did not go through. Trying" : "Sending"} ${where ? `${where}, ` : ""}piece ${n} of ${total}${again ? " again" : ""}…`); },
+          (n, total, again) => { progress(); setBusy(`${again ? "Did not go through. Trying" : "Sending"} ${where ? `${where}, ` : ""}piece ${n} of ${total}${again ? " again" : ""}…`); },
           undefined, held);
       }, (n, of, again) => {
-        if (!again) progress();
+        progress();
         where = of > 1 ? `part ${n} of ${of}` : "";
         setBusy(again ? `Did not go through. Sending ${where || "it"} again…` : where ? `Sending ${where}…` : "Sending…");
       });

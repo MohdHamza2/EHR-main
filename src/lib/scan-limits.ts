@@ -192,7 +192,7 @@ export async function sendInParts(files: { name: string; size: number }[], post:
       // After a sending that may have been filed, this refusal does not show that nothing was: the server's "nothing was stored" is about this sending only
       // a refusal (4xx, or the server's own "busy") says that this sending was not filed
       const refused = (r.status >= 400 && r.status < 500) || (r.status === 503 && !!said);
-      const told = unsure && refused ? `${named.replace(/ ?Nothing was stored\./, "")} An earlier sending of ${parts.length > 1 ? "this part" : "these files"} did not go through and may have been filed all the same: reload the page to see what is on file.` : named;
+      const told = unsure && refused ? `${named.replace(/ ?Nothing was stored\.|, so it was not filed/, "")} An earlier sending of ${sent ? "this part" : "these files"} did not go through and may have been filed all the same: reload the page to see what is on file.` : named;
       return stopped(told, r.status !== 401, refused && !unsure);
     }
     stored += r.answer.stored;
