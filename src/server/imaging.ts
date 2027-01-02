@@ -271,7 +271,7 @@ async function readAll(files: Uint8Array[], called: "File" | "Image"): Promise<P
 }
 
 /** Stores the images of one study under one patient. Callers have authorized, confirmed the patient and bounded the sizes. */
-async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[], action: string) {
+async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[], action: string, again = false): Promise<{ id: string; stored: number; skipped: number }> {
   const first = parsed[0].meta;
   const elsewhere = await db.imagingStudy.findFirst({ where: { studyInstanceUid: first.studyInstanceUid, patientId: { not: patientId } }, select: { id: true } });
   if (elsewhere) throw new AppError("This study is already filed under another patient. Nothing was stored.", 409);
@@ -286,12 +286,17 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
     meta: { rows: m.rows, columns: m.columns, sliceThickness: m.sliceThickness ?? null, pixelSpacing: m.pixelSpacing ?? null }, // nothing that names the patient
   }));
   const performedAt = first.studyDate && new Date(first.studyDate) <= new Date() ? new Date(first.studyDate) : new Date();
+  let stored = fresh.length;
   const study = existing
     ? await db.$transaction(async (tx) => {
       // Takes the study's row lock, so images cannot slip into a study while its report is being signed
       const open = await tx.imagingStudy.updateMany({ where: { id: existing.id, status: "AWAITING_REPORT" }, data: { status: "AWAITING_REPORT" } });
       if (!open.count) throw new AppError("This study has been reported, so no images can be added to it.", 409);
-      await tx.imagingImage.createMany({ data: images.map((i) => ({ ...i, studyId: existing.id, seal: sealOf(existing, i) })), skipDuplicates: true });
+      // Looked for again now that the lock is held: another upload may have added images since, the same ones or others
+      const now = new Set((await tx.imagingImage.findMany({ where: { studyId: existing.id }, select: { sopInstanceUid: true } })).map((i) => i.sopInstanceUid));
+      const add = images.filter((i) => !now.has(i.sopInstanceUid));
+      if (now.size + add.length > MAX_DICOM_INSTANCES) throw new AppError(`A study can hold ${MAX_DICOM_INSTANCES} images here. For larger studies, upload the key series.`, 400);
+      stored = (await tx.imagingImage.createMany({ data: add.map((i) => ({ ...i, studyId: existing.id, seal: sealOf(existing, i) })), skipDuplicates: true })).count;
       return existing;
     }, { timeout: 30_000 })
     // The study first, then its images: an image's fingerprint names the study it is filed in
@@ -307,11 +312,17 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
       return made;
     }, { timeout: 30_000 }).catch((e: { code?: string }) => {
       // studyInstanceUid is unique in the database: the same new study uploaded twice at the same moment is filed once
-      if (e.code === "P2002") throw new AppError("This study is being filed by another upload right now. Reload the page, then add any images still missing.", 409);
+      if (e.code === "P2002") return null;
       throw e;
     });
-  await audit(actor, { type: "create", action, resourceType: "ImagingStudy", resourceId: study.id, patientId, detail: `${first.modality || "unknown modality"}: ${fresh.length} image(s) stored, ${parsed.length - fresh.length} already on file` });
-  return { id: study.id, stored: fresh.length, skipped: parsed.length - fresh.length };
+  if (!study) {
+    // The other upload has filed the study by now (often this upload's own first sending, whose answer was lost):
+    // these images are added to it, or skipped if it holds them. Once; if that meets the same again, say so.
+    if (again) throw new AppError("This study is being filed by another upload right now. Reload the page, then add any images still missing.", 409);
+    return fileStudy(actor, patientId, parsed, action, true);
+  }
+  await audit(actor, { type: "create", action, resourceType: "ImagingStudy", resourceId: study.id, patientId, detail: `${first.modality || "unknown modality"}: ${stored} image(s) stored, ${parsed.length - stored} already on file` });
+  return { id: study.id, stored, skipped: parsed.length - stored };
 }
 
 /** The scanner gateway or PACS that sends studies over DICOMweb. It can only file images; it reads nothing. */

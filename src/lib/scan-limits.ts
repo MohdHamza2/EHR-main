@@ -56,6 +56,8 @@ export function uploadParts(sizes: number[], room = PART_BYTES): number[][] {
 
 /** A piece of a large file did not arrive, after every try. The file was therefore never asked to be filed. */
 export class PieceLost extends Error {}
+/** A piece of a large file did not arrive, after the file had once been asked to be filed: it may be on file all the same. */
+export class NotKnown extends Error {}
 /** The server went on saying that it is still filing a file of this person's, which may be this one. Its words are the message. */
 export class StillFiling extends Error {}
 /** How long to wait before asking again for a file to be joined, when the server says one of this person's is still being filed. */
@@ -94,13 +96,13 @@ export async function sendPieces(size: number, sent: Set<number>, post: (index: 
  * When the server says a file of this person's is still being filed (503), that may be this very file, asked for again
  * after its answer was lost: the request is made again after a pause, and StillFiling is thrown if it goes on.
  * `state` is what the form remembers of the file between presses of the button: once the file has been asked to be
- * filed, a piece lost later no longer shows that it was not filed, so a plain error is thrown in place of PieceLost.
+ * filed, a piece lost later no longer shows that it was not filed, so NotKnown is thrown in place of PieceLost.
  */
 export async function sendFileInPieces(size: number, sent: Set<number>, piece: (index: number, from: number, to: number) => Promise<PartAnswer>, finish: () => Promise<PartAnswer>, onPiece?: (n: number, of: number, again: boolean) => void, pause: (ms: number) => Promise<unknown> = (ms) => new Promise((r) => setTimeout(r, ms)), state: { asked?: boolean } = {}): Promise<PartAnswer> {
   for (let round = 0; ; round++) {
     const stopped = await sendPieces(size, sent, piece, onPiece, pause).catch((e) => {
       // The file may already be on file: its answer was lost, and the server has since forgotten it and says "pieces gone"
-      throw state.asked && e instanceof PieceLost ? new Error("not known") : e;
+      throw state.asked && e instanceof PieceLost ? new NotKnown("not known") : e;
     });
     if (stopped) return stopped;
     state.asked = true;
@@ -129,15 +131,20 @@ export type UploadResult = { ok?: true; message?: string; error?: string; refres
  * parts before it have been filed: the message says so, and what to do if they should not have been. When no answer
  * came, or one that cannot be trusted, the part may have been filed all the same, and the message says that it is
  * not known. A refusal that counts the files ("File 3") names the file as it was chosen instead.
+ * A part that gets no answer, a late one (408) or trouble on the way (5xx) is sent again after a pause, three more
+ * times, as a piece is: a study of many small files goes in many requests, and sending a part twice stores nothing
+ * twice. `onPart` is told with `again` before that pause. After a sending that may have been filed, a refusal of the
+ * next is not reported as "was not filed". A refusal is not sent again, and neither is a large
+ * file whose own pieces and filing were already tried again (PieceLost, NotKnown, StillFiling).
  */
-export async function sendInParts(files: { name: string; size: number }[], post: (part: number[], after: string) => Promise<PartAnswer>, onPart: (n: number, of: number) => void = () => {}): Promise<UploadResult> {
+export async function sendInParts(files: { name: string; size: number }[], post: (part: number[], after: string) => Promise<PartAnswer>, onPart: (n: number, of: number, again: boolean) => void = () => {}, pause: (ms: number) => Promise<unknown> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<UploadResult> {
   if (!files.length) return { error: "Choose the DICOM files of one study.", refresh: false };
   if (files.length > MAX_DICOM_INSTANCES) return { error: `You chose ${files.length} files, and a study can hold ${MAX_DICOM_INSTANCES} here. Nothing was sent. Choose the key series.`, refresh: false };
   const big = files.find((f) => f.size > MAX_DICOM_BYTES);
   if (big) return { error: `${big.name} is ${mb(big.size)}, and a DICOM file may be ${mb(MAX_DICOM_BYTES)} at most. Nothing was sent. If it is a clip, export it in shorter parts and upload those.`, refresh: false };
 
   const parts = uploadParts(files.map((f) => f.size));
-  let stored = 0, skipped = 0, study = "", sent = 0;
+  let stored = 0, skipped = 0, study = "", sent = 0, resent = false;
   const filed = () => `${stored} image${stored === 1 ? "" : "s"} stored${skipped ? `, ${skipped} already on file` : ""}`;
   const stopped = (why: string, refresh: boolean, known = true): UploadResult => {
     if (!sent) return { error: why, refresh: false };
@@ -149,11 +156,23 @@ export async function sendInParts(files: { name: string; size: number }[], post:
     };
   };
   for (const part of parts) {
-    onPart(sent + 1, parts.length);
-    let r: PartAnswer;
-    try {
-      r = await post(part, study);
-    } catch (e) {
+    // unsure: an earlier sending of this part may have been filed, though no trustworthy answer came of it
+    let r: PartAnswer | undefined, e: unknown, unsure = false;
+    onPart(sent + 1, parts.length, false);
+    for (let tries = 0; ; tries++) {
+      try {
+        [r, e] = [await post(part, study), undefined];
+      } catch (failed) {
+        [r, e] = [undefined, failed];
+      }
+      const retry = r ? r.status === 408 || r.status >= 500 : !(e instanceof PieceLost || e instanceof NotKnown || e instanceof StillFiling);
+      if (!retry || tries >= PIECE_RETRY_MS.length) break;
+      // Known not to have been filed: a part that did not reach the server in time (408), and the server's own "busy"
+      unsure ||= !r || (r.status !== 408 && !(r.status === 503 && !!r.answer?.error));
+      onPart(sent + 1, parts.length, true);
+      await pause(PIECE_RETRY_MS[tries]);
+    }
+    if (!r) {
       // A piece of a large file never arrived, so the file was never asked to be filed: that much is known. What did arrive is held.
       if (e instanceof PieceLost) return stopped(`${files[part[0]].name} could not be sent: the connection was lost, or the server did not answer. It was not filed. Check the connection, leave the files chosen and press the upload button again: the pieces that have arrived are not sent again.`, false);
       // The file may be the one the server is still filing, so it is not known whether it was filed
@@ -165,16 +184,23 @@ export async function sendInParts(files: { name: string; size: number }[], post:
       const said = r.answer?.error;
       const why = r.status === 401 ? "Your session has ended. Sign in again, then send the files again: images already on file are not stored twice."
         : said && (r.status < 500 || r.status === 503) ? said
+        : r.status === 408 ? "The upload did not reach the server in time. Check the connection and send the same files again: images already on file are not stored twice."
         : r.status === 413 ? "An upload of this size was refused on its way to the server. Ask the administrator what size the network in front of the server allows."
         : "Something went wrong on the server. Try again: images already on file are not stored twice.";
-      // the server counts the files of the part it was sent; the person knows them by name.
-      // Only a refusal (4xx, or the server's own "busy") says that the part was not filed.
-      return stopped(why.replace(/^File (\d+)(?=[,:])/, (all, n) => files[part[Number(n) - 1]]?.name ?? all), r.status !== 401, (r.status >= 400 && r.status < 500) || (r.status === 503 && !!said));
+      // the server counts the files of the part it was sent; the person knows them by name
+      const named = why.replace(/^File (\d+)(?=[,:])/, (all, n) => files[part[Number(n) - 1]]?.name ?? all);
+      // After a sending that may have been filed, this refusal does not show that nothing was: the server's "nothing was stored" is about this sending only
+      // a refusal (4xx, or the server's own "busy") says that this sending was not filed
+      const refused = (r.status >= 400 && r.status < 500) || (r.status === 503 && !!said);
+      const told = unsure && refused ? `${named.replace(/ ?Nothing was stored\.|, so it was not filed/, "")} An earlier sending of ${sent ? "this part" : "these files"} did not go through and may have been filed all the same: reload the page to see what is on file.` : named;
+      return stopped(told, r.status !== 401, refused && !unsure);
     }
     stored += r.answer.stored;
     skipped += r.answer.skipped ?? 0;
     study = r.answer.study ?? study;
+    // An answer that was lost may have been the answer to a filing: what that stored is then counted as "already on file"
+    if (unsure && r.answer.skipped) resent = true;
     sent++;
   }
-  return { ok: true, message: `${filed()}.`, refresh: true };
+  return { ok: true, message: `${filed()}.${resent ? " A part did not go through the first time and was sent again, so images counted as already on file may have been stored by that first sending." : ""}`, refresh: true };
 }

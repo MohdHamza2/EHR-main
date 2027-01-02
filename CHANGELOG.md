@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.45.1 (2 January 2027): a study of many small files is sent again by itself
+
+Since 1.45.0 one request carries at most 8 MB of files, so a CT of 200 slices goes in about 14 requests. A large file's pieces were tried again when the connection dropped; these ordinary requests were not, so the commonest study had more chances to fail than before.
+
+### Added
+
+- **A part that did not go through is sent again**, after 1, 3 and 8 seconds: when no answer came, when the upload did not reach the server in time, or when something went wrong on the way. The button says "Did not go through. Sending part 2 of 14 again…". A refusal is not sent again.
+- **A connection that has gone quiet is given up after ten minutes** for a part, and the part is then sent again.
+
+### Changed
+
+- **When a sending meets its own first sending, both are filed.** If the answer was lost while the server was still filing a new study, the repeat was refused with "being filed by another upload". It now adds to the study the first sending made, and the images are stored once. The imaging interface gains the same.
+- **Each image is counted as stored once**, in the answer and the audit trail, when two uploads of the same images meet.
+- **The limit of 200 images a study holds when uploads meet**: what is on file is looked for again once the study is locked.
+- **What the form says after a repeat is true.** If an earlier sending may have been filed and the next is refused, the form says it is not known whether the part was filed and points to reloading the page, where it used to say "was not filed". If a repeated part comes back as "already on file", the message says the first sending may have stored those images.
+- **Every sending of an upload, a repeat included, holds the idle sign-out off** (still for at most two hours after the last key or touch). A sending may take ten minutes and is tried four times, which did not fit in 15 minutes.
+- A cut-off upload is answered 408, as a cut-off piece is. The words on the button for a repeated piece changed to match ("Did not go through. Trying piece 4 of 6 again…").
+
+### Limits
+
+- On a dead connection one press of the button can run for about 40 minutes before it gives up (four sendings of ten minutes).
+- If the audit entry cannot be written after the images are stored, the first sending fails and the repeat succeeds: the images are on the chart and the audit entry says "already on file", not who stored them.
+- A study removed between two sendings is made again by the repeat, with only that part's images.
+- No database table changed.
+
 ## 1.45.0 (2 January 2027): a large scan file is sent in small pieces
 
 Since 1.44 a scan file may be 64 MB, but it went to the server in one request. On a slow line that request did not finish in the five minutes the server allows, and when the connection broke the whole file started again.

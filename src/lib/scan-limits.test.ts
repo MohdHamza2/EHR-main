@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { inTurn, place } from "./limit";
-import { keptClips, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES, PART_BYTES, PIECE_BYTES, JOIN_RETRY_MS, PIECE_RETRY_MS, PieceLost, StillFiling, pieceCount, sendFileInPieces, sendInParts, sendPieces, uploadParts, type PartAnswer } from "./scan-limits";
+import { keptClips, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES, PART_BYTES, PIECE_BYTES, JOIN_RETRY_MS, NotKnown, PIECE_RETRY_MS, PieceLost, StillFiling, pieceCount, sendFileInPieces, sendInParts, sendPieces, uploadParts, type PartAnswer } from "./scan-limits";
 
 describe("the viewer keeps the files of the clips opened last", () => {
   const clips = (...sizes: number[]) => sizes.map((size, n) => ({ id: `c${n}`, size }));
@@ -94,8 +94,9 @@ describe("a selection of files is sent part by part, and what came of it is said
 
   it("says in its own words what a lost connection, an ended session, a refusal on the way and a failure on the server mean, says so when it is not known whether a part was filed, and fetches the page again only when that can help", async () => {
     const lost = "The connection was lost before the server answered. Check the connection and send the same files again: images already on file are not stored twice.";
-    expect(await sendInParts(three.slice(0, 1), async () => { throw new TypeError("Failed to fetch"); })).toEqual({ error: lost, refresh: false });
-    const later = await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockRejectedValueOnce(new TypeError("Failed to fetch")));
+    const quick = async () => {}; // a part with no answer or a failure on the way is sent again after a pause: here without the wait
+    expect(await sendInParts(three.slice(0, 1), async () => { throw new TypeError("Failed to fetch"); }, undefined, quick)).toEqual({ error: lost, refresh: false });
+    const later = await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockRejectedValue(new TypeError("Failed to fetch")), undefined, quick);
     // no answer came: the part may have been filed all the same, and the page, not fetched again, does not show the study
     expect(later).toEqual({ refresh: false, error: `It is not known whether part 2 of 2 was filed: ${lost} The part before it was filed (2 images stored). If the images already filed are not this patient's, reload this page and remove that study.` });
     // signed out: the page would only turn into the sign-in page and take the message with it
@@ -103,19 +104,75 @@ describe("a selection of files is sent part by part, and what came of it is said
     expect(out).toMatchObject({ refresh: false, error: expect.stringMatching(/^Part 2 of 2 was not filed: Your session has ended\. Sign in again, then send the files again.* reload this page and remove that study\.$/) });
     expect(await sendInParts(three.slice(0, 1), async () => no(413))).toMatchObject({ refresh: false, error: expect.stringContaining("refused on its way to the server") });
     expect((await sendInParts(three.slice(0, 1), async () => no(413, "One upload may carry 64 MB of DICOM files."))).error).toBe("One upload may carry 64 MB of DICOM files.");
-    expect((await sendInParts(three.slice(0, 1), async () => no(503, "The server is taking in other large uploads just now."))).error).toBe("The server is taking in other large uploads just now.");
+    expect((await sendInParts(three.slice(0, 1), async () => no(503, "The server is taking in other large uploads just now."), undefined, quick)).error).toBe("The server is taking in other large uploads just now.");
     const broke = "Something went wrong on the server. Try again: images already on file are not stored twice.";
-    expect((await sendInParts(three.slice(0, 1), async () => no(500, "Server error"))).error).toBe(broke);
-    expect((await sendInParts(three.slice(0, 1), async () => no(502))).error).toBe(broke);
+    expect((await sendInParts(three.slice(0, 1), async () => no(500, "Server error"), undefined, quick)).error).toBe(broke);
+    expect((await sendInParts(three.slice(0, 1), async () => no(502), undefined, quick)).error).toBe(broke);
     expect((await sendInParts(three.slice(0, 1), async () => ({ status: 200, answer: null }))).error).toBe(broke); // an answer that is not the server's
     // after an earlier part: a failure, an answer from something in between, or one that cannot be read leaves it unknown; a refusal does not
     const unknown = /^It is not known whether part 2 of 2 was filed: Something went wrong on the server\..* remove that study from the list above\.$/;
     for (const answer of [no(500, "Server error"), no(502), no(503), no(504, "Gateway Time-out"), { status: 200, answer: null }]) {
-      expect(await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(answer))).toEqual({ refresh: true, error: expect.stringMatching(unknown) });
+      expect(await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValue(answer), undefined, quick)).toEqual({ refresh: true, error: expect.stringMatching(unknown) });
     }
     for (const answer of [no(400, "These files belong to another study."), no(413), no(404), no(503, "The server is taking in other large uploads just now.")]) {
-      expect((await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(answer))).error).toMatch(/^Part 2 of 2 was not filed: /);
+      expect((await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValue(answer), undefined, quick)).error).toMatch(/^Part 2 of 2 was not filed: /);
     }
+  });
+
+  it("sends a part again when no answer came, it came late or something went wrong on the way, says so, and does not send a refusal or a large file's own failure again", async () => {
+    const noWait = () => { const waits: number[] = []; return { waits, pause: async (ms: number) => { waits.push(ms); } }; };
+    // the second part of a study of many small files meets a broken connection twice, then goes through
+    const log: string[] = [];
+    const post = vi.fn().mockResolvedValueOnce(ok(2)).mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(no(502)).mockResolvedValueOnce(ok(1));
+    expect(await sendInParts(three, post, (n, of, again) => log.push(`${n}/${of}${again ? " again" : ""}`), async (ms) => { log.push(`wait ${ms}`); })).toEqual({ ok: true, message: "3 images stored.", refresh: true });
+    expect(post.mock.calls).toEqual([[[0, 1], ""], [[2], "2.25.1"], [[2], "2.25.1"], [[2], "2.25.1"]]); // the same part, naming the same study
+    expect(log).toEqual(["1/2", "2/2", "2/2 again", `wait ${PIECE_RETRY_MS[0]}`, "2/2 again", `wait ${PIECE_RETRY_MS[1]}`]); // said before the wait, so the button says so during it
+    // every kind of trouble on the way is tried three more times, and a late answer (408) too
+    for (const answer of [no(500, "Server error"), no(502), no(503), no(503, "The server is busy."), no(504, "Gateway Time-out"), no(408)]) {
+      const each = noWait(), failing = vi.fn(async () => answer);
+      await sendInParts(three.slice(0, 1), failing, undefined, each.pause);
+      expect([failing.mock.calls.length, each.waits]).toEqual([4, PIECE_RETRY_MS]);
+    }
+    const slow = "The upload did not reach the server in time. Check the connection and send the same files again: images already on file are not stored twice.";
+    expect((await sendInParts(three.slice(0, 1), async () => no(408), undefined, noWait().pause)).error).toBe(slow);
+    // when the lost answer may have been the answer to a filing, the count says what it cannot know; not otherwise
+    const twice = "2 already on file. A part did not go through the first time and was sent again, so images counted as already on file may have been stored by that first sending.";
+    expect(await sendInParts(three.slice(0, 2), vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(ok(0, 2)), undefined, noWait().pause)).toEqual({ ok: true, refresh: true, message: `0 images stored, ${twice}` });
+    expect((await sendInParts(three.slice(0, 2), vi.fn().mockResolvedValueOnce(no(408)).mockResolvedValueOnce(ok(0, 2)), undefined, noWait().pause)).message).toBe("0 images stored, 2 already on file."); // it never arrived the first time
+    expect((await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(0, 2)).mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(ok(1)), undefined, noWait().pause)).message).toBe("1 image stored, 2 already on file."); // the part that was sent again had nothing on file
+    // a refusal that follows a sending that may have been filed is not "was not filed", and the server's "nothing was stored" is not repeated
+    const reported = no(409, "This study has been reported, so no images can be added to it. Nothing was stored.");
+    const after = await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(reported), undefined, noWait().pause);
+    expect(after.error).toBe("It is not known whether part 2 of 2 was filed: This study has been reported, so no images can be added to it. An earlier sending of this part did not go through and may have been filed all the same: reload the page to see what is on file. The part before it was filed (2 images stored). If the images already filed are not this patient's, remove that study from the list above.");
+    expect((await sendInParts(three.slice(0, 1), vi.fn().mockResolvedValueOnce(no(502)).mockResolvedValue(reported), undefined, noWait().pause)).error).toBe("This study has been reported, so no images can be added to it. An earlier sending of these files did not go through and may have been filed all the same: reload the page to see what is on file.");
+    // the same when the refusal is an ended session or a late upload; and a first part of several is "these files", with no part named
+    const unsureThen = (answer: PartAnswer, files = three) => sendInParts(files, vi.fn().mockResolvedValueOnce(ok(2)).mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(answer), undefined, noWait().pause);
+    expect(await unsureThen(no(401))).toMatchObject({ refresh: false, error: expect.stringMatching(/^It is not known whether part 2 of 2 was filed: Your session has ended\. Sign in again.* An earlier sending of this part did not go through and may have been filed all the same/) });
+    expect((await unsureThen(no(408, "The upload was cut off before it had all arrived. Nothing was stored. Try again."))).error).toMatch(/^It is not known whether part 2 of 2 was filed: The upload was cut off before it had all arrived\. Try again\. An earlier sending/);
+    expect((await sendInParts(three, vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(reported), undefined, noWait().pause)).error).toBe("This study has been reported, so no images can be added to it. An earlier sending of these files did not go through and may have been filed all the same: reload the page to see what is on file.");
+    // a large file whose pieces the server no longer holds: its "so it was not filed" is not repeated either
+    expect((await unsureThen(no(410, "Some pieces of this file are no longer held, so it was not filed. Send the file again."), [three[0], { name: "long-clip.dcm", size: 20 * MB }])).error).toMatch(/: Some pieces of this file are no longer held\. Send the file again\. An earlier sending of this part/);
+    // known not to have been filed before: a late sending, and the server's own "busy"
+    for (const first of [no(408), no(503, "The server is busy.")]) {
+      expect((await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(first).mockResolvedValue(reported), undefined, noWait().pause)).error).toMatch(/^Part 2 of 2 was not filed: This study has been reported, so no images can be added to it\. Nothing from this part was stored\. The part before/);
+    }
+    // four sendings, then it is given up and said as before
+    const dead = noWait(), never = vi.fn(async () => { throw new TypeError("Failed to fetch"); });
+    expect((await sendInParts(three.slice(0, 1), never, undefined, dead.pause)).error).toMatch(/^The connection was lost before the server answered/);
+    expect([never.mock.calls.length, dead.waits]).toEqual([4, PIECE_RETRY_MS]);
+    // not sent again: a refusal, an answer that is not the server's, and a large file whose pieces or filing were already tried again
+    for (const answer of [no(400, "This is not a DICOM file."), no(401), no(409, "This study has been reported."), no(413), { status: 200, answer: null }]) {
+      const once = noWait(), refused = vi.fn(async () => answer);
+      expect((await sendInParts(three.slice(0, 1), refused, undefined, once.pause)).error).toBeTruthy();
+      expect([refused.mock.calls.length, once.waits]).toEqual([1, []]);
+    }
+    for (const failure of [new PieceLost(), new NotKnown("not known"), new StillFiling("A file of yours is still being checked and filed, which may be this one.")]) {
+      const once = noWait(), failing = vi.fn(async () => { throw failure; });
+      expect((await sendInParts([{ name: "long-clip.dcm", size: 20 * MB }], failing, undefined, once.pause)).error).toBeTruthy();
+      expect([failing.mock.calls.length, once.waits]).toEqual([1, []]);
+    }
+    // NotKnown is said as not known, like a lost connection
+    expect((await sendInParts([three[0], { name: "long-clip.dcm", size: 20 * MB }], vi.fn().mockResolvedValueOnce(ok(1)).mockRejectedValueOnce(new NotKnown("not known")), undefined, noWait().pause)).error).toMatch(/^It is not known whether part 2 of 2 was filed: The connection was lost/);
   });
 });
 
@@ -268,7 +325,7 @@ describe("a large file is sent in pieces", () => {
     // the first round finds every piece noted; the second sends them again, and the connection is gone
     const lost = sendFileInPieces(size, new Set([0, 1, 2]), vi.fn(async () => { throw new TypeError("Failed to fetch"); }), gone, undefined, pause);
     await expect(lost).rejects.not.toBeInstanceOf(PieceLost);
-    await expect(lost).rejects.toThrow("not known");
+    await expect(lost).rejects.toBeInstanceOf(NotKnown);
     // on a later press too, once the file has been asked to be filed: the form remembers that of the file
     const state: { asked?: boolean } = {};
     await expect(sendFileInPieces(size, new Set([0, 1, 2]), vi.fn(async () => ok), async () => { throw new TypeError("Failed to fetch"); }, undefined, pause, state)).rejects.toThrow("Failed to fetch");
