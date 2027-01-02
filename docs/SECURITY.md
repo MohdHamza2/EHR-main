@@ -892,7 +892,7 @@ Two independent reads of the audit entry being written inside the filing of a sc
 - **Low (second read), written down.** Which column a "unique" error names is read from the database's English message. A server set to another language would report a clash of two uploads as a plain error; nothing is stored twice and sending again finds the study. Three other modules rely on the same reading.
 - **Low, applied.** The writer's comment states that the caller's transaction must be the default kind and must not be followed by a plain audit write. A test files several studies while other entries are written and checks the chain.
 - **Not measured.** How long other audit writes wait while a 64 MB file is committed. They give up after five seconds, so a very slow commit would fail reads of patient data behind it; PostgreSQL writes most of a large transaction before the commit, so the added time is expected to be small.
-- **Not checked.** That an entry written inside a filing still carries the request's address and browser; the tests run outside a request.
+- **Checked by hand, no automatic test.** An entry written inside a filing still carries the request's address and browser: one synthetic image was uploaded through the running production build as the demonstration nurse, its entry held both, and the study was removed again.
 - Not read by anyone independent: the changes made after the second read. Codex was asked on the pull request; its result is recorded there.
 
 ## Known limits
