@@ -269,7 +269,12 @@ describe("a large file is sent in pieces", () => {
     const lost = sendFileInPieces(size, new Set([0, 1, 2]), vi.fn(async () => { throw new TypeError("Failed to fetch"); }), gone, undefined, pause);
     await expect(lost).rejects.not.toBeInstanceOf(PieceLost);
     await expect(lost).rejects.toThrow("not known");
-    // in the first round a lost piece does show it
+    // on a later press too, once the file has been asked to be filed: the form remembers that of the file
+    const state: { asked?: boolean } = {};
+    await expect(sendFileInPieces(size, new Set([0, 1, 2]), vi.fn(async () => ok), async () => { throw new TypeError("Failed to fetch"); }, undefined, pause, state)).rejects.toThrow("Failed to fetch");
+    expect(state).toEqual({ asked: true });
+    await expect(sendFileInPieces(size, new Set(), vi.fn(async () => { throw new TypeError("Failed to fetch"); }), gone, undefined, pause, state)).rejects.toThrow("not known");
+    // a file never asked for is known not to be filed when a piece is lost
     await expect(sendFileInPieces(size, new Set(), vi.fn(async () => { throw new TypeError("Failed to fetch"); }), gone, undefined, pause)).rejects.toBeInstanceOf(PieceLost);
   });
 

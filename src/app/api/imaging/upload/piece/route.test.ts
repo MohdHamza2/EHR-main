@@ -22,15 +22,17 @@ const said = async (r: Response) => ({ status: r.status, ...(await r.json() as {
 beforeEach(() => { mocks.user = nurse; mocks.receivePiece.mockReset().mockResolvedValue({ index: 2 }); });
 
 describe("POST /api/imaging/upload/piece", () => {
-  it("takes in only a few of one person's pieces at once, without reading the next, and gives the place back", async () => {
-    const places = Array.from({ length: 4 }, () => place("scan-piece:u1", 4)!);
+  it("takes in only a few of one person's pieces at once, without reading the next, and gives the place back whatever the answer", async () => {
+    const places = Array.from({ length: 8 }, () => place("scan-piece:u1", 8)!);
     const req = send();
     expect(await said(await POST(req))).toMatchObject({ status: 503, error: expect.stringContaining("Too many pieces") });
     expect([req.body!.locked, mocks.receivePiece.mock.calls.length]).toEqual([false, 0]);
     mocks.user = { ...nurse, id: "u2" };
     expect((await POST(send())).status).toBe(200); // a colleague's piece is not held up
     mocks.user = nurse;
-    places[0]();
+    places[0](); // one place is free: each answer must give it back for the next piece to be taken in
+    expect((await POST(send({ "content-length": String(PIECE_BYTES + 1) }))).status).toBe(413);
+    expect((await POST(send({}, new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("reset")); } })))).status).toBe(408);
     mocks.receivePiece.mockRejectedValueOnce(new AppError("Patient not found.", 404));
     expect((await POST(send())).status).toBe(404);
     expect((await POST(send())).status).toBe(200); // the place came back after a refusal too

@@ -16,9 +16,10 @@ export async function POST(req: Request) {
   if (!actor) return refuse(401, "Your session has ended. Please sign in again.");
   if (!can(actor, "imaging:write")) return refuse(403, "You do not have permission to do that.");
   if (!sameOrigin(req)) return refuse(403, "This upload did not come from this site's own page, so it was not accepted.");
-  // The form sends one piece at a time. A piece is held in memory while it waits for the person's turn to be stored, so
-  // only a few of one person's may be here at once (503: the form sends it again after a pause).
-  const back = place(`scan-piece:${actor.id}`, 4);
+  // The form sends one piece at a time. This bounds how many of one person's pieces may be waiting for that person's
+  // turn to be stored (503: the form sends it again after a pause). It does not bound what is still arriving: the
+  // request gate takes a body in before this route runs. Eight, not fewer: tries whose connection died may still hold a place.
+  const back = place(`scan-piece:${actor.id}`, 8);
   if (!back) return refuse(503, "Too many pieces are arriving from you at once. Nothing of this one was kept.");
   try {
     const body = await readCapped(req, PIECE_BYTES).catch(() => "cut off" as const);
