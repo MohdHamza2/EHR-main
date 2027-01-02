@@ -217,9 +217,11 @@ export async function cancelOperation(actor: Actor, id: string, raw: unknown) {
   const op = await operationOf(actor, id);
   const mistake = inError && !op.signInAt; // after the sign in the patient was there: the portal shows no such cancellation, so the tick means nothing
   if (!canCancel(op)) throw new AppError(op.status === "IN_THEATRE" ? "The operation has started, so it is finished with the sign out. Write what happened in the notes." : "This operation is already finished or cancelled.", 409);
-  const { count } = await db.operation.updateMany({ where: { id: op.id, OR: [{ status: "BOOKED" }, { status: "IN_THEATRE", timeOutAt: null }] }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledByName: actor.name, cancelReason: reason, bookedInError: mistake } });
-  if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
-  await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: mistake ? "booked by mistake" : undefined });
+  await db.$transaction(async (tx) => {
+    const { count } = await tx.operation.updateMany({ where: { id: op.id, OR: [{ status: "BOOKED" }, { status: "IN_THEATRE", timeOutAt: null }] }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledByName: actor.name, cancelReason: reason, bookedInError: mistake } });
+    if (!count) throw new AppError("This operation changed while you were working. Reload and try again.", 409);
+    await audit(actor, { type: "update", action: "theatre.operation.cancel", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: mistake ? "booked by mistake" : undefined }, tx);
+  }, WITH_AUDIT);
 }
 
 // control characters, zero-width spaces, letters that draw nothing, and the marks that force an order on screen (a time could read backwards); the joiners Indian scripts need and the plain direction marks are kept
@@ -273,7 +275,7 @@ export async function recordStep(actor: Actor, id: string, raw: unknown) {
   if (due !== i.step) throw new AppError(`${STEPS[due].label} (${STEPS[due].when}) comes first.`, 409);
   const now = new Date(), by = actor.name;
   let off = "";
-  const count = await db.$transaction(async (tx) => {
+  const write = async (tx: Prisma.TransactionClient) => {
     if (i.step === "SIGN_OUT") {
       // held with the counts: a count is not written under a sign out that did not see it
       await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`;
@@ -296,9 +298,11 @@ export async function recordStep(actor: Actor, id: string, raw: unknown) {
     if (p.dateOfDeath) throw new AppError("This patient is recorded as having died. Cancel the operation, or ask for a correction on the patient's record.", 409);
     if (await tx.operation.count({ where: { patientId: op.patientId, status: "IN_THEATRE", id: { not: op.id } } })) throw new AppError("This patient is already signed in for another operation. Finish or cancel that one first.", 409);
     return (await tx.operation.updateMany({ where: { id: op.id, status: "BOOKED", signInAt: null, start: op.start }, data: { signInAt: now, signInByName: by, status: "IN_THEATRE" } })).count;
-  });
-  if (!count) throw new AppError("Someone recorded this a moment ago. Reload to see where the operation stands.", 409);
-  await audit(actor, { type: "update", action: "theatre.operation.step", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: STEPS[i.step].label + off });
+  };
+  await db.$transaction(async (tx) => {
+    if (!(await write(tx))) throw new AppError("Someone recorded this a moment ago. Reload to see where the operation stands.", 409);
+    await audit(actor, { type: "update", action: "theatre.operation.step", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: STEPS[i.step].label + off }, tx);
+  }, WITH_AUDIT);
 }
 
 // ─── Counts ──────────────────────────────────────────────────────────────────
@@ -553,8 +557,8 @@ export async function addToOperationNote(actor: Actor, id: string, raw: unknown)
     if (!note?.signedAt) throw new AppError("This note is not signed yet. Until it is, change the note itself.", 409);
     if (note._count.addenda >= 20) throw new AppError("This note has 20 additions already. Write a visit note instead.", 409);
     await tx.operationNoteAddendum.create({ data: { noteId: note.id, text: i.text, byId: actor.id, byName: actor.name } });
-  });
-  await audit(actor, { type: "create", action: "theatre.note.addendum", resourceType: "Operation", resourceId: op.id, patientId: op.patientId });
+    await audit(actor, { type: "create", action: "theatre.note.addendum", resourceType: "Operation", resourceId: op.id, patientId: op.patientId }, tx);
+  }, WITH_AUDIT);
 }
 
 const when = z.preprocess((v) => (v === "" || v == null ? undefined : v), z.coerce.date({ message: "Give the day and time" }).optional());
@@ -612,8 +616,8 @@ export async function addToAnaestheticRecord(actor: Actor, id: string, raw: unkn
     if (!record?.signedAt) throw new AppError("This record is not signed yet. Until it is, change the record itself.", 409);
     if (record._count.addenda >= 20) throw new AppError("This record has 20 additions already. Write a visit note instead.", 409);
     await tx.anaestheticAddendum.create({ data: { recordId: record.id, text: i.text, byId: actor.id, byName: actor.name } });
-  });
-  await audit(actor, { type: "create", action: "theatre.anaesthetic.addendum", resourceType: "Operation", resourceId: op.id, patientId: op.patientId });
+    await audit(actor, { type: "create", action: "theatre.anaesthetic.addendum", resourceType: "Operation", resourceId: op.id, patientId: op.patientId }, tx);
+  }, WITH_AUDIT);
 }
 
 /** What is signed about one operation, for printing: the operation as it ran, the operation note and the anaesthetic record. Drafts are not printed. */

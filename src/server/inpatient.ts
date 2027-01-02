@@ -334,17 +334,17 @@ export async function withdrawStay(actor: Actor, id: string, raw: unknown) {
   if (c.doses + c.doseChecks + c.fluids + c.handovers + c.carePlan > 0) throw new AppError("A dose, a second check, a fluid entry, a handover or a care plan need has been charted in this stay, so it cannot be withdrawn. End the stay and say in the summary what happened.", 409);
   if (stay.disposition === "DIED" && stay.patient.deceasedBoolean) throw new AppError("This stay ended with the patient's death. Correct the death record on the patient's page first.", 409);
   if (await db.invoiceLine.count({ where: { sourceRef: `bed:${id}` } })) throw new AppError("This stay is on a bill, so it cannot be withdrawn.", 409);
-  // shortcut: a dose, fluid or care plan need charted in the instant between these checks and the write can land on a withdrawn stay, and a bill line can be added in it; lock the stay in the nursing and billing writes when a ward runs many hands at once
+  // shortcut: a dose, second check, fluid entry or handover charted between these checks and the end of the transaction below lands on a withdrawn stay, and a bill line can be added then (the stay is held while the withdrawal waits for the audit trail: milliseconds as a rule, 30 seconds at most); lock the stay and look at it again in the nursing and billing writes, as the care plan does, when a ward runs many hands at once
   const nothing = { none: {} };
-  const count = await db.$transaction(async (tx) => {
+  await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Admission" WHERE id = ${id} FOR UPDATE`; // wait for anyone writing to this stay's care plan, so the check below sees what they wrote
-    return (await tx.admission.updateMany({
+    const { count } = await tx.admission.updateMany({
       where: { id, status: stay.status, doses: nothing, doseChecks: nothing, fluids: nothing, handovers: nothing, carePlan: nothing }, // nothing charted since it was read
       data: { status: "WITHDRAWN", openPatientKey: null, openBedKey: null, withdrawnAt: new Date(), withdrawnByName: actor.name, withdrawnReason: i.reason },
-    })).count;
-  });
-  if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);
-  await audit(actor, { type: "update", action: "inpatient.stay.withdraw", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: i.reason });
+    });
+    if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);
+    await audit(actor, { type: "update", action: "inpatient.stay.withdraw", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: i.reason }, tx);
+  }, WITH_AUDIT);
 }
 
 /** The stay as an HL7 v2 message for another system: cancelled (A11) once withdrawn, discharge (A03) once discharged, otherwise the last bed move (A02) or the admission (A01). */

@@ -1,6 +1,7 @@
 // The hospital workflows end to end against a real database: the same service functions the screens call,
 // with the same accounts the demo data creates. Run with `npm run test:db`.
 import { beforeAll, describe, expect, it } from "vitest";
+import { together, withoutAudit } from "./audit-fault";
 import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
 import { breakGlass, RESTRICTED, setOwnPhysician, setRestricted } from "@/server/access";
@@ -1468,7 +1469,10 @@ describe("what the review of the death record left open", () => {
     const need = await nursing.addCareNeed(who["nurse.priya"], stay.id, { problem: "Confusion", goal: "Knows where she is", interventions: "Reorient at each round", reviewHours: "8" });
     await expect(ward.withdrawStay(who["nurse.priya"], stay.id, why), "a care plan need is charting too").rejects.toThrow(/charted/);
     await db.carePlanItem.delete({ where: { id: need.id } });
+    expect(await withoutAudit(async () => ward.withdrawStay(who["nurse.priya"], stay.id, why)), "no audit entry, so no withdrawal").toMatchObject({ code: "P2002" });
+    expect(await db.admission.findUniqueOrThrow({ where: { id: stay.id } })).toMatchObject({ status: "ADMITTED", withdrawnAt: null });
     await ward.withdrawStay(who["nurse.priya"], stay.id, why);
+    await together("Admission", "id", stay.id, "inpatient.stay.withdraw");
     expect(await db.admission.findUniqueOrThrow({ where: { id: stay.id } })).toMatchObject({ status: "WITHDRAWN", openPatientKey: null, openBedKey: null, withdrawnByName: who["nurse.priya"].name, withdrawnReason: why.reason, dischargedAt: null });
     await expect(ward.withdrawStay(who["nurse.priya"], stay.id, why)).rejects.toEqual(status(409));
     await expect(nursing.recordFluid(who["nurse.priya"], stay.id, { route: "ORAL", volumeMl: "200" }), "nothing more is charted in it").rejects.toEqual(status(409));

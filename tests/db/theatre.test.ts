@@ -140,9 +140,15 @@ describe("the three pauses", () => {
     const again = (await theatre.bookOperation(who["dr.rao"], a, { ...hernia(), theatreId: two, start: local(at(10)), procedure: "Second look" })).id;
     await expect(theatre.recordStep(who["nurse.priya"], again, tick("SIGN_IN"))).rejects.toThrow(/already signed in/);
     await theatre.cancelOperation(who["nurse.priya"], again, { reason: "Booked twice by mistake" });
+    expect(await withoutAudit(async () => theatre.recordStep(who["dr.rao"], op, tick("TIME_OUT"))), "no audit entry, so no time out").toMatchObject({ code: "P2002" });
+    expect(await db.operation.findUniqueOrThrow({ where: { id: op } })).toMatchObject({ status: "IN_THEATRE", timeOutAt: null });
     await theatre.recordStep(who["dr.rao"], op, tick("TIME_OUT"));
+    await together("Operation", "id", op, "theatre.operation.step");
     await expect(theatre.cancelOperation(who["dr.rao"], op, { reason: "Surgeon called away" }), "after the first cut it is finished, not cancelled").rejects.toThrow(/has started/);
+    expect(await withoutAudit(async () => theatre.recordStep(who["nurse.priya"], op, tick("SIGN_OUT"))), "no audit entry, so no sign out").toMatchObject({ code: "P2002" });
+    expect(await db.operation.findUniqueOrThrow({ where: { id: op } })).toMatchObject({ status: "IN_THEATRE", signOutAt: null });
     await theatre.recordStep(who["nurse.priya"], op, tick("SIGN_OUT"));
+    await together("Operation", "id", op, "theatre.operation.step");
     const done = await db.operation.findUniqueOrThrow({ where: { id: op } });
     expect(done).toMatchObject({ status: "DONE", timeOutByName: who["dr.rao"].name, signOutByName: who["nurse.priya"].name });
     expect(done.signInAt! <= done.timeOutAt! && done.timeOutAt! <= done.signOutAt!).toBe(true);
@@ -152,8 +158,14 @@ describe("the three pauses", () => {
 
   it("let a patient who is signed in be called off before the first cut, and one whose operation finished early go back to theatre", async () => {
     const off = (await theatre.bookOperation(who["nurse.priya"], d, { ...hernia(), theatreId: two, surgeonId: third.id, start: local(at(11)) })).id;
+    expect(await withoutAudit(async () => theatre.recordStep(who["nurse.priya"], off, tick("SIGN_IN"))), "no audit entry, so no sign in").toMatchObject({ code: "P2002" });
+    expect(await db.operation.findUniqueOrThrow({ where: { id: off } })).toMatchObject({ status: "BOOKED", signInAt: null });
     await theatre.recordStep(who["nurse.priya"], off, tick("SIGN_IN"));
+    await together("Operation", "id", off, "theatre.operation.step");
+    expect(await withoutAudit(async () => theatre.cancelOperation(who["dr.rao"], off, { reason: "Blood pressure too high after sign in" })), "no audit entry, so no cancellation").toMatchObject({ code: "P2002" });
+    expect(await db.operation.findUniqueOrThrow({ where: { id: off } })).toMatchObject({ status: "IN_THEATRE", cancelledAt: null });
     await theatre.cancelOperation(who["dr.rao"], off, { reason: "Blood pressure too high after sign in" });
+    await together("Operation", "id", off, "theatre.operation.cancel");
     expect(await db.operation.findUniqueOrThrow({ where: { id: off } })).toMatchObject({ status: "CANCELLED", timeOutAt: null });
     await expect(theatre.recordStep(who["nurse.priya"], off, tick("TIME_OUT"))).rejects.toEqual(status(409));
 
@@ -829,7 +841,11 @@ describe("the operation note", () => {
     await expect(theatre.addToOperationNote(fourth, draft, { text: "Histology: benign" }), "a draft is changed, not added to").rejects.toThrow(/not signed yet/);
     await expect(theatre.addToOperationNote(who["nurse.priya"], op, { text: "Histology: benign" })).rejects.toEqual(status(403));
     await expect(theatre.addToOperationNote(fourth, op, { text: "ok" })).rejects.toThrow();
+    const noteId = (await db.operationNote.findUniqueOrThrow({ where: { operationId: op } })).id;
+    expect(await withoutAudit(async () => theatre.addToOperationNote(fourth, op, { text: "Histology: benign lipoma of the cord" })), "no audit entry, so no addition").toMatchObject({ code: "P2002" });
+    expect(await db.operationNoteAddendum.count({ where: { noteId } })).toBe(0);
     await theatre.addToOperationNote(fourth, op, { text: "Histology: benign lipoma of the cord" });
+    await together("OperationNoteAddendum", "noteId", noteId, "theatre.note.addendum", op);
     await theatre.addToOperationNote(who["dr.rao"], op, { text: "Seen on day 3, wound dry" });
     const n = (await noteOf(who["nurse.priya"], op)).opNote as { findings: string; addenda: { text: string; byName: string }[] };
     expect(n.addenda.map((x) => [x.byName, x.text])).toEqual([[fourth.name, "Histology: benign lipoma of the cord"], [who["dr.rao"].name, "Seen on day 3, wound dry"]]);
@@ -981,7 +997,11 @@ describe("the anaesthetic record and the printed operation note", () => {
     expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.anaesthetic.sign", resourceId: op } })).outcomeDescription).toBe(`draft begun by ${who["dr.rao"].name}`);
     await expect(theatre.saveAnaestheticRecord(fourth, op, { ...given, drugs: "Something else", seen: await seen(op) }, false), "signed is permanent").rejects.toEqual(status(409));
     await expect(theatre.addToAnaestheticRecord(who["nurse.priya"], op, { text: "Headache on day 2" })).rejects.toEqual(status(403));
+    const recordId = (await db.anaestheticRecord.findUniqueOrThrow({ where: { operationId: op } })).id;
+    expect(await withoutAudit(async () => theatre.addToAnaestheticRecord(who["dr.rao"], op, { text: "Headache on day 2, settled with fluids" })), "no audit entry, so no addition").toMatchObject({ code: "P2002" });
+    expect(await db.anaestheticAddendum.count({ where: { recordId } })).toBe(0);
     await theatre.addToAnaestheticRecord(who["dr.rao"], op, { text: "Headache on day 2, settled with fluids" });
+    await together("AnaestheticAddendum", "recordId", recordId, "theatre.anaesthetic.addendum", op);
     const r = (await of(fourth, op)).anaesthetic as { drugs: string; addenda: { byName: string; text: string }[] };
     expect([r.drugs, r.addenda.map((x) => [x.byName, x.text])]).toEqual([given.drugs, [[who["dr.rao"].name, "Headache on day 2, settled with fluids"]]]);
     const row = (await theatre.theatreList(who["nurse.priya"], dayOf(at(7, 22)))).theatres.flatMap((t) => t.operations).find((o) => o.id === op)!;
