@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.43.0 (2 January 2027): clips are read and played
+
+An ultrasound or angiography clip is one DICOM file that holds many frames. Until now such a file was refused whole.
+
+### Added
+
+- **Clips are read.** A file of several frames, greyscale or colour, uncompressed or packed with RLE, JPEG or JPEG Lossless, is filed as one image of its study and kept as it came.
+- **Every frame is read before a clip is filed.** If one cannot be read the upload is refused, and the message names the file and the frame: "File 1, frame 3: ...".
+- **The viewer steps through the frames and plays them**: a frame slider that the arrow keys move, and Play and Pause. Play starts only when pressed. It stops when another image is opened or the tab is hidden.
+- **The screen says what it knows about speed.** A clip is played at its recorded speed only when the file states one speed for all its frames, and the screen then says so. Otherwise it shows 10 frames a second and says that this is not a recorded speed. When this computer cannot draw the frames as fast as they were recorded, it says "Playing slower than recorded. ... Do not judge timing from this clip here."
+- **Colour images packed with RLE are read**, as single pictures and as clips. Many ultrasound machines store colour this way.
+- **The image model's draft says when it was shown only the first frame of a clip**, so nobody reads the draft as a description of movement.
+
+### Changed
+
+- **Everything written beside a picture describes the picture on screen**: image number, frame number, size and speed. While another image is on its way the label reads "Image 2 of 4, loading image 4…" and the picture's controls are held still. Before, the new image's number stood over the old picture until the new one arrived.
+- A clip that stores no window is shown in the range of all its frames seen so far, so a dark first frame does not wash the others out. The screen says that the brightness can change the first time through.
+- **Refused by name, with what to do:** enhanced files (whose values are described frame by frame), video (MPEG-2, H.264, H.265), a file that holds more pictures than it says, a clip of more than 2,000 frames, and more than 2 GB of image data, counted unpacked, in one upload.
+- Pixel data stored in fragments under a syntax that says it is not packed is refused. Before, the fragment headers would have been drawn as pixels.
+- The upload hint on the chart names clips, and what is still not read.
+
+### Found on the way
+
+By the independent reviews, before anything was merged:
+
+- **A small crafted file could have kept the server busy for minutes to hours.** Each frame was read by parsing the whole file again, and one lookup was repeated for every frame. A file is now opened once, its frames are found in one pass, and the limits are applied from the header before a picture is unpacked.
+- **The frame number could be wrong.** The label followed the frame asked for, not the frame drawn, so a slow frame or a move between clips could leave "Frame 4 of 2" or a number ahead of the picture.
+- **A speed was claimed that the file did not state**: from a rate meant for display, and for clips that give each frame a time of its own.
+- **A clip that opened on a black frame played as solid white**, because the brightness was set from the first frame alone.
+- **A clip left playing started again by itself when returned to**, and then said it was playing slowly.
+- **A single picture with padding after its data was refused** by a new check meant for clips. It is read again, as before.
+
+### Limits
+
+- A file may be 8 MB, as before, so only short or well-compressed clips fit. Longer ones must be exported in parts.
+- Not read: enhanced multi-frame files (the newer form some CT and MRI scanners write), video, JPEG 2000, JPEG-LS, 12-bit lossy JPEG, palette colour.
+- One speed is taken only from Frame Time. A clip with a time for each frame is shown at 10 a second and says so.
+- Frames recorded faster than the screen refreshes are not all seen, and nothing says so when the timers keep up.
+- The slower-than-recorded notice stays until Play or Pause is pressed, also after a single late frame.
+- No measuring on a clip (distance, time, heart rate), no loop range, no speed control.
+- The image model, where one is configured, is shown the first frame only.
+
 ## 1.42.0 (2 January 2027): a stored image that has changed is refused, not shown
 
 A scan file carries no checksum of its own. Until now a file changed in storage (a disk fault, a bad restore, or someone editing the database) would have been drawn as if it were the original.
