@@ -12,8 +12,14 @@ type Win = { center: number; width: number };
 type Loaded = { meta: DicomMeta; first: Pixels; frame: (n: number) => Pixels; range?: Win };
 /** The pace of Play when the file states no one speed. The screen says that this is not a recorded speed. */
 const UNSTATED_FRAME_MS = 100;
-/** A clip keeps its whole file in memory (up to 8 MB) so that a later frame can be unpacked; only the last few opened are kept. */
-const KEPT_CLIP_BYTES = 160 * 1024 * 1024; // the files of the clips opened last are kept, to step through them again without fetching; the newest always is
+/**
+ * A clip keeps its whole file in memory (up to 64 MB) so that a later frame can be unpacked. The files kept are counted
+ * for the whole page, not for each study on it, since a chart can show thirty studies: the ones on screen and the ones
+ * opened last stay, up to this much, and the newest always does.
+ */
+const KEPT_CLIP_BYTES = 160 * 1024 * 1024;
+type KeptClip = { id: string; size: number; owner: object; drop: () => void; onScreen: () => boolean };
+let pageClips: KeptClip[] = [];
 const button = "rounded border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 
 /**
@@ -25,7 +31,9 @@ const button = "rounded border px-2 py-1 text-xs font-medium hover:bg-muted disa
 export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label: string; ct: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const cache = useRef(new Map<string, Promise<Loaded>>());
-  const clips = useRef<{ id: string; size: number }[]>([]);
+  const box = useRef<HTMLDivElement>(null);
+  const onScreen = useRef(""); // the image whose picture is on screen
+  const [seen, setSeen] = useState(false); // nothing is fetched for a study that has not been scrolled to
   // One later frame of a clip is kept unpacked at a time: a hundred colour frames would otherwise hold a hundred megabytes
   const held = useRef<{ key: string; pixels: Pixels } | null>(null);
   const due = useRef(0); // while playing: when the frame now on screen was due
@@ -55,20 +63,24 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
 
   useEffect(() => {
     let current = true, timer: ReturnType<typeof setTimeout> | undefined;
+    if (!seen) return;
+    const files = cache.current;
     const load = (imageId: string) => {
-      if (!cache.current.has(imageId)) {
-        cache.current.set(imageId, fetch(`/api/imaging/${imageId}`).then(async (r) => {
-          // 409: the stored file does not carry the fingerprint of what was filed, and the server says so in words
-          if (!r.ok) throw new Error(r.status === 401 ? "You have been signed out. Sign in again to see this image." : r.status === 409 ? ((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? "The image could not be loaded." : "The image could not be loaded.");
+      if (!files.has(imageId)) {
+        files.set(imageId, fetch(`/api/imaging/${imageId}`).then(async (r) => {
+          // 409: the stored file does not carry the fingerprint of what was filed. 503: the server is busy with other large clips. It says so in words.
+          if (!r.ok) throw new Error(r.status === 401 ? "You have been signed out. Sign in again to see this image." : r.status === 409 || r.status === 503 ? ((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? "The image could not be loaded." : "The image could not be loaded.");
           const bytes = new Uint8Array(await r.arrayBuffer()), file = openDicom(bytes), first = file.frame(0);
           if (file.meta.frames === 1) return { meta: file.meta, first, frame: () => first }; // the file itself is let go
-          const kept = keptClips([...clips.current, { id: imageId, size: bytes.length }], KEPT_CLIP_BYTES);
-          for (const c of clips.current) if (!kept.includes(c)) cache.current.delete(c.id);
-          clips.current = kept;
+          // those not on screen are let go first, oldest first; this one, just fetched, is kept
+          const mine: KeptClip = { id: imageId, size: bytes.length, owner: files, drop: () => files.delete(imageId), onScreen: () => onScreen.current === imageId };
+          const kept = keptClips([...pageClips.filter((c) => !c.onScreen()), ...pageClips.filter((c) => c.onScreen()), mine], KEPT_CLIP_BYTES);
+          for (const c of pageClips) if (!kept.includes(c)) c.drop();
+          pageClips = kept;
           return { meta: file.meta, first, frame: file.frame };
         }));
-      } else if (clips.current.some((c) => c.id === imageId)) clips.current = [...clips.current.filter((c) => c.id !== imageId), clips.current.find((c) => c.id === imageId)!]; // a clip in use is the last to be let go
-      return cache.current.get(imageId)!;
+      }
+      return files.get(imageId)!;
     };
     load(id).then((l) => {
       if (!current || !canvas.current) return;
@@ -90,6 +102,7 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
       canvas.current.height = meta.rows;
       canvas.current.getContext("2d")!.putImageData(new ImageData(rgba, meta.columns, meta.rows), 0, 0);
       setShown({ id, at, meta, win });
+      onScreen.current = id;
       setError(undefined);
       const fresh = drawn.current !== key; // drawing the frame already on screen again (a new window, invert) is not a late frame
       drawn.current = key;
@@ -106,19 +119,27 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
       const after = imageIds[imageIds.indexOf(id) + 1];
       if (after) void load(after).catch(() => {}); // the next image is ready before it is asked for
     }).catch((e: Error) => {
-      cache.current.delete(id);
-      clips.current = clips.current.filter((c) => c.id !== id);
+      files.delete(id);
+      pageClips = pageClips.filter((c) => !(c.owner === files && c.id === id));
       if (!current) return;
       // the picture of another image must not stay on screen under this image's error
       const c = canvas.current;
       c?.getContext("2d")?.clearRect(0, 0, c.width, c.height);
       drawn.current = "";
+      onScreen.current = "";
       setShown(null);
       setClip((c) => (c.id === id ? { ...c, playing: false } : c));
       setError(e.message);
     });
     return () => { current = false; clearTimeout(timer); };
-  }, [id, imageIds, frame, playing, chosen, invert]);
+  }, [seen, id, imageIds, frame, playing, chosen, invert]);
+
+  // A study is fetched when it comes near the screen, and what it kept is let go when it leaves the page
+  useEffect(() => {
+    const files = cache.current, io = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); } }, { rootMargin: "400px" });
+    if (box.current) io.observe(box.current);
+    return () => { io.disconnect(); pageClips = pageClips.filter((c) => c.owner !== files); };
+  }, []);
 
   // What is on screen: the image last drawn, which is the one asked for except while that one is still loading
   const on = shown ? imageIds.indexOf(shown.id) : -1, loading = !!shown && shown.id !== id;
@@ -126,7 +147,7 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
   const set = (patch: Partial<Win>) => win && !colour && setChosen({ center: Math.round(patch.center ?? win.center), width: Math.max(1, Math.round(patch.width ?? win.width)) });
   const speed = !m?.frameTime ? "" : m.frameTime > 1000 ? `one every ${Math.round(m.frameTime / 100) / 10} seconds` : `${Math.round(10000 / m.frameTime) / 10} a second`;
   return (
-    <div className="space-y-2">
+    <div ref={box} className="space-y-2">
       <div className="overflow-auto rounded border bg-black">
         <canvas
           ref={canvas} role="img" aria-label={on < 0 ? `${label}, image ${index + 1} of ${imageIds.length}${error ? "" : ", loading"}` : `${label}, image ${on + 1} of ${imageIds.length}${frames > 1 ? `, frame ${at + 1} of ${frames}` : ""}`} className="mx-auto block touch-none select-none"

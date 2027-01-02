@@ -150,6 +150,9 @@ check("an upload that another site's page sent in a physician's name is refused"
 const notScan = await sendScan(doc);
 check("a physician's upload of something that is not a scan file is refused with the reason", notScan.status === 400 && (await notScan.json()).error.includes("not a DICOM file"));
 check("the upload route answers nothing but an upload", (await doc.call("/api/imaging/upload")).status === 405);
+// Only that exact path is left out of the proxy. A path that begins the same way is still met by the proxy, whose answer to a stranger ends in a full stop.
+const beside = await anon.call("/api/imaging/upload-x");
+check("a path that only begins like the upload route is still guarded by the proxy", beside.status === 401 && (await beside.json()).error === "Not signed in.");
 check("physician gets 404 for an unknown image", (await doc.call("/api/imaging/none")).status === 404);
 check("physician can file and report imaging", (await doc.text(`/patients/${asha}?tab=imaging`)).body.includes("File a study"));
 check("front desk has no imaging tab", !(await desk.text(`/patients/${asha}?tab=imaging`)).body.includes("File a study"));

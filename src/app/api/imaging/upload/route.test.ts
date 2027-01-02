@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppError } from "@/lib/errors";
-import { inTurn } from "@/lib/limit";
-import { LARGE_DICOM_BYTES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
+import { inTurn, place } from "@/lib/limit";
+import { LARGE_AT_ONCE, LARGE_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
 
 const mocks = vi.hoisted(() => ({ user: null as Record<string, unknown> | null, uploadDicom: vi.fn(), revalidatePath: vi.fn() }));
-vi.mock("@/lib/auth/session", () => ({ currentUser: async () => mocks.user }));
+// the real rule for who may do what, without the sign-in machinery behind it
+vi.mock("@/lib/auth/session", async () => {
+  const { hasPermission } = await import("@/lib/auth/roles");
+  return { currentUser: async () => mocks.user, can: (a: { role: never; mustChangePassword?: boolean; mustEnrolTwoFactor?: boolean }, p: never) => !a.mustChangePassword && !a.mustEnrolTwoFactor && hasPermission(a.role, p) };
+});
 vi.mock("@/server/imaging", () => ({ uploadDicom: mocks.uploadDicom }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 import { POST } from "./route";
@@ -20,11 +24,12 @@ const form = async (fields: Record<string, string>, files: string[] = ["a.dcm"])
   const packed = new Response(fd), bytes = new Uint8Array(await packed.arrayBuffer());
   return { type: packed.headers.get("content-type")!, bytes, stream: () => new Blob([bytes]).stream() as ReadableStream<Uint8Array> };
 };
-const good = async (over: Record<string, string> = {}, fields: Record<string, string> = { patientId: "p1" }) => {
-  const f = await form(fields);
+const good = async (over: Record<string, string> = {}, fields: Record<string, string> = { patientId: "p1" }, files?: string[]) => {
+  const f = await form(fields, files);
   return request({ ...here, "content-type": f.type, "content-length": String(f.bytes.length), ...over }, f.stream());
 };
 const said = async (r: Response) => ({ status: r.status, ...(await r.json() as { error?: string }) });
+const large = { "content-length": String(LARGE_DICOM_BYTES) };
 
 beforeEach(() => {
   mocks.user = nurse;
@@ -33,16 +38,24 @@ beforeEach(() => {
 });
 
 describe("POST /api/imaging/upload", () => {
-  it("answers someone who is not signed in, or has not finished setting up the account, without reading the upload", async () => {
+  it("answers someone who is not signed in without reading the upload", async () => {
     mocks.user = null;
     const req = await good();
     expect(await said(await POST(req))).toMatchObject({ status: 401, error: expect.stringContaining("sign in") });
     expect(req.body!.locked).toBe(false);
-    for (const held of [{ mustChangePassword: true }, { mustEnrolTwoFactor: true }]) {
-      mocks.user = { ...nurse, ...held };
-      expect((await POST(await good())).status).toBe(403);
+    expect(mocks.uploadDicom).not.toHaveBeenCalled();
+  });
+
+  it("answers a role that may not file images, and an account not yet set up, without reading the upload", async () => {
+    for (const who of [{ ...nurse, role: "PATIENT" }, { ...nurse, role: "FRONT_DESK" }, { ...nurse, role: "PHARMACIST" }, { ...nurse, mustChangePassword: true }, { ...nurse, mustEnrolTwoFactor: true }]) {
+      mocks.user = who;
+      const req = await good(large); // a large one would otherwise take a place and a turn
+      expect(await said(await POST(req))).toMatchObject({ status: 403, error: "You do not have permission to do that." });
+      expect(req.body!.locked).toBe(false);
     }
     expect(mocks.uploadDicom).not.toHaveBeenCalled();
+    mocks.user = { ...nurse, role: "PHYSICIAN" };
+    expect((await POST(await good())).status).toBe(200);
   });
 
   it("refuses an upload that another site's page sent, or that names no origin", async () => {
@@ -68,20 +81,26 @@ describe("POST /api/imaging/upload", () => {
     expect(mocks.uploadDicom).toHaveBeenCalledTimes(1);
   });
 
-  it("stops reading an upload that sends more than it said, and files nothing", async () => {
+  it("stops reading an upload that sends more than it said, and one that breaks off, and files nothing", async () => {
     let sent = 0;
     const megabyte = new Uint8Array(1024 * 1024);
     const endless = new ReadableStream<Uint8Array>({ pull(c) { sent++; c.enqueue(megabyte); } });
-    const r = await POST(request({ ...here, "content-type": "multipart/form-data; boundary=x", "content-length": "1000" }, endless));
-    expect(r.status).toBe(413);
+    expect((await POST(request({ ...here, "content-type": "multipart/form-data; boundary=x", "content-length": "1000" }, endless))).status).toBe(413);
     expect(sent).toBeLessThan(MAX_UPLOAD_BYTES / megabyte.length + 40); // it did not go on reading
+    const broken = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("connection reset")); } });
+    expect(await said(await POST(request({ ...here, "content-type": "multipart/form-data; boundary=x", "content-length": "1000" }, broken)))).toMatchObject({ status: 400, error: expect.stringContaining("cut off") });
     expect(mocks.uploadDicom).not.toHaveBeenCalled();
   });
 
-  it("says so when the upload cannot be read as a form", async () => {
-    const junk = new Blob([new Uint8Array(200)]).stream() as ReadableStream<Uint8Array>;
-    expect(await said(await POST(request({ ...here, "content-type": "multipart/form-data; boundary=x", "content-length": "200" }, junk)))).toMatchObject({ status: 400, error: expect.stringContaining("could not be read") });
-    expect(mocks.uploadDicom).not.toHaveBeenCalled();
+  it("says so when the upload cannot be read as a form, and does not open a form cut into more pieces than a study has files", async () => {
+    const junk = () => new Blob([new Uint8Array(200)]).stream() as ReadableStream<Uint8Array>;
+    expect(await said(await POST(request({ ...here, "content-type": "multipart/form-data; boundary=x", "content-length": "200" }, junk())))).toMatchObject({ status: 400, error: expect.stringContaining("could not be read") });
+    expect((await POST(request({ ...here, "content-type": "text/plain", "content-length": "200" }, junk()))).status).toBe(400);
+    const names = (n: number) => Array.from({ length: n }, (_, i) => `${i}.dcm`);
+    expect((await POST(await good({}, { patientId: "p1", confirmed: "on", after: "2.25.1" }, names(MAX_DICOM_INSTANCES)))).status).toBe(200); // a full study and the form's fields
+    expect(mocks.uploadDicom).toHaveBeenCalledTimes(1);
+    expect(await said(await POST(await good({}, { patientId: "p1" }, names(MAX_DICOM_INSTANCES + 20))))).toMatchObject({ status: 400, error: expect.stringContaining("could not be read") });
+    expect(mocks.uploadDicom).toHaveBeenCalledTimes(1);
   });
 
   it("hands the files to the service as the signed-in person, and answers with what was filed", async () => {
@@ -109,17 +128,36 @@ describe("POST /api/imaging/upload", () => {
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
-  it("makes a large upload wait its turn before its body is read, and lets a small one through meanwhile", async () => {
+  it("takes a large upload in at once but files it only in its turn, and lets a small one through meanwhile", async () => {
     let release!: () => void;
     const held = inTurn("scan-in", () => new Promise<void>((r) => { release = r; }));
-    const large = await good({ "content-length": String(LARGE_DICOM_BYTES) });
-    const waiting = POST(large);
+    const big = await good(large);
+    const waiting = POST(big);
     expect((await POST(await good({ "content-length": String(LARGE_DICOM_BYTES - 1) }))).status).toBe(200);
     expect(mocks.uploadDicom).toHaveBeenCalledTimes(1);
-    expect(large.body!.locked).toBe(false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(big.body!.locked).toBe(true); // its body was not left unread while it waits: the server would give up on it
+    expect(mocks.uploadDicom).toHaveBeenCalledTimes(1);
     release();
     await held;
     expect((await waiting).status).toBe(200);
     expect(mocks.uploadDicom).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers that it is busy when as many large uploads as it may hold are already arriving or waiting, and takes one again when one is done", async () => {
+    const places = Array.from({ length: LARGE_AT_ONCE }, () => place("scans-arriving", LARGE_AT_ONCE)!);
+    const req = await good(large);
+    const busy = await POST(req);
+    expect(await said(busy)).toMatchObject({ status: 503, error: expect.stringContaining("Try again in a minute") });
+    expect(busy.headers.get("retry-after")).toBe("60");
+    expect(req.body!.locked).toBe(false);
+    expect((await POST(await good())).status).toBe(200); // a small one is not turned away
+    places[0]();
+    expect((await POST(await good(large))).status).toBe(200);
+    expect((await POST(await good(large))).status).toBe(200); // and it gave its own place back, also after a refusal
+    mocks.uploadDicom.mockRejectedValueOnce(new AppError("no", 400));
+    expect((await POST(await good(large))).status).toBe(400);
+    expect((await POST(await good(large))).status).toBe(200);
+    places.slice(1).forEach((back) => back());
   });
 });

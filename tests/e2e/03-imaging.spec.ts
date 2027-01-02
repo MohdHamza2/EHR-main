@@ -297,6 +297,7 @@ test("an image that changed in storage is refused with the reason, in the viewer
     const knee = nurse.getByRole("article").filter({ has: nurse.getByRole("heading", { name: "MRI: KNEE" }) });
     const wrist = nurse.getByRole("article").filter({ has: nurse.getByRole("heading", { name: "X-ray: Left wrist" }) });
     const refusal = /This image could not be matched to the fingerprint taken when it was filed, so it is not shown\. Tell the administrator: the file may have changed in storage\./;
+    await knee.scrollIntoViewIfNeeded(); // a study is fetched when it comes near the screen
     await expect(knee.getByRole("img", { name: "MRI of KNEE, image 1 of 2" })).toBeVisible();
     await expect(knee.getByText(/64 × 64 pixels/)).toBeVisible();
     await expect(wrist.getByRole("img")).toHaveCount(2);
@@ -315,6 +316,7 @@ test("an image that changed in storage is refused with the reason, in the viewer
     await nurse.reload();
 
     // the first slice is shown; the second is refused in words, with nothing drawn; going back shows the first again
+    await knee.scrollIntoViewIfNeeded(); // a study is fetched when it comes near the screen
     await expect(knee.getByRole("img", { name: "MRI of KNEE, image 1 of 2" })).toBeVisible();
     await expect(knee.getByText(/64 × 64 pixels/)).toBeVisible();
     await expect(knee.getByRole("alert")).toHaveCount(0);
@@ -338,6 +340,7 @@ test("an image that changed in storage is refused with the reason, in the viewer
 });
 
 test("a clip larger than one form may carry is uploaded whole, filed and played to its last frame; the upload answers only this site's signed-in staff", async ({ browser }) => {
+  test.setTimeout(180_000); // two uploads of 21 MB, and a view of it
   const nurse = await as(browser, "nurse");
   await openChart(nurse, "Sharma", "imaging");
   const mrn = (await nurse.getByText(/MRN SH\d+/).first().innerText()).match(/SH\d+/)![0];
@@ -353,6 +356,12 @@ test("a clip larger than one form may carry is uploaded whole, filed and played 
   expect(Number((await (await sent).allHeaders())["content-length"])).toBeGreaterThan(clip.length);
   await expect(nurse.getByRole("status").filter({ hasText: "stored" })).toHaveText("1 image stored.", { timeout: 60_000 });
 
+  // A study is fetched when it comes near the screen. The upload form is at the foot of the page and the new study at its head:
+  // until someone scrolls up to it, it has not been fetched.
+  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, loading" })).toBeVisible();
+  await nurse.waitForTimeout(1500);
+  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, loading" })).toBeVisible();
+  await nurse.getByRole("heading", { name: "Ultrasound: LIVER" }).scrollIntoViewIfNeeded();
   const canvas = nurse.getByRole("img", { name: /^Ultrasound of LIVER, image 1 of 1, frame 1 of 80$/ });
   await expect(canvas).toBeVisible({ timeout: 30_000 });
   const viewer = canvas.locator("xpath=ancestor::div[contains(@class,'space-y-2')][1]");

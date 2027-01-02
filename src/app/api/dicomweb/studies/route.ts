@@ -1,8 +1,8 @@
 // POST /api/dicomweb/studies: where a scanner gateway or PACS stores a study (DICOMweb STOW-RS, DICOM PS3.18 section 10.5).
 // Off unless DICOMWEB_API_KEY is set. The caller sends "Authorization: Bearer <key>" and a multipart/related body with
 // one application/dicom part per image. The answer is the standard DICOM JSON listing what was stored.
-import { inTurn, overLimit } from "@/lib/limit";
-import { LARGE_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
+import { inTurn, overLimit, place } from "@/lib/limit";
+import { LARGE_AT_ONCE, LARGE_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
 import { ZodError } from "zod";
 import { bearerMatches, readCapped } from "@/lib/api";
 import { env } from "@/lib/env";
@@ -20,19 +20,28 @@ export async function POST(req: Request) {
   if (overLimit("dicomweb", env().INTERFACE_MAX_PER_MINUTE)) return new Response("Too many messages in a minute. Send again shortly.", { status: 429, headers: { "Retry-After": "60" } });
   const boundary = boundaryOf(req.headers.get("content-type"));
   if (!boundary) return refuse(415, 'Send multipart/related; type="application/dicom".');
-  // A large request waits its turn before its body is read: filing one holds it in memory several times over
+  // A request that does not say it is small holds a large study in memory from here on, so only so many may be arriving or
+  // waiting at once. Its body is taken in first, and then it waits its turn to be filed: filing holds it several times over.
   const stated = Number(req.headers.get("content-length") ?? NaN);
-  return Number.isFinite(stated) && stated < LARGE_DICOM_BYTES ? store(req, boundary) : inTurn("scan-in", () => store(req, boundary));
+  const large = !(Number.isFinite(stated) && stated < LARGE_DICOM_BYTES), back = large ? place("scans-arriving", LARGE_AT_ONCE) : () => {};
+  if (!back) return new Response("Busy with other large studies. Send again shortly.", { status: 503, headers: { "Retry-After": "60" } });
+  try {
+    const body = await readCapped(req, MAX_BYTES).catch(() => "cut off" as const);
+    if (body === "cut off") return refuse(400, "The request was cut off before it had all arrived. Nothing was stored.");
+    if (!body) return refuse(413, `Request too large. Send the study in several requests of at most ${MAX_BYTES / 1024 ** 2} MB.`);
+    const origin = new URL(req.url).origin;
+    return await (large ? inTurn("scan-in", () => store(origin, boundary, body)) : store(origin, boundary, body));
+  } finally {
+    back();
+  }
 }
 
-async function store(req: Request, boundary: string) {
-  const body = await readCapped(req, MAX_BYTES);
-  if (!body) return refuse(413, `Request too large. Send the study in several requests of at most ${MAX_BYTES / 1024 ** 2} MB.`);
+async function store(origin: string, boundary: string, body: Uint8Array) {
   try {
     const parts = splitRelated(body, boundary, MAX_DICOM_INSTANCES);
     if (parts.some((p) => p.type !== "application/dicom")) return refuse(415, "Every part must be application/dicom.");
     const r = await receiveDicom(DICOM_INTERFACE, parts.map((p) => p.bytes));
-    const base = `${new URL(req.url).origin}/api/dicomweb/studies/${r.studyInstanceUid}`;
+    const base = `${origin}/api/dicomweb/studies/${r.studyInstanceUid}`;
     return new Response(JSON.stringify({
       "00081190": { vr: "UR", Value: [base] },
       "00081199": { vr: "SQ", Value: r.instances.map((i) => ({ "00081150": { vr: "UI", Value: [i.sopClassUid] }, "00081155": { vr: "UI", Value: [i.sopInstanceUid] } })) },

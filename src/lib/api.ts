@@ -48,6 +48,24 @@ export function sameOrigin(req: Request): boolean {
   }
 }
 
+/**
+ * A response body that hands out `bytes` a piece at a time, as its reader takes them, and calls `done` when it is over:
+ * when the last piece has been taken, when the reader goes away, or when `within` milliseconds have passed, at which
+ * the body ends in an error. For a large file that must not stay in memory for as long as a reader cares to wait.
+ */
+export function sentInPieces(bytes: Uint8Array, done: () => void, within = 5 * 60_000): ReadableStream<Uint8Array> {
+  let at = 0, timer: ReturnType<typeof setTimeout> | undefined;
+  const over = () => { clearTimeout(timer); done(); };
+  return new ReadableStream<Uint8Array>({
+    start(c) { timer = setTimeout(() => { c.error(new Error("the reader took too long")); done(); }, within); },
+    pull(c) {
+      c.enqueue(bytes.subarray(at, at += 1024 * 1024));
+      if (at >= bytes.length) { c.close(); over(); }
+    },
+    cancel: over,
+  });
+}
+
 /** The request body, read only up to `max` bytes: null when it is larger. A body with no stated length cannot fill the server's memory. */
 export async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
   if (Number(req.headers.get("content-length") ?? 0) > max) return null;

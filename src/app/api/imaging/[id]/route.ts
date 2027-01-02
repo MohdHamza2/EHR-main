@@ -1,5 +1,8 @@
+import { sentInPieces } from "@/lib/api";
 import { currentUser } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
+import { place } from "@/lib/limit";
+import { LARGE_AT_ONCE, LARGE_DICOM_BYTES } from "@/lib/scan-limits";
 import { imageBytes } from "@/server/imaging";
 
 /** GET /api/imaging/:imageId: one stored picture, for signed-in staff with imaging access. Every view is audited. */
@@ -9,7 +12,13 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
   try {
     const { mime, bytes } = await imageBytes(actor, (await params).id);
     // The type was established from the file's bytes at upload; nosniff stops a browser second-guessing it.
-    return new Response(new Uint8Array(bytes), { headers: { "Content-Type": mime, "Content-Disposition": "inline", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" } });
+    const headers = { "Content-Type": mime, "Content-Disposition": "inline", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" };
+    if (bytes.length < LARGE_DICOM_BYTES) return new Response(new Uint8Array(bytes), { headers });
+    // A large file stays in memory until its reader has taken it, so only so many may be on their way out at once.
+    // The place is given back when the last piece is taken, when the reader goes away, or after five minutes.
+    const back = place("scans-leaving", LARGE_AT_ONCE);
+    if (!back) return Response.json({ error: "The server is sending other large clips just now. Try again in a moment." }, { status: 503, headers: { "Retry-After": "10", "Cache-Control": "no-store" } });
+    return new Response(sentInPieces(bytes, back), { headers: { ...headers, "Content-Length": String(bytes.length) } });
   } catch (e) {
     if (e instanceof AppError) return Response.json({ error: e.message }, { status: e.status });
     console.error("image failed:", (e as Error).name);

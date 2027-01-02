@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { inTurn } from "@/lib/limit";
-import { LARGE_DICOM_BYTES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
+import { inTurn, place } from "@/lib/limit";
+import { LARGE_AT_ONCE, LARGE_DICOM_BYTES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
 
 const mocks = vi.hoisted(() => ({ receiveDicom: vi.fn() }));
 const key = "k".repeat(40);
@@ -18,8 +18,10 @@ const send = (length: string | null, body: ReadableStream<Uint8Array> = new Blob
 beforeEach(() => { mocks.receiveDicom.mockReset().mockResolvedValue({ studyInstanceUid: "2.25.1", instances: [] }); });
 
 describe("POST /api/dicomweb/studies", () => {
-  it("stores what a keyed sender sends, and refuses a request larger than one may be, saying the size", async () => {
-    expect((await send(String(part.length))).status).toBe(200);
+  it("stores what a keyed sender sends and says where it is, and refuses a request larger than one may be, saying the size", async () => {
+    const stored = await send(String(part.length));
+    expect(stored.status).toBe(200);
+    expect((await stored.json())["00081190"].Value).toEqual(["http://localhost:3000/api/dicomweb/studies/2.25.1"]);
     expect(mocks.receiveDicom).toHaveBeenCalledTimes(1);
     const stated = await send(String(MAX_UPLOAD_BYTES + 1));
     expect(stated.status).toBe(413);
@@ -29,10 +31,11 @@ describe("POST /api/dicomweb/studies", () => {
     const r = await send("100", new ReadableStream<Uint8Array>({ pull(c) { sent++; c.enqueue(megabyte); } })); // it says it is small and is not
     expect(r.status).toBe(413);
     expect(sent).toBeLessThan(MAX_UPLOAD_BYTES / megabyte.length + 40);
+    expect((await send("100", new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("reset")); } }))).status).toBe(400); // one that breaks off
     expect(mocks.receiveDicom).toHaveBeenCalledTimes(1);
   });
 
-  it("makes a large request, and one that does not say how large it is, wait its turn before its body is read; a small one goes ahead", async () => {
+  it("files a large request, and one that does not say how large it is, only in its turn; a small one goes ahead", async () => {
     let release!: () => void;
     const held = inTurn("scan-in", () => new Promise<void>((r) => { release = r; }));
     const large = send(String(LARGE_DICOM_BYTES)), unstated = send(null), unclear = send("lots");
@@ -42,5 +45,18 @@ describe("POST /api/dicomweb/studies", () => {
     await held;
     expect((await Promise.all([large, unstated, unclear])).map((r) => r.status)).toEqual([200, 200, 200]);
     expect(mocks.receiveDicom).toHaveBeenCalledTimes(4);
+  });
+
+  it("answers that it is busy when as many large requests as it may hold are already arriving or waiting", async () => {
+    const places = Array.from({ length: LARGE_AT_ONCE }, () => place("scans-arriving", LARGE_AT_ONCE)!);
+    const busy = await send(null);
+    expect(busy.status).toBe(503);
+    expect(busy.headers.get("retry-after")).toBe("60");
+    expect((await send(String(part.length))).status).toBe(200); // a small one is not turned away
+    places[0]();
+    expect((await send(null)).status).toBe(200);
+    expect((await send(null)).status).toBe(200); // it gave its place back
+    places.slice(1).forEach((back) => back());
+    expect(mocks.receiveDicom).toHaveBeenCalledTimes(3);
   });
 });

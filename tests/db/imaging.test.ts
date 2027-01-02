@@ -355,25 +355,40 @@ describe("a large file: a clip of more than the 16 MB one form may carry", () =>
     expect(readDicom(new Uint8Array(back.bytes), frames - 1).pixels[0]).toBe((frames - 1) * 3);
   });
 
+  // every query for an image that asks for the file itself: that is what must not happen too early, or for the wrong person
+  const fileReads = () => {
+    const spies = [vi.spyOn(db.imagingImage, "findUnique"), vi.spyOn(db.imagingImage, "findFirst"), vi.spyOn(db.imagingImage, "findMany")];
+    return { count: () => spies.flatMap((s) => s.mock.calls).filter(([q]) => (q as { select?: { bytes?: boolean } } | undefined)?.select?.bytes).length, restore: () => spies.forEach((s) => s.mockRestore()) };
+  };
+
   it("waits its turn to be read from the database, while a small file is served at once", async () => {
-    let release!: () => void, served = false;
+    let release!: () => void;
     const held = inTurn("scan-out", () => new Promise<void>((r) => { release = r; }));
-    const large = imageBytes(who["dr.rao"], clipId).then(() => { served = true; });
-    expect((await imageBytes(who["dr.rao"], stillId)).bytes.length).toBeLessThan(2000);
-    await new Promise((r) => setTimeout(r, 300)); // long enough for the large one to have been read, were it not waiting
-    expect(served).toBe(false);
-    release();
-    await held;
-    await large;
-    expect(served).toBe(true);
+    const reads = fileReads();
+    try {
+      const large = imageBytes(who["dr.rao"], clipId);
+      expect((await imageBytes(who["dr.rao"], stillId)).bytes.length).toBeLessThan(2000);
+      expect(reads.count()).toBe(1); // the small file's; the large one's has not been asked for
+      await new Promise((r) => setTimeout(r, 100));
+      expect(reads.count()).toBe(1);
+      release();
+      await held;
+      expect((await large).bytes.length).toBe(clip.length);
+      expect(reads.count()).toBe(2);
+    } finally {
+      reads.restore();
+    }
   });
 
   it("is not read at all for someone who may not see images, and a file that is gone is not found", async () => {
-    const read = vi.spyOn(db.imagingImage, "findUnique");
-    await expect(imageBytes(who.frontdesk, clipId)).rejects.toEqual(status(403));
-    await expect(imageBytes(who["dr.rao"], "no-such-image")).rejects.toEqual(status(404));
-    expect(read).not.toHaveBeenCalled();
-    read.mockRestore();
+    const reads = fileReads();
+    try {
+      await expect(imageBytes(who.frontdesk, clipId)).rejects.toEqual(status(403));
+      await expect(imageBytes(who["dr.rao"], "no-such-image")).rejects.toEqual(status(404));
+      expect(reads.count()).toBe(0);
+    } finally {
+      reads.restore();
+    }
   });
 
   it("is refused by its size before it is read when it is over 64 MB, and read when it is exactly 64 MB", async () => {
@@ -400,15 +415,31 @@ describe("a large file: a clip of more than the 16 MB one form may carry", () =>
 
   it("of a restricted record is not read from the database for someone who has not opened that record", async () => {
     await db.patient.update({ where: { id: ramesh.id }, data: { restricted: true } });
-    const read = vi.spyOn(db.imagingImage, "findUnique");
+    const reads = fileReads();
     try {
       await expect(imageBytes(who["nurse.priya"], clipId)).rejects.toThrow(/This record is restricted/);
-      expect(read).not.toHaveBeenCalled();
+      await expect(imageBytes(who["nurse.priya"], stillId)).rejects.toThrow(/This record is restricted/);
+      expect(reads.count()).toBe(0); // neither the large file nor the small one left the database
+      await db.patient.update({ where: { id: ramesh.id }, data: { restricted: false } });
+      expect((await imageBytes(who["nurse.priya"], stillId)).mime).toBe("application/dicom");
+      expect(reads.count()).toBe(1); // and the count does see a file that is read
     } finally {
-      read.mockRestore();
+      reads.restore();
       await db.patient.update({ where: { id: ramesh.id }, data: { restricted: false } });
     }
-    expect((await imageBytes(who["nurse.priya"], stillId)).mime).toBe("application/dicom");
+  });
+
+  it("keeps each file's own bytes when several arrive in one piece of memory, as they do from the imaging interface", async () => {
+    const born = (await db.patient.findUniqueOrThrow({ where: { id: ramesh.id }, select: { dateOfBirth: true } })).dateOfBirth.toISOString().slice(0, 10).replace(/-/g, "");
+    const together = "2.25.9000005803";
+    const two = [1, 2].map((n) => writeDicom({ ...common, studyUid: together, patientId: ramesh.mrn, birthDate: born, sopUid: `${together}.${n}`, instanceNumber: n, rows: 2, columns: 2, pixels: Uint16Array.from([n, n, n, n]) }));
+    const joined = new Uint8Array(two[0].length + two[1].length);
+    joined.set(two[0]);
+    joined.set(two[1], two[0].length);
+    await receiveDicom(DICOM_INTERFACE, [joined.subarray(0, two[0].length), joined.subarray(two[0].length)]);
+    const images = await db.imagingImage.findMany({ where: { study: { studyInstanceUid: together } }, orderBy: { instanceNumber: "asc" }, select: { id: true, sizeBytes: true } });
+    expect(images.map((i) => i.sizeBytes)).toEqual(two.map((f) => f.length));
+    for (const [n, im] of images.entries()) expect(Buffer.compare(Buffer.from((await imageBytes(who["dr.rao"], im.id)).bytes), Buffer.from(two[n]))).toBe(0);
   });
 
   it("is refused from the imaging interface too when it is over 64 MB", async () => {

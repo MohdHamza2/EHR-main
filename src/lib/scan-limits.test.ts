@@ -1,7 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { sameOrigin } from "./api";
-import { inTurn } from "./limit";
-import { keptClips, MAX_DICOM_BYTES, MAX_UPLOAD_BYTES, uploadParts } from "./scan-limits";
+import { describe, expect, it, vi } from "vitest";
+import { inTurn, place } from "./limit";
+import { keptClips, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES, sendInParts, uploadParts, type PartAnswer } from "./scan-limits";
 
 describe("the viewer keeps the files of the clips opened last", () => {
   const clips = (...sizes: number[]) => sizes.map((size, n) => ({ id: `c${n}`, size }));
@@ -31,12 +30,75 @@ describe("an upload is split into requests that fit", () => {
   it("gives a file that is too large a part to itself, so the files around it are not refused with it", () => {
     expect(uploadParts([2, 11, 2], 10)).toEqual([[0], [1], [2]]);
   });
-  it("holds a part to the number of files one request may carry", () => {
-    expect(uploadParts([1, 1, 1, 1, 1], 10, 2)).toEqual([[0, 1], [2, 3], [4]]);
-  });
   it("leaves room in a request for a file of the largest size and the form around it", () => {
     expect(uploadParts([MAX_DICOM_BYTES])).toEqual([[0]]);
     expect(MAX_UPLOAD_BYTES).toBeGreaterThan(MAX_DICOM_BYTES + 1024 * 1024);
+  });
+});
+
+describe("a selection of files is sent part by part, and what came of it is said in words", () => {
+  const MB = 1024 * 1024;
+  const file = (name: string, mb: number) => ({ name, size: mb * MB });
+  const ok = (stored: number, skipped = 0, study = "2.25.1"): PartAnswer => ({ status: 200, answer: { stored, skipped, study } });
+  const no = (status: number, error?: string): PartAnswer => ({ status, answer: error === undefined ? null : { error } });
+  const three = [file("a.dcm", 30), file("b.dcm", 30), file("c.dcm", 30)]; // two parts: a and b, then c
+
+  it("sends nothing for an empty selection, more files than a study holds, or a file that is too large, and says which", async () => {
+    const post = vi.fn();
+    expect(await sendInParts([], post)).toEqual({ error: "Choose the DICOM files of one study.", refresh: false });
+    const many = Array.from({ length: MAX_DICOM_INSTANCES + 1 }, (_, n) => file(`${n}.dcm`, 1));
+    expect(await sendInParts(many, post)).toEqual({ error: "You chose 201 files, and a study can hold 200 here. Nothing was sent. Choose the key series.", refresh: false });
+    expect(await sendInParts([file("a.dcm", 1), { name: "long-clip.dcm", size: 70 * MB }], post)).toEqual({ error: "long-clip.dcm is 70 MB, and a DICOM file may be 64 MB at most. Nothing was sent. Export the clip in shorter parts and upload those.", refresh: false });
+    expect(post).not.toHaveBeenCalled();
+    expect((await sendInParts(many.slice(1), vi.fn(async () => ok(200)))).ok).toBe(true); // 200 files are allowed
+    expect((await sendInParts([{ name: "at-the-limit.dcm", size: MAX_DICOM_BYTES }], vi.fn(async () => ok(1)))).ok).toBe(true);
+  });
+
+  it("sends one part as it is, with no study named before it, and repeats the server's own words", async () => {
+    const post = vi.fn(async () => ok(2, 1)), parts: string[] = [];
+    expect(await sendInParts(three.slice(0, 2), post, (n, of) => parts.push(`${n}/${of}`))).toEqual({ ok: true, message: "2 images stored, 1 already on file.", refresh: true });
+    expect(post.mock.calls).toEqual([[[0, 1], ""]]);
+    expect(parts).toEqual(["1/1"]);
+    expect(await sendInParts([file("a.dcm", 1)], async () => ok(1))).toMatchObject({ message: "1 image stored." });
+    // refused: the server's reason as it is, "File 2" and all, and the page is left alone
+    expect(await sendInParts(three.slice(0, 2), async () => no(400, "File 2: This is not a DICOM file. Nothing was stored."))).toEqual({ error: "File 2: This is not a DICOM file. Nothing was stored.", refresh: false });
+  });
+
+  it("sends the parts in order, adds up what was stored, and tells each later part which study the earlier ones were filed in", async () => {
+    const post = vi.fn().mockResolvedValueOnce(ok(0, 2, "2.25.7")).mockResolvedValueOnce(ok(1, 0, "2.25.7")), parts: string[] = [];
+    expect(await sendInParts(three, post, (n, of) => parts.push(`${n}/${of}`))).toEqual({ ok: true, message: "1 image stored, 2 already on file.", refresh: true });
+    expect(post.mock.calls).toEqual([[[0, 1], ""], [[2], "2.25.7"]]); // the study is carried on also when the first part stored nothing new
+    expect(parts).toEqual(["1/2", "2/2"]);
+  });
+
+  it("stops at a part that is refused, names the file as the person chose it, and says what was already filed and what was not sent", async () => {
+    const four = [...three, file("d.dcm", 60)]; // three parts
+    const post = vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(no(400, "File 1, frame 3: The picture is cut short. Nothing was stored."));
+    expect(await sendInParts(four, post)).toEqual({
+      error: "Part 2 of 3 was not filed: c.dcm, frame 3: The picture is cut short. Nothing from this part was stored. The part before it was filed (2 images stored), and the part after it was not sent. If the images already filed are not this patient's, remove the study below.",
+      refresh: true,
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+    const last = vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(no(400, "These files carry a different patient number from this record (SH1). Nothing was stored. Check you have the right patient."));
+    expect((await sendInParts(four, last)).error).toBe("Part 3 of 3 was not filed: These files carry a different patient number from this record (SH1). Nothing from this part was stored. Check you have the right patient. The 2 parts before it were filed (3 images stored). If the images already filed are not this patient's, remove the study below.");
+  });
+
+  it("says in its own words what a lost connection, an ended session, a refusal on the way and a failure on the server mean, and fetches the page again only when that can help", async () => {
+    const lost = "The connection was lost before the server answered. Check the connection and send the same files again: images already on file are not stored twice.";
+    expect(await sendInParts(three.slice(0, 1), async () => { throw new TypeError("Failed to fetch"); })).toEqual({ error: lost, refresh: false });
+    const later = await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockRejectedValueOnce(new TypeError("Failed to fetch")));
+    expect(later).toMatchObject({ refresh: false, error: expect.stringContaining(`Part 2 of 2 was not filed: ${lost} The part before it was filed (2 images stored).`) });
+    // signed out: the page would only turn into the sign-in page and take the message with it
+    const out = await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(no(401, "Your session has ended. Please sign in again.")));
+    expect(out).toMatchObject({ refresh: false, error: expect.stringContaining("Your session has ended. Sign in again, then send the files again") });
+    expect(await sendInParts(three.slice(0, 1), async () => no(413))).toMatchObject({ refresh: false, error: expect.stringContaining("refused on its way to the server") });
+    expect((await sendInParts(three.slice(0, 1), async () => no(413, "One upload may carry 64 MB of DICOM files."))).error).toBe("One upload may carry 64 MB of DICOM files.");
+    expect((await sendInParts(three.slice(0, 1), async () => no(503, "The server is taking in other large uploads just now."))).error).toBe("The server is taking in other large uploads just now.");
+    const broke = "Something went wrong on the server. Try again: images already on file are not stored twice.";
+    expect((await sendInParts(three.slice(0, 1), async () => no(500, "Server error"))).error).toBe(broke);
+    expect((await sendInParts(three.slice(0, 1), async () => no(502))).error).toBe(broke);
+    expect((await sendInParts(three.slice(0, 1), async () => ({ status: 200, answer: null }))).error).toBe(broke); // an answer that is not the server's
+    expect((await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(no(500, "Server error")))).refresh).toBe(true);
   });
 });
 
@@ -71,18 +133,24 @@ describe("large files are handled one at a time", () => {
   });
 });
 
-describe("a request that changes something must come from this site's own pages", () => {
-  const req = (headers: Record<string, string>) => new Request("http://localhost:3000/api/imaging/upload", { method: "POST", headers });
-  it("accepts the site's own origin, also behind a reverse proxy that passes the public host on", () => {
-    expect(sameOrigin(req({ origin: "http://localhost:3000", host: "localhost:3000" }))).toBe(true);
-    expect(sameOrigin(req({ origin: "https://clinic.example", host: "127.0.0.1:3000", "x-forwarded-host": "clinic.example" }))).toBe(true);
-    expect(sameOrigin(req({ origin: "https://clinic.example", host: "127.0.0.1:3000", "x-forwarded-host": "clinic.example, inner" }))).toBe(true);
+describe("only so many large files are held at once", () => {
+  it("gives out as many places as there are, then none, and one again when one is given back", () => {
+    const a = place("p1", 2), b = place("p1", 2);
+    expect(a && b).toBeTruthy();
+    expect(place("p1", 2)).toBeNull();
+    expect(place("p2", 1)).not.toBeNull(); // another kind has its own places
+    a!();
+    const c = place("p1", 2);
+    expect(c).not.toBeNull();
+    expect(place("p1", 2)).toBeNull();
+    b!(); c!();
   });
-  it("refuses another site, a missing origin and an origin that is not an address", () => {
-    expect(sameOrigin(req({ origin: "https://elsewhere.example", host: "localhost:3000" }))).toBe(false);
-    expect(sameOrigin(req({ origin: "http://localhost:3001", host: "localhost:3000" }))).toBe(false); // another port is another origin
-    expect(sameOrigin(req({ host: "localhost:3000" }))).toBe(false);
-    expect(sameOrigin(req({ origin: "null", host: "localhost:3000" }))).toBe(false);
-    expect(sameOrigin(req({ origin: "https://clinic.example.evil.example", host: "clinic.example" }))).toBe(false);
+  it("counts a place given back twice as given back once", () => {
+    const a = place("p3", 1);
+    a!(); a!();
+    const b = place("p3", 1);
+    expect(b).not.toBeNull();
+    expect(place("p3", 1)).toBeNull(); // the second call did not free a place that was never taken
+    b!();
   });
 });
