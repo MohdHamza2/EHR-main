@@ -16,7 +16,7 @@ export async function POST(req: Request) {
   if (!can(actor, "imaging:write")) return refuse(403, "You do not have permission to do that.");
   if (!sameOrigin(req)) return refuse(403, "This upload did not come from this site's own page, so it was not accepted.");
   const body = await readCapped(req, PIECE_BYTES).catch(() => "cut off" as const);
-  if (body === "cut off") return refuse(400, "The piece was cut off before it had all arrived. Nothing of it was kept.");
+  if (body === "cut off") return refuse(408, "The piece was cut off before it had all arrived. Nothing of it was kept."); // the form sends it again
   if (!body) return refuse(413, `A piece may be ${PIECE_BYTES / 1024 ** 2} MB. Nothing of it was kept.`);
   const q = new URL(req.url).searchParams;
   try {

@@ -22,7 +22,8 @@ export function DicomUpload({ patientId, children }: { patientId: string; childr
   const form = useRef<HTMLFormElement>(null);
   const [state, setState] = useState<ActionState>({});
   const [busy, setBusy] = useState("");
-  const pieces = useRef(new WeakMap<File, { upload: string; sent: Set<number> }>());
+  const pieces = useRef(new Map<File, { upload: string; sent: Set<number> }>()); // kept until the upload succeeds or the chart is left
+  const progress = () => window.dispatchEvent(new Event("sanativa:activity")); // an upload that is getting somewhere is not an idle screen
 
   const send = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -48,11 +49,12 @@ export function DicomUpload({ patientId, children }: { patientId: string; childr
         body.set("of", String(of));
         body.set("size", String(big.size));
         return sendFileInPieces(big.size, held.sent,
-          async (index, from, to) => answerOf(await fetch(`/api/imaging/upload/piece?patient=${patientId}&upload=${held.upload}&index=${index}&of=${of}&size=${big.size}`, { method: "POST", body: big.slice(from, to) })),
-          async () => answerOf(await fetch("/api/imaging/upload", { method: "POST", body })),
-          (n, total) => setBusy(`Sending ${where ? `${where}, ` : ""}piece ${n} of ${total}…`));
-      }, (n, of) => { where = of > 1 ? `part ${n} of ${of}` : ""; setBusy(where ? `Sending ${where}…` : "Sending…"); });
-      if (result.ok) form.current?.reset();
+          // a connection that has gone quiet is given up after the five minutes the server itself allows a request
+          async (index, from, to) => answerOf(await fetch(`/api/imaging/upload/piece?patient=${patientId}&upload=${held.upload}&index=${index}&of=${of}&size=${big.size}`, { method: "POST", body: big.slice(from, to), signal: AbortSignal.timeout(300_000) })),
+          async () => { setBusy("All of it has arrived. Checking and filing…"); return answerOf(await fetch("/api/imaging/upload", { method: "POST", body })); },
+          (n, total, again) => { if (!again) progress(); setBusy(`${again ? "No answer. Trying" : "Sending"} ${where ? `${where}, ` : ""}piece ${n} of ${total}${again ? " again" : ""}…`); });
+      }, (n, of) => { progress(); where = of > 1 ? `part ${n} of ${of}` : ""; setBusy(where ? `Sending ${where}…` : "Sending…"); });
+      if (result.ok) { form.current?.reset(); pieces.current.clear(); }
       setState(result);
       if (refresh) router.refresh(); // what was filed is shown, also when a later part was refused
     } finally {

@@ -149,7 +149,8 @@ check("pharmacist cannot read a chart or the bench queue", !(await pharm.text(`/
 // New modules, by role
 check("imaging needs a session", (await anon.call("/api/imaging/none")).status === 401);
 check("uploading scan files needs a session", (await sendScan(anon)).status === 401);
-check("a piece of a scan file needs a session", (await sendPiece(anon)).status === 401);
+const strangerPiece = await sendPiece(anon);
+check("a piece of a scan file needs a session, and the request gate says so before the route is reached", strangerPiece.status === 401 && (await strangerPiece.json()).error === "Not signed in.");
 check("a piece that another site's page sent in a physician's name is refused", (await sendPiece(doc, "https://elsewhere.example")).status === 403);
 const badPiece = await sendPiece(doc);
 check("a piece that is not the size it says is refused with the reason", badPiece.status === 400 && /not the size/.test((await badPiece.json()).error));

@@ -1220,7 +1220,7 @@ model ImagingImage {
 
 // A scan file too large for one request arrives in pieces. They are held here, not in the server's memory, until the last
 // has come and the file is joined and filed (filePieces in src/server/imaging.ts). They are removed when the file is
-// filed or refused, and whatever is left is removed six hours after it arrived.
+// filed or refused, and whatever is left is removed within an hour of being six hours old. Backups leave its rows out.
 model ScanUploadPiece {
   id         String   @id @default(cuid())
   uploaderId String // the member of staff sending the file

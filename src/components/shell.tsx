@@ -43,7 +43,9 @@ export function IdleLogout({ minutes = 15 }: { minutes?: number }) {
       clearTimeout(timer);
       timer = setTimeout(() => signOut({ callbackUrl: "/login?reason=idle" }), minutes * 60_000);
     };
-    const events = ["pointerdown", "keydown", "scroll", "touchstart"] as const;
+    // "sanativa:activity": a scan upload that is making progress (dicom-upload.tsx). A large file on a slow line takes longer
+    // than the idle time, and signing out would start it again from nothing. Only a part or piece that arrived counts.
+    const events = ["pointerdown", "keydown", "scroll", "touchstart", "sanativa:activity"] as const;
     events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
     reset();
     return () => {

@@ -14,9 +14,12 @@ export const LARGE_DICOM_BYTES = 16 * 1024 * 1024;
 export const LARGE_AT_ONCE = 4;
 /**
  * What the upload form puts in one request: files that together are no larger than this, or one piece of a larger file.
- * Small enough to arrive within the five minutes the server allows on a slow line: 8 MB needs about 210 kbit/s.
+ * Small enough to arrive within the five minutes the server allows on a slow line: 8 MB needs about 224 kbit/s, and one
+ * piece about 112.
  */
 export const PART_BYTES = 8 * 1024 * 1024;
+/** One request from the upload form: the files of a part, and the form around them. */
+export const MAX_FORM_BYTES = PART_BYTES + 1024 * 1024;
 /** One piece of a file that is larger than a part. */
 export const PIECE_BYTES = 4 * 1024 * 1024;
 export const pieceCount = (size: number) => Math.max(1, Math.ceil(size / PIECE_BYTES));
@@ -51,22 +54,28 @@ export function uploadParts(sizes: number[], room = PART_BYTES): number[][] {
   return parts;
 }
 
+/** A piece of a large file did not arrive, after every try. The file was therefore never asked to be filed. */
+export class PieceLost extends Error {}
+
 /**
  * Sends the pieces of one file that have not been sent yet, in order, and notes each that arrived in `sent`, so that a
- * later call carries on where this one stopped. A piece that gets no answer, or an answer that says something went
- * wrong on the way (5xx), is sent again after a pause: sending a piece twice does no harm. Answers null when every
- * piece has arrived, or the refusal that stopped it. Throws when a piece still has no answer after the last try.
+ * later call carries on where this one stopped. A piece that gets no answer, that did not arrive in time (408), or
+ * whose answer says something went wrong on the way (5xx), is sent again after a pause: sending a piece twice does no
+ * harm. `onPiece` is told which piece is on its way, and again, with `again`, when it has to be tried once more.
+ * Answers null when every piece has arrived, or the refusal that stopped it. Throws PieceLost when a piece has still
+ * not arrived after the last try.
  */
-export async function sendPieces(size: number, sent: Set<number>, post: (index: number, from: number, to: number) => Promise<PartAnswer>, onPiece: (n: number, of: number) => void = () => {}, pause: (ms: number) => Promise<unknown> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<PartAnswer | null> {
+export async function sendPieces(size: number, sent: Set<number>, post: (index: number, from: number, to: number) => Promise<PartAnswer>, onPiece: (n: number, of: number, again: boolean) => void = () => {}, pause: (ms: number) => Promise<unknown> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<PartAnswer | null> {
   const of = pieceCount(size);
   for (let index = 0; index < of; index++) {
     if (sent.has(index)) continue;
-    onPiece(index + 1, of);
+    onPiece(index + 1, of, false);
     for (let tries = 0; ; tries++) {
       const r = await post(index, index * PIECE_BYTES, Math.min(size, (index + 1) * PIECE_BYTES)).catch(() => null);
       if (r?.status === 200) break;
-      if (r && r.status < 500) return r; // a refusal: sending it again would be refused again
-      if (tries >= PIECE_RETRY_MS.length) { if (r) return r; throw new Error("no answer"); }
+      if (r && r.status < 500 && r.status !== 408) return r; // a refusal: sending it again would be refused again
+      if (tries >= PIECE_RETRY_MS.length) throw new PieceLost();
+      onPiece(index + 1, of, true);
       await pause(PIECE_RETRY_MS[tries]);
     }
     sent.add(index);
@@ -76,15 +85,15 @@ export async function sendPieces(size: number, sent: Set<number>, post: (index: 
 
 /**
  * Sends one large file: its pieces, then the request that has the server join and file them, whose answer is the
- * answer for the file. If the server says it no longer holds every piece (409: it keeps them six hours, and two files
- * a person), they are all sent again, once.
+ * answer for the file. If the server says it no longer holds every piece (410: it keeps them six hours, and two files
+ * a person), they are all sent again, once. Any other refusal is the answer: sending the file again would not help.
  */
-export async function sendFileInPieces(size: number, sent: Set<number>, piece: (index: number, from: number, to: number) => Promise<PartAnswer>, finish: () => Promise<PartAnswer>, onPiece?: (n: number, of: number) => void, pause?: (ms: number) => Promise<unknown>): Promise<PartAnswer> {
+export async function sendFileInPieces(size: number, sent: Set<number>, piece: (index: number, from: number, to: number) => Promise<PartAnswer>, finish: () => Promise<PartAnswer>, onPiece?: (n: number, of: number, again: boolean) => void, pause?: (ms: number) => Promise<unknown>): Promise<PartAnswer> {
   for (let round = 0; ; round++) {
     const stopped = await sendPieces(size, sent, piece, onPiece, pause);
     if (stopped) return stopped;
     const r = await finish();
-    if (r.status !== 409 || round > 0) return r;
+    if (r.status !== 410 || round > 0) return r;
     sent.clear();
   }
 }
@@ -127,7 +136,9 @@ export async function sendInParts(files: { name: string; size: number }[], post:
     let r: PartAnswer;
     try {
       r = await post(part, study);
-    } catch {
+    } catch (e) {
+      // A piece of a large file never arrived, so the file was never asked to be filed: that much is known. What did arrive is held.
+      if (e instanceof PieceLost) return stopped(`${files[part[0]].name} could not be sent: the connection was lost, or the server did not answer. It was not filed. Check the connection, leave the files chosen and press the upload button again: the pieces that have arrived are not sent again.`, false);
       // the page is not fetched again: with no connection that would put the browser's own error in its place
       return stopped("The connection was lost before the server answered. Check the connection and send the same files again: images already on file are not stored twice.", false, false);
     }

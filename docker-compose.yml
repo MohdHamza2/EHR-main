@@ -4,7 +4,7 @@
 #   2. docker compose up -d --build
 #      A new installation also needs FIRST_ADMIN_EMAIL: the first administrator, whose one-time password appears once in "docker compose logs app".
 #   3. docker compose exec ollama ollama pull qwen3:8b      (once, about 5 GB)
-# Back up with:  docker compose exec -T db pg_dump -U postgres --format=custom sanativa_ehr > sanativa.dump   (see docs/DEPLOYMENT.md)
+# Back up with:  docker compose exec -T db pg_dump -U postgres --format=custom --exclude-table-data='"ScanUploadPiece"' sanativa_ehr > sanativa.dump   (see docs/DEPLOYMENT.md)
 # Put a TLS-terminating reverse proxy (Caddy, nginx) in front of port 3000 before real use.
 services:
   db:

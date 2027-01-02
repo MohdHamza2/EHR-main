@@ -52,7 +52,7 @@ describe("POST /api/imaging/upload/piece", () => {
     expect((await POST(send({ "content-length": "100" }, endless))).status).toBe(413); // it says it is small and is not
     expect(pulled).toBeLessThan(40);
     const broken = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("reset")); } });
-    expect(await said(await POST(send({}, broken)))).toMatchObject({ status: 400, error: expect.stringContaining("cut off") });
+    expect(await said(await POST(send({}, broken)))).toMatchObject({ status: 408, error: expect.stringContaining("cut off") }); // 408: the form sends it again
     expect((await POST(send({ "content-length": String(PIECE_BYTES) }))).status).toBe(200); // the limit itself is allowed
     expect(mocks.receivePiece).toHaveBeenCalledTimes(1);
   });
