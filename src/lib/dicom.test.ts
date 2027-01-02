@@ -1,6 +1,7 @@
 import { inflateSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
-import { CT_WINDOWS, defaultWindow, DicomError, isDicom, decodeRle, jpegHeader, readDicom, RLE, windowImage } from "./dicom";
+import dicomParser from "dicom-parser";
+import { describe, expect, it, vi } from "vitest";
+import { CT_WINDOWS, defaultWindow, DicomError, isDicom, decodeRle, jpegHeader, openDicom, readDicom, RLE, widerWindow, windowImage } from "./dicom";
 import { flatJpeg, losslessJpeg, phantomSlice, phantomStudy, writeDicom } from "./dicom-fixture";
 import { imageType } from "./image";
 import { greyPng } from "./png";
@@ -69,7 +70,7 @@ describe("reading a DICOM file", () => {
     expect(() => readDicom(new Uint8Array(400))).toThrow("not a DICOM file");
     expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.90" }))).toThrow(/compressed with JPEG 2000/);
     expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.80" }))).toThrow(/compressed with JPEG-LS/);
-    expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.100" }))).toThrow(/compressed in a form this viewer does not read/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.4.201" }))).toThrow(/compressed in a form this viewer does not read/);
     expect(() => readDicom(writeDicom({ ...base, pixels: px, samplesPerPixel: 3 }))).toThrow(/colours in a way this viewer does not read \(MONOCHROME2, 3 values a pixel\)/);
     expect(() => readDicom(writeDicom({ ...base, pixels: new Uint8Array(6), photometric: "PALETTE COLOR" }))).toThrow(/palette/);
     expect(() => readDicom(writeDicom({ ...base, pixels: new Uint8Array(18), samplesPerPixel: 3, photometric: "YBR_FULL_422" }))).toThrow(/colours in a way/);
@@ -429,8 +430,8 @@ describe("a clip: several frames in one file", () => {
   const grey = Uint16Array.from({ length: 18 }, (_, i) => 1000 * (Math.floor(i / 6) + 1) + (i % 6));
   const still = grey.subarray(0, 6);
   const lossless = "1.2.840.10008.1.2.4.70";
-  /** What the reader says when it cannot tell which bytes are which frame: not what a decoder says of a picture it could not unpack. */
-  const apart = "The DICOM file is damaged and could not be read.";
+  /** What the reader says when it cannot tell which bytes are which frame, and when a file holds more than it states: not what a decoder says of a picture it could not unpack. */
+  const apart = /frames of this DICOM file could not be told apart/, more = /holds more pictures than it says/;
 
   it("hands out each frame of an unpacked clip, and says how many there are", () => {
     const file = writeDicom({ ...clip, pixels: grey });
@@ -442,6 +443,23 @@ describe("a clip: several frames in one file", () => {
     expect(readDicom(file).pixels).toEqual(readDicom(file, 0).pixels); // asked for none, it gives the first
     expect(readDicom(writeDicom({ ...base, pixels: still })).meta.frames).toBe(1);
     expect(readDicom(writeDicom({ ...base, pixels: still, framesText: "1" })).meta.frames).toBe(1);
+    expect(readDicom(writeDicom({ ...clip, pixels: grey, framesText: "+3" }), 2).meta.frames).toBe(3); // a whole number may carry its sign
+  });
+
+  it("opens a file once and reads every frame from that one reading", () => {
+    const parse = vi.spyOn(dicomParser, "parseDicom");
+    try {
+      const packed = writeDicom({ ...clip, pixels: grey, transferSyntax: lossless, splitFrames: true, offsetTable: true });
+      const file = openDicom(packed);
+      expect([0, 1, 2].map((k) => Array.from(file.frame(k)))).toEqual([0, 1, 2].map((k) => Array.from(grey.subarray(k * 6, k * 6 + 6))));
+      expect(file.meta.frames).toBe(3);
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(() => file.frame(3)).toThrow("no frame 4: it holds 3");
+      // reading a frame gives fresh values each time: what a caller does to them does not reach the file or the next reading
+      file.frame(1).fill(7);
+      expect(Array.from(file.frame(1))).toEqual(Array.from(grey.subarray(6, 12)));
+      expect(packed).toEqual(writeDicom({ ...clip, pixels: grey, transferSyntax: lossless, splitFrames: true, offsetTable: true }));
+    } finally { parse.mockRestore(); }
   });
 
   it("reads each frame of a colour clip, also when the colours are stored one after another", () => {
@@ -453,12 +471,20 @@ describe("a clip: several frames in one file", () => {
     }
   });
 
-  it("reads the speed of a clip as the file states it, and claims none when it does not", () => {
-    expect(readDicom(writeDicom({ ...clip, pixels: grey, frameTime: 40 })).meta.frameTime).toBe(40);
-    expect(readDicom(writeDicom({ ...clip, pixels: grey, cineRate: 25 })).meta.frameTime).toBe(40);
-    expect(readDicom(writeDicom({ ...clip, pixels: grey, frameTime: 33.333, cineRate: 10 })).meta.frameTime).toBe(33.333); // the recorded time before a display rate
+  it("claims one speed for a clip only when the file states one for all its frames", () => {
+    const speed = (extra: object) => readDicom(writeDicom({ ...clip, pixels: grey, ...extra })).meta.frameTime;
+    expect(speed({ frameTime: 40 })).toBe(40);
     expect(readDicom(writeDicom({ ...clip, pixels: grey, frameTime: 40 }), 2).meta.frameTime).toBe(40);
-    for (const unstated of [{}, { frameTime: 0 }, { frameTime: 60_000 }, { frameTime: 0.2 }, { cineRate: 0 }]) expect(readDicom(writeDicom({ ...clip, pixels: grey, ...unstated })).meta.frameTime).toBeUndefined();
+    expect(speed({ frameTime: 33.333, cineRate: 10 })).toBe(33.333); // the recorded time, whatever rate is suggested for display
+    expect(speed({ frameTime: 40, orderedBy: [0x00181063] })).toBe(40); // the file says its frames follow that time
+    expect(speed({ frameTime: 40, orderedBy: [0x00540010, 0x00181063] })).toBe(40);
+    // a rate for display is not a recorded speed; a time for each frame is not one speed; frames ordered by something else are not a film
+    expect(speed({ cineRate: 25 })).toBeUndefined();
+    expect(speed({ frameTime: 40, frameTimeVector: "0\\20\\200" })).toBeUndefined();
+    expect(speed({ frameTimeVector: "0\\20\\200", cineRate: 25 })).toBeUndefined();
+    expect(speed({ frameTime: 40, orderedBy: [0x00181065] })).toBeUndefined();
+    expect(speed({ frameTime: 40, orderedBy: [0x00540010] })).toBeUndefined();
+    for (const unstated of [{}, { frameTime: 0 }, { frameTime: 60_000 }, { frameTime: 0.2 }]) expect(speed(unstated)).toBeUndefined();
     expect(readDicom(writeDicom({ ...base, pixels: still, frameTime: 40 })).meta.frameTime).toBeUndefined(); // one picture has no speed
   });
 
@@ -494,13 +520,22 @@ describe("a clip: several frames in one file", () => {
     expect(() => readDicom(writeDicom({ ...jpeg, packedFrames: [a, flatJpeg([[9]], 1)] }), 1)).toThrow(DicomError);
   });
 
-  it("refuses a frame that is not there, and a count of frames it cannot believe", () => {
+  it("refuses a frame that is not there, and a file that holds more or fewer pictures than it says", () => {
     const file = writeDicom({ ...clip, pixels: grey });
     expect(() => readDicom(file, 3)).toThrow("no frame 4: it holds 3");
     for (const k of [-1, 1.5, NaN, Infinity]) expect(() => readDicom(file, k)).toThrow(/has no frame/);
     expect(() => readDicom(writeDicom({ ...base, pixels: still }), 1)).toThrow("no frame 2: it holds 1");
-    for (const framesText of ["0", "-2", "2.5", "x", "3\\3", "9999999"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText })), framesText).toThrow(apart);
     expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText: "4" }))).toThrow(/no complete image/); // four frames claimed, three stored
+    // A count that is missing, zero or not a number was always read as one picture, and a still that carries one is still read
+    for (const framesText of ["0", "x", "2.5"]) expect(readDicom(writeDicom({ ...base, pixels: still, framesText })).meta.frames, framesText).toBe(1);
+    // but three pictures under such a count, under no count, or under a smaller one, are not shown as fewer
+    for (const framesText of ["0", "-2", "2.5", "x", "3\\3", "1", "2"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText })), framesText).toThrow(more);
+    expect(() => readDicom(writeDicom({ ...base, pixels: grey }))).toThrow(more);
+    expect(readDicom(writeDicom({ ...base, rows: 1, columns: 3, pixels: Uint8Array.from([1, 2, 3]) })).pixels.length).toBe(3); // one byte that pads the data to an even length is not a picture
+    // more frames than are read from one file, whatever the file then holds
+    for (const framesText of ["2001", "9999999", "99999999999999999999"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText })), framesText).toThrow(/reads up to 2000 in one file/);
+    const most = writeDicom({ ...base, rows: 1, columns: 1, frames: 2000, pixels: Uint8Array.from({ length: 2000 }, (_, i) => i % 251) });
+    expect([readDicom(most, 1999).meta.frames, readDicom(most, 1999).pixels[0]]).toEqual([2000, 1999 % 251]);
   });
 
   it("refuses a packed clip whose fragments cannot be told apart into its frames", () => {
@@ -511,7 +546,11 @@ describe("a clip: several frames in one file", () => {
     // In RLE a fragment is a frame, always. The first frame of this clip happens to end on the bytes that end a JPEG picture, and is not taken for one.
     const rle = { ...clip, pixels: Uint8Array.from([9, 50, 90, 130, 255, 217, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), transferSyntax: RLE };
     expect(readDicom(writeDicom(rle), 1).pixels[0]).toBe(1);
-    expect(() => readDicom(writeDicom({ ...rle, framesText: "2" }), 1)).toThrow(apart);
+    expect(() => readDicom(writeDicom({ ...rle, framesText: "2" }), 1)).toThrow(more);
+    expect(() => readDicom(writeDicom({ ...rle, framesText: "1" }))).toThrow(more);
+    expect(() => readDicom(writeDicom({ ...rle, framesText: "4" }))).toThrow(apart);
+    // fragments under a syntax that says the data is not packed: their headers are not read as pixels
+    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, packedFrames: [0, 1, 2].map((k) => new Uint8Array(grey.slice(k * 6, k * 6 + 6).buffer)) }))).toThrow(/no complete image/);
 
     // six fragments, two to a frame, and a table that says where each frame starts
     const file = writeDicom({ ...packed, splitFrames: true, offsetTable: true });
@@ -528,9 +567,25 @@ describe("a clip: several frames in one file", () => {
     expect(() => readDicom(withTable([offsets[2], offsets[4], offsets[5]]), 0)).toThrow(apart);
   });
 
-  it("refuses an enhanced file, whose values are described frame by frame", () => {
-    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, enhanced: true }))).toThrow(/enhanced DICOM file/);
-    expect(() => readDicom(writeDicom({ ...base, pixels: still, enhanced: true }))).toThrow(/enhanced DICOM file/);
+  it("refuses an enhanced file, whose values are described frame by frame, also when that description has been stripped from it", () => {
+    const enhanced = /enhanced DICOM file/;
+    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, enhanced: true }))).toThrow(enhanced);
+    expect(() => readDicom(writeDicom({ ...base, pixels: still, enhanced: true }))).toThrow(enhanced);
+    // Enhanced CT, legacy converted enhanced MR and enhanced PET by their storage class alone
+    for (const c of ["2.1", "4.4", "130"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, sopClass: `1.2.840.10008.5.1.4.1.1.${c}` })), c).toThrow(enhanced);
+    // the classic classes for the same machines are read: CT, MR, and the ultrasound and angiography clips
+    for (const c of ["2", "4", "3.1", "12.1"]) expect(readDicom(writeDicom({ ...clip, pixels: grey, sopClass: `1.2.840.10008.5.1.4.1.1.${c}` }), 2).meta.frames, c).toBe(3);
+  });
+
+  it("names a video, which it does not read, and says what to export in its place", () => {
+    for (const [code, name] of [[100, "MPEG-2"], [102, "H.264"], [106, "H.264"], [107, "H.265"]]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, transferSyntax: `1.2.840.10008.1.2.4.${code}` }))).toThrow(`is a video (${name})`);
+  });
+
+  it("widens a window to take in another, and never narrows it", () => {
+    expect(widerWindow(undefined, { center: 100, width: 50 })).toEqual({ center: 100, width: 50 });
+    expect(widerWindow({ center: 0, width: 1 }, { center: 100, width: 200 })).toEqual({ center: 99.75, width: 200.5 }); // a black first frame, then values from 0 to 200
+    expect(widerWindow({ center: 100, width: 200 }, { center: 50, width: 10 })).toEqual({ center: 100, width: 200 });
+    expect(widerWindow({ center: 100, width: 200 }, { center: -100, width: 100 })).toEqual({ center: 25, width: 350 });
   });
 });
 

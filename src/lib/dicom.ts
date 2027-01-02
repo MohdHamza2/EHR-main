@@ -19,7 +19,18 @@ export const JPEG_LOSSY: Record<string, string> = { "1.2.840.10008.1.2.4.50": "J
 export const JPEG_LOSSLESS: Record<string, string> = { "1.2.840.10008.1.2.4.57": "JPEG Lossless", "1.2.840.10008.1.2.4.70": "JPEG Lossless, first-order prediction" };
 /** Packed forms that are named in the refusal, and not read. */
 const NOT_READ: Record<string, string> = { "1.2.840.10008.1.2.4.80": "JPEG-LS", "1.2.840.10008.1.2.4.81": "JPEG-LS", "1.2.840.10008.1.2.4.90": "JPEG 2000", "1.2.840.10008.1.2.4.91": "JPEG 2000" };
+/** Video forms (PS3.5 A.4.5 to A.4.8), named in the refusal: unpacked, such a clip would rarely fit an upload. */
+const VIDEO: Record<string, string> = Object.fromEntries(Object.entries({ "MPEG-2": [100, 101], "H.264": [102, 103, 104, 105, 106], "H.265": [107, 108] }).flatMap(([name, codes]) => codes.map((c) => [`1.2.840.10008.1.2.4.${c}`, name])));
 const BIG_ENDIAN = "1.2.840.10008.1.2.2";
+/** The most frames read from one file. Nothing that fits an upload of 8 MB comes near it, and a file that claims more is refused before any is unpacked. */
+export const MAX_FRAMES = 2000;
+/**
+ * Storage classes whose files give their rescale, window and position frame by frame: the enhanced and the "legacy
+ * converted enhanced" CT, MR and PET, enhanced MR colour, ultrasound volume, enhanced XA and XRF, 3D X-ray and breast
+ * tomosynthesis (identifiers from PS3.6 Annex A). A file of one of these is refused also when those descriptions have
+ * been stripped from it, because its values would then be shown as if they needed no rescale.
+ */
+const ENHANCED = new Set(["2.1", "2.2", "4.1", "4.3", "4.4", "6.2", "12.1.1", "12.2.1", "13.1.1", "13.1.2", "13.1.3", "128.1", "130"].map((c) => `1.2.840.10008.5.1.4.1.1.${c}`));
 export const MAX_SIDE = 4096;
 export const MAX_UNPACKED = 8 * 1024 * 1024; // the same ceiling as one uploaded DICOM file
 
@@ -47,6 +58,8 @@ export interface DicomMeta {
 /** One stored value for each pixel; for a colour image, a Uint8Array of red, green, blue for each pixel in turn. */
 export type Pixels = Uint8Array | Uint16Array | Int16Array;
 const damaged = () => new DicomError("The DICOM file is damaged and could not be read.");
+const apart = () => new DicomError("The frames of this DICOM file could not be told apart. Export it again, uncompressed or with JPEG compression, and upload it.");
+const more = () => new DicomError("This DICOM file holds more pictures than it says it does, so some would be left out. Export it again and upload it.");
 
 /** True when the bytes are a DICOM Part 10 file: 128 bytes of preamble, then "DICM". */
 export const isDicom = (b: Uint8Array) => b.length > 132 && b[128] === 0x44 && b[129] === 0x49 && b[130] === 0x43 && b[131] === 0x4d;
@@ -303,36 +316,43 @@ function ybrToRgb(b: Uint8Array): Uint8Array {
 }
 
 /**
- * The bytes of one packed frame of a clip (PS3.5 A.4). With as many fragments as frames, each fragment is a frame: RLE
- * always stores them so. Otherwise the offset table says at which fragment each frame starts; and where the table is
- * empty, a JPEG frame ends with the fragment that ends on the end-of-image marker.
+ * Which fragments hold each packed frame (PS3.5 A.4): the number of each frame's first fragment, then the number of
+ * fragments. One picture takes them all. With as many fragments as frames, each fragment is a frame: RLE always stores
+ * them so. Otherwise the offset table says at which fragment each frame starts; and where the table is empty, a JPEG
+ * frame ends with the fragment that ends on the end-of-image marker. Worked out once for a file, in one pass.
  */
-function packedFrame(d: dicomParser.DataSet, el: dicomParser.Element, frames: number, frame: number, rle: boolean): Uint8Array {
+function frameStarts(d: dicomParser.DataSet, el: dicomParser.Element, frames: number, rle: boolean): number[] {
   const parts = el.fragments!;
-  let from = frame, to = frame + 1;
-  if (frames === 1) { from = 0; to = parts.length; }
-  else if (parts.length !== frames) {
-    const table = el.basicOffsetTable ?? [];
-    if (rle) throw damaged();
-    let starts: number[];
-    if (table.length) starts = table.map((offset) => parts.findIndex((p) => p.offset === offset));
-    else {
-      const ends = (p: dicomParser.Fragment) => { const b = d.byteArray, e = p.position + p.length; return (b[e - 2] === 0xff && b[e - 1] === 0xd9) || (b[e - 3] === 0xff && b[e - 2] === 0xd9 && b[e - 1] === 0); };
-      starts = [0];
-      for (let i = 0; i < parts.length - 1; i++) if (ends(parts[i])) starts.push(i + 1);
-    }
-    if (starts.length !== frames || starts[0] !== 0 || starts.some((s, i) => i > 0 && s <= starts[i - 1])) throw damaged();
-    from = starts[frame]; to = starts[frame + 1] ?? parts.length;
+  if (rle && parts.length !== frames) throw parts.length > frames ? more() : apart();
+  if (frames === 1) return [0, parts.length];
+  if (parts.length === frames) return Array.from({ length: frames + 1 }, (_, i) => i);
+  const table = el.basicOffsetTable ?? [];
+  let starts: number[];
+  if (table.length) {
+    if (table.length !== frames) throw apart();
+    const at = new Map(parts.map((p, i) => [p.offset, i]));
+    starts = table.map((offset) => at.get(offset) ?? -1);
+  } else {
+    const ends = (p: dicomParser.Fragment) => { const b = d.byteArray, e = p.position + p.length; return (b[e - 2] === 0xff && b[e - 1] === 0xd9) || (b[e - 3] === 0xff && b[e - 2] === 0xd9 && b[e - 1] === 0); };
+    starts = [0];
+    for (let i = 0; i < parts.length - 1 && starts.length <= frames; i++) if (ends(parts[i])) starts.push(i + 1);
   }
-  try { return dicomParser.readEncapsulatedPixelDataFromFragments(d, el, from, to - from); } catch { throw damaged(); }
+  if (starts.length !== frames || starts[0] !== 0 || starts.some((s, i) => i > 0 && s <= starts[i - 1])) throw apart();
+  return [...starts, parts.length];
+}
+
+/** A file opened once: what its header says, and each of its pictures when asked for. */
+export interface OpenDicom {
+  meta: DicomMeta;
+  /** The values of one frame; the first is 0. Throws DicomError for a frame that is not there or cannot be unpacked. */
+  frame(n: number): Pixels;
 }
 
 /**
- * Reads the header and the pixel values of one picture: the only one, or the frame asked for of a clip (`meta.frames`
- * says how many there are; the first is 0). Throws DicomError, with a message a person can act on, for anything it
- * cannot show faithfully.
+ * Reads the header of a file once and checks everything that can be checked without unpacking a picture. Throws
+ * DicomError, with a message a person can act on, for anything it cannot show faithfully.
  */
-export function readDicom(bytes: Uint8Array, frame = 0): { meta: DicomMeta; pixels: Pixels } {
+export function openDicom(bytes: Uint8Array): OpenDicom {
   if (!isDicom(bytes)) throw new DicomError("This is not a DICOM file.");
   let d: dicomParser.DataSet;
   try {
@@ -346,6 +366,7 @@ export function readDicom(bytes: Uint8Array, frame = 0): { meta: DicomMeta; pixe
   const syntax = text("x00020010");
   if (syntax === BIG_ENDIAN) throw new DicomError("This DICOM file is stored in the retired big-endian form. Export the study as Explicit VR Little Endian and upload it again.");
   const packed = !UNCOMPRESSED[syntax], lossyJpeg = !!JPEG_LOSSY[syntax], losslessJpeg = !!JPEG_LOSSLESS[syntax];
+  if (VIDEO[syntax]) throw new DicomError(`This DICOM file is a video (${VIDEO[syntax]}), which this viewer does not read. Export the clip with JPEG compression, not as video, and upload that.`);
   if (packed && syntax !== RLE && !lossyJpeg && !losslessJpeg) throw new DicomError(`This DICOM file is compressed${NOT_READ[syntax] ? ` with ${NOT_READ[syntax]}, which this viewer does not read` : " in a form this viewer does not read"}. Export the study as uncompressed (Explicit VR Little Endian) and upload it again.`);
   const rows = d.uint16("x00280010") ?? 0, columns = d.uint16("x00280011") ?? 0, bitsAllocated = d.uint16("x00280100") ?? 0;
   const samples = d.uint16("x00280002") ?? 1, photometric = text("x00280004");
@@ -353,47 +374,35 @@ export function readDicom(bytes: Uint8Array, frame = 0): { meta: DicomMeta; pixe
   // YBR_FULL_422 (colour at half width) is read only inside a lossy JPEG stream, where the JPEG decoder restores the full width
   const colour = samples === 3 && (photometric === "RGB" || photometric === "YBR_FULL" || (lossyJpeg && photometric === "YBR_FULL_422"));
   if (!colour && (samples !== 1 || !/^MONOCHROME[12]$/.test(photometric))) throw new DicomError(`This DICOM image stores its colours in a way this viewer does not read (${(photometric || "not stated").slice(0, 20)}, ${samples} values a pixel). Export it as RGB or greyscale and upload it again.`);
-  const stated = text("x00280008"), frames = stated === "" ? 1 : /^\d{1,6}$/.test(stated) ? Number(stated) : 0;
-  if (frames < 1) throw damaged();
-  if (!Number.isInteger(frame) || frame < 0 || frame >= frames) throw new DicomError(`The DICOM file has no frame ${frame + 1}: it holds ${frames}.`);
+  // A count that is missing, zero or not a number is read as one picture, as it always was here; the checks below refuse a file that then holds more than it says
+  const stated = text("x00280008"), frames = /^\+?\d+$/.test(stated) && Number(stated) > 0 ? Number(stated) : 1;
+  if (frames > MAX_FRAMES) throw new DicomError(`This DICOM file holds ${stated.replace("+", "")} frames, and this viewer reads up to ${MAX_FRAMES} in one file. Export the clip in shorter parts and upload those.`);
   if (rows < 1 || columns < 1 || rows > MAX_SIDE || columns > MAX_SIDE) throw new DicomError(`The image size is not supported (${columns} × ${rows}).`);
   if (bitsAllocated !== 8 && bitsAllocated !== 16) throw new DicomError(`Images stored with ${bitsAllocated} bits per value are not supported.`);
   if (colour && bitsAllocated !== 8) throw new DicomError("Colour images stored with 16 bits per value are not supported.");
   // An enhanced file gives its rescale, window and position frame by frame, in sequences this reader does not walk. Read by the top-level values alone, it would show wrong numbers.
-  if (d.elements.x52009229 || d.elements.x52009230) throw new DicomError("This is an enhanced DICOM file, which describes its values frame by frame in a way this viewer does not read yet. Export it as classic DICOM files and upload those.");
+  if (d.elements.x52009229 || d.elements.x52009230 || ENHANCED.has(text("x00080016"))) throw new DicomError("This is an enhanced DICOM file, which describes its values frame by frame in a way this viewer does not read yet. Export it as classic DICOM files and upload those.");
   if (lossyJpeg && bitsAllocated !== 8) throw new DicomError("This DICOM file is compressed with 12-bit lossy JPEG, which this viewer does not read. Export the study as uncompressed (Explicit VR Little Endian) and upload it again.");
   const el = d.elements.x7fe00010;
   const count = rows * columns * samples, length = count * (bitsAllocated / 8);
   // A packed file of a few hundred kilobytes can claim a picture of 32 MB. It may unpack to no more than an uncompressed upload may hold.
   if (packed && length > MAX_UNPACKED) throw new DicomError("This packed DICOM image is too large to unpack here (over 8 MB). Export the study uncompressed, or at a smaller size.");
-  if (!el || (packed ? !el.fragments?.length : el.length < frames * length || el.dataOffset + frames * length > bytes.length)) throw new DicomError("The DICOM file has no complete image in it.");
+  // Pixel data in fragments under a syntax that says it is not packed would be read with the fragment headers as pixels
+  if (!el || (packed ? !el.fragments?.length : el.hadUndefinedLength || el.length < frames * length || el.dataOffset + frames * length > bytes.length)) throw new DicomError("The DICOM file has no complete image in it.");
+  if (!packed && el.length > frames * length + 1) throw more(); // one byte may pad the data to an even length
   const uids = { studyInstanceUid: text("x0020000d"), seriesUid: text("x0020000e"), sopInstanceUid: text("x00080018") };
   if (Object.values(uids).some((u) => !/^[0-9.]{3,64}$/.test(u))) throw new DicomError("The DICOM file is missing its study or image identifiers.");
   const signed = !colour && d.uint16("x00280103") === 1;
-  // Copied, so the values are aligned for a 16-bit view whatever offset they had in the file
-  let raw: Uint8Array;
-  if (packed) {
-    const one = packedFrame(d, el, frames, frame, syntax === RLE);
-    raw = syntax === RLE ? decodeRle(one, rows * columns, colour ? 3 : ((bitsAllocated / 8) as 1 | 2)) : lossyJpeg ? decodeLossyJpeg(one, rows, columns, samples, photometric) : decodeLosslessJpeg(one, rows, columns, samples, bitsAllocated, signed, d.uint16("x00280101") ?? bitsAllocated);
-  } else raw = bytes.slice(el.dataOffset + frame * length, el.dataOffset + (frame + 1) * length);
-  if (colour && !lossyJpeg) {
-    // An unpacked file may hold all the reds, then the greens, then the blues (planar configuration 1); a JPEG stream never does
-    if (!packed && d.uint16("x00280006") === 1) {
-      const n = rows * columns, by = new Uint8Array(raw.length);
-      for (let i = 0; i < n; i++) { by[i * 3] = raw[i]; by[i * 3 + 1] = raw[n + i]; by[i * 3 + 2] = raw[2 * n + i]; }
-      raw = by;
-    }
-    if (photometric === "YBR_FULL") raw = ybrToRgb(raw);
-  }
-  const pixels = bitsAllocated === 8 ? raw : signed ? new Int16Array(raw.buffer, raw.byteOffset, raw.length / 2) : new Uint16Array(raw.buffer, raw.byteOffset, raw.length / 2);
+  const starts = packed ? frameStarts(d, el, frames, syntax === RLE) : [];
   const isoDay = (v: string) => (/^\d{8}$/.test(v) && !Number.isNaN(Date.parse(`${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}`)) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : undefined);
   const day = text("x00080020"), spacing = text("x00280030").split("\\").map(Number);
   const studyDate = isoDay(day);
   const width = num(d.string("x00281051"));
-  // The time between two frames of a clip (PS3.3 C.7.6.5): stated in milliseconds, or as frames a second. A file that gives each frame a time of its own states no one speed.
-  const rate = num(d.string("x00180040")) || num(d.string("x00082144")), each = num(d.string("x00181063")) || (rate ? 1000 / rate : 0);
+  // One speed for all the frames is stated only by Frame Time, and not when the file also gives each frame a time of its own, or says its frames
+  // are ordered by something other than that time: the frame increment pointer (PS3.3 C.7.6.5 and C.7.6.6). A rate for display is not a recorded speed.
+  const pointer = d.elements.x00280009, orderedBy = pointer ? Array.from({ length: pointer.length >> 2 }, (_, i) => `${d.uint16("x00280009", 2 * i)},${d.uint16("x00280009", 2 * i + 1)}`) : [];
+  const each = !d.elements.x00181065 && (!pointer || orderedBy.includes(`${0x0018},${0x1063}`)) ? num(d.string("x00181063")) ?? 0 : 0;
   return {
-    pixels,
     meta: {
       ...uids, sopClassUid: text("x00080016"), patientBirthDate: isoDay(text("x00100030")), patientId: text("x00100020"), modality: text("x00080060").toUpperCase(), bodyPart: text("x00180015"), description: text("x00081030") || text("x0008103e"), accessionNumber: text("x00080050"),
       studyDate, instanceNumber: num(d.string("x00200013")), sliceLocation: num(d.string("x00201041")), sliceThickness: num(d.string("x00180050")),
@@ -402,7 +411,40 @@ export function readDicom(bytes: Uint8Array, frame = 0): { meta: DicomMeta; pixe
       slope: num(d.string("x00281053")) || 1, intercept: num(d.string("x00281052")) ?? 0,
       ...(width && width >= 1 ? { windowCenter: num(d.string("x00281050")) ?? 0, windowWidth: width } : {}),
     },
+    frame(n) {
+      if (!Number.isInteger(n) || n < 0 || n >= frames) throw new DicomError(`The DICOM file has no frame ${n + 1}: it holds ${frames}.`);
+      // Copied, so the values are aligned for a 16-bit view whatever offset they had in the file
+      let raw: Uint8Array;
+      if (packed) {
+        let one: Uint8Array;
+        try { one = dicomParser.readEncapsulatedPixelDataFromFragments(d, el, starts[n], starts[n + 1] - starts[n]); } catch { throw damaged(); }
+        raw = syntax === RLE ? decodeRle(one, rows * columns, colour ? 3 : ((bitsAllocated / 8) as 1 | 2)) : lossyJpeg ? decodeLossyJpeg(one, rows, columns, samples, photometric) : decodeLosslessJpeg(one, rows, columns, samples, bitsAllocated, signed, d.uint16("x00280101") ?? bitsAllocated);
+      } else raw = bytes.slice(el.dataOffset + n * length, el.dataOffset + (n + 1) * length);
+      if (colour && !lossyJpeg) {
+        // An unpacked file may hold all the reds, then the greens, then the blues (planar configuration 1); a JPEG stream never does
+        if (!packed && d.uint16("x00280006") === 1) {
+          const count = rows * columns, by = new Uint8Array(raw.length);
+          for (let i = 0; i < count; i++) { by[i * 3] = raw[i]; by[i * 3 + 1] = raw[count + i]; by[i * 3 + 2] = raw[2 * count + i]; }
+          raw = by;
+        }
+        if (photometric === "YBR_FULL") raw = ybrToRgb(raw);
+      }
+      return bitsAllocated === 8 ? raw : signed ? new Int16Array(raw.buffer, raw.byteOffset, raw.length / 2) : new Uint16Array(raw.buffer, raw.byteOffset, raw.length / 2);
+    },
   };
+}
+
+/** One picture of a file, with its header: the only one, or the frame asked for of a clip (`meta.frames` says how many; the first is 0). To read several frames of one file, open it once with `openDicom`. */
+export function readDicom(bytes: Uint8Array, frame = 0): { meta: DicomMeta; pixels: Pixels } {
+  const file = openDicom(bytes);
+  return { meta: file.meta, pixels: file.frame(frame) };
+}
+
+/** The window that takes in both. For a clip with no window of its own it gathers the range of every frame shown so far, so that none is cut off at black or white. */
+export function widerWindow(a: { center: number; width: number } | undefined, b: { center: number; width: number }): { center: number; width: number } {
+  if (!a) return b;
+  const low = Math.min(a.center - a.width / 2, b.center - b.width / 2), high = Math.max(a.center + a.width / 2, b.center + b.width / 2);
+  return { center: (low + high) / 2, width: Math.max(1, high - low) };
 }
 
 /** The window to open with: the one in the file, or the full range of values present. */

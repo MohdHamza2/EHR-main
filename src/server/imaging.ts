@@ -11,7 +11,7 @@ import { appendAudit, audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { imagingDraft } from "@/lib/ai/tasks";
-import { defaultWindow, DicomError, readDicom, windowImage, type DicomMeta } from "@/lib/dicom";
+import { defaultWindow, DicomError, openDicom, readDicom, windowImage, type DicomMeta } from "@/lib/dicom";
 import { imageType } from "@/lib/image";
 import { greyPng } from "@/lib/png";
 import { pastDate } from "./clinical";
@@ -130,23 +130,26 @@ export const MAX_UNPACKED_A_REQUEST = 2 * 1024 ** 3;
 
 /**
  * Reads each file in turn, and lets other requests have a turn between two pictures: unpacking one large packed picture
- * can take about half a second, and a request may hold 200. Every frame of a clip is read before the file is kept, so a
- * clip that is filed can be played to its end. The first file that cannot be read refuses them all.
+ * can take about half a second, and a request may hold 200. A file is opened once, and every frame of a clip is read
+ * before the file is kept, so a clip that is filed can be played to its end. The first file that cannot be read
+ * refuses them all.
  */
 async function readAll(files: Uint8Array[], called: "File" | "Image"): Promise<ParsedDicom[]> {
   const parsed: ParsedDicom[] = [], turn = () => new Promise((next) => setImmediate(next));
   let unpacked = 0;
   for (const [n, bytes] of files.entries()) {
-    let frame = 0;
+    let frame = 0, clip = false;
     try {
-      const { meta } = readDicom(bytes);
+      const file = openDicom(bytes), { meta } = file;
+      clip = meta.frames > 1;
+      // counted from the header, before a single picture of this file is unpacked
       unpacked += meta.frames * meta.rows * meta.columns * (meta.colour ? 3 : meta.bitsAllocated / 8);
-      if (unpacked > MAX_UNPACKED_A_REQUEST) throw new AppError("These files hold more image data than one upload may carry (2 GB once unpacked). Send fewer files at a time.", 400);
-      for (frame = 1; frame < meta.frames; frame++) { await turn(); readDicom(bytes, frame); }
+      if (unpacked > MAX_UNPACKED_A_REQUEST) throw new AppError(`${called} ${n + 1}: with this one, the files hold more image data than one upload may carry (2 GB once unpacked). Send fewer files at a time, or a shorter clip.`, 400);
+      for (; frame < meta.frames; frame++) { if (frame) await turn(); file.frame(frame); }
       parsed.push({ bytes, meta });
     } catch (e) {
       if (e instanceof AppError) throw e;
-      throw new AppError(`${called} ${n + 1}${frame ? `, frame ${frame + 1}` : ""}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
+      throw new AppError(`${called} ${n + 1}${clip ? `, frame ${frame + 1}` : ""}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
     }
     await turn();
   }
@@ -339,9 +342,11 @@ export async function draftImagingReport(actor: Actor, id: string) {
   const ids = (study.images.length <= MAX_IMAGES ? study.images : [0, 0.5, 1].map((f) => study.images[Math.round(f * (study.images.length - 1))])).map((im) => im.id);
   const pick = await db.imagingImage.findMany({ where: { id: { in: ids } }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }], select: STORED }); // only the chosen images are loaded
   for (const im of pick) await assertIntact(actor, study, im); // a changed file is not sent to the model either
+  let clips = 0;
   const pictures = pick.map((im) => {
     if (im.mime !== "application/dicom") return `data:${im.mime};base64,${Buffer.from(im.bytes).toString("base64")}`;
     const { meta, pixels } = (() => { try { return readDicom(new Uint8Array(im.bytes)); } catch (e) { throw new AppError(e instanceof DicomError ? e.message : "An image of this study could not be read.", 400); } })();
+    if (meta.frames > 1) clips++;
     if (meta.colour) return `data:image/png;base64,${greyPng(pixels as Uint8Array, meta.columns, meta.rows, 3).toString("base64")}`;
     const w = defaultWindow(pixels, meta);
     return `data:image/png;base64,${greyPng(windowImage(pixels, meta, w.center, w.width), meta.columns, meta.rows).toString("base64")}`;
@@ -350,5 +355,6 @@ export async function draftImagingReport(actor: Actor, id: string) {
   await audit(actor, { type: "ai", action: "imaging.report.ai-draft", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId, outcome: answer ? "success" : "failure", detail: answer ? `${answer.value.cautions.length} caution(s)` : "model unavailable" });
   if (!answer) return null;
   await db.imagingStudy.update({ where: { id }, data: { aiDrafted: true } });
-  return { ...answer.value, model: answer.model, aiId: answer.id };
+  // The model is shown one picture of a file. The physician who reads its draft must know that it did not see a clip move.
+  return { ...answer.value, cautions: clips ? [...answer.value.cautions, "Only the first frame of each clip was shown to the model: nothing in this draft is about movement or about the later frames."] : answer.value.cautions, model: answer.model, aiId: answer.id };
 }

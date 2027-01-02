@@ -42,8 +42,10 @@ export interface SyntheticDicom {
   frames?: number;
   /** Several packed frames made elsewhere, in place of `frame`. */
   packedFrames?: Uint8Array[];
-  /** Milliseconds between frames, and frames a second: two ways a file states a clip's speed. */
-  frameTime?: number; cineRate?: number;
+  /** Milliseconds between frames; frames a second for display; a time for each frame ("0\\20\\200"); and the tags the file says its frames are ordered by (0x00181063 is the frame time). */
+  frameTime?: number; cineRate?: number; frameTimeVector?: string; orderedBy?: number[];
+  /** Written as the storage class in place of Secondary Capture. */
+  sopClass?: string;
   /** For a packed clip: write the table that says where each frame starts; break each frame into two fragments. */
   offsetTable?: boolean; splitFrames?: boolean;
   /** Mark the file as an enhanced one, whose values are described frame by frame (an empty shared functional groups sequence). */
@@ -155,7 +157,7 @@ function encapsulated(frames: Uint8Array[], table = false, split = false): Uint8
 }
 
 export function writeDicom(s: SyntheticDicom): Uint8Array {
-  const sopClass = "1.2.840.10008.5.1.4.1.1.7"; // Secondary Capture: the honest class for an image no scanner made
+  const sopClass = s.sopClass ?? "1.2.840.10008.5.1.4.1.1.7"; // Secondary Capture: the honest class for an image no scanner made
   const meta = join(([
     [0x00020001, "OB", Uint8Array.from([0, 1])], [0x00020002, "UI", sopClass], [0x00020003, "UI", s.sopUid],
     [0x00020010, "UI", s.transferSyntax ?? "1.2.840.10008.1.2.1"], [0x00020012, "UI", "2.25.329800735698586629295641978511506172918"],
@@ -168,10 +170,10 @@ export function writeDicom(s: SyntheticDicom): Uint8Array {
   const packed = s.packedFrames ?? (s.frame ? [s.frame] : /^1\.2\.840\.10008\.1\.2\.(5|4\.57|4\.70)$/.test(syntax) ? Array.from({ length: count }, (_, k) => pack(s.pixels.subarray(k * each, (k + 1) * each))) : undefined);
   const data = join([...([
     [0x00080016, "UI", sopClass], [0x00080018, "UI", s.sopUid], [0x00080020, "DA", s.studyDate ?? "20260115"], ...optional(0x00080050, "SH", s.accession),
-    [0x00080060, "CS", s.modality ?? "CT"], ...optional(0x00081030, "LO", s.description), ...optional(0x00180040, "IS", s.cineRate), ...optional(0x00181063, "DS", s.frameTime),
+    [0x00080060, "CS", s.modality ?? "CT"], ...optional(0x00081030, "LO", s.description), ...optional(0x00180040, "IS", s.cineRate), ...optional(0x00181063, "DS", s.frameTime), ...optional(0x00181065, "DS", s.frameTimeVector),
     [0x00100010, "PN", s.patientName ?? "SYNTHETIC^PHANTOM"], [0x00100020, "LO", s.patientId], ...optional(0x00100030, "DA", s.birthDate), ...optional(0x00180015, "CS", s.bodyPart),
     [0x0020000d, "UI", s.studyUid], [0x0020000e, "UI", s.seriesUid ?? `${s.studyUid}.1`], ...optional(0x00200013, "IS", s.instanceNumber),
-    [0x00280002, "US", samples], [0x00280004, "CS", s.photometric ?? (s.inverted ? "MONOCHROME1" : "MONOCHROME2")], ...(s.planar === undefined ? [] : [[0x00280006, "US", s.planar] as Element]), ...optional(0x00280008, "IS", s.framesText ?? s.frames), [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
+    [0x00280002, "US", samples], [0x00280004, "CS", s.photometric ?? (s.inverted ? "MONOCHROME1" : "MONOCHROME2")], ...(s.planar === undefined ? [] : [[0x00280006, "US", s.planar] as Element]), ...optional(0x00280008, "IS", s.framesText ?? s.frames), ...(s.orderedBy ? [[0x00280009, "AT", new Uint8Array(new Uint16Array(s.orderedBy.flatMap((t) => [t >>> 16, t & 0xffff])).buffer)] as Element] : []), [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
     [0x00280030, "DS", "0.7\\0.7"], [0x00280100, "US", bits], [0x00280101, "US", stored], [0x00280102, "US", stored - 1], [0x00280103, "US", s.signed ? 1 : 0],
     ...optional(0x00281050, "DS", s.windowCenter), ...optional(0x00281051, "DS", s.windowWidth), [0x00281052, "DS", String(s.intercept ?? 0)], [0x00281053, "DS", String(s.slope ?? 1)],
     ...optional(0x00282110, "CS", s.lossy ? "01" : undefined), ...(s.enhanced ? [[0x52009229, "SQ", new Uint8Array(0)] as Element] : []),
