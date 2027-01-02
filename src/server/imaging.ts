@@ -316,9 +316,10 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
       await tx.imagingImage.createMany({ data: images.map((i) => ({ ...i, studyId: made.id, seal: sealOf(made, i) })) });
       await filed(tx, made.id);
       return made;
-    }, { timeout: 30_000 }).catch((e: { code?: string }) => {
-      // studyInstanceUid is unique in the database: the same new study uploaded twice at the same moment is filed once
-      if (e.code === "P2002") return null;
+    }, { timeout: 30_000 }).catch((e: { code?: string; meta?: { target?: unknown } }) => {
+      // studyInstanceUid is unique in the database: the same new study uploaded twice at the same moment is filed once.
+      // Only that column: the audit entry is written in there too, and a fault of its own is not "being filed by another upload"
+      if (e.code === "P2002" && String(e.meta?.target ?? "").includes("studyInstanceUid")) return null;
       throw e;
     });
   if (!study) {
@@ -438,8 +439,12 @@ export async function removeStudy(actor: Actor, id: string) {
   if (!study) throw notFound("Study not found.");
   await assertChartAccess(actor, study.patientId);
   if (study.status === "REPORTED") throw new AppError("A reported study cannot be removed.", 409);
-  await db.imagingStudy.delete({ where: { id } });
-  await audit(actor, { type: "delete", action: "imaging.remove", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId });
+  await db.$transaction(async (tx) => {
+    // Conditional: a study signed in this instant stays. With its entry or not at all: a removal cannot be repeated to record it
+    const { count } = await tx.imagingStudy.deleteMany({ where: { id, status: "AWAITING_REPORT" } });
+    if (!count) throw new AppError("This study has just been reported or removed, so it was not removed now.", 409);
+    await audit(actor, { type: "delete", action: "imaging.remove", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId }, tx);
+  }, { timeout: 30_000 });
 }
 
 const reportInput = z.object({ findings: z.string().trim().max(6000), impression: z.string().trim().max(2000) });
@@ -453,13 +458,16 @@ export async function saveImagingReport(actor: Actor, id: string, raw: unknown, 
   const study = await db.imagingStudy.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true } });
   if (!study) throw notFound("Study not found.");
   await assertChartAccess(actor, study.patientId);
-  // Conditional write: a signed report is final, even if two people save at once
-  const { count } = await db.imagingStudy.updateMany({
-    where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } },
-    data: { findings: i.findings, impression: i.impression, ...(sign ? { status: "REPORTED", reportedById: actor.id, reportedByName: actor.name, reportedAt: new Date() } : {}) },
+  await db.$transaction(async (tx) => {
+    // Conditional write: a signed report is final, even if two people save at once
+    const { count } = await tx.imagingStudy.updateMany({
+      where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } },
+      data: { findings: i.findings, impression: i.impression, ...(sign ? { status: "REPORTED", reportedById: actor.id, reportedByName: actor.name, reportedAt: new Date() } : {}) },
+    });
+    if (!count) throw new AppError("This study is already reported, or no longer exists.", 409);
+    // with the report or not at all: a signing cannot be repeated to record it
+    await audit(actor, { type: "update", action: sign ? "imaging.report.sign" : "imaging.report.draft", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId }, tx);
   });
-  if (!count) throw new AppError("This study is already reported, or no longer exists.", 409);
-  await audit(actor, { type: "update", action: sign ? "imaging.report.sign" : "imaging.report.draft", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId });
 }
 
 export const visionModel = () => env().AI_VISION_MODEL || null;

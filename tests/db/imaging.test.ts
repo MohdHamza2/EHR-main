@@ -160,9 +160,59 @@ describe("DICOM upload", () => {
     const shot = await uploadStudy(nurse, ramesh.id, xr, [picture]);
     expect(await writtenBy("AuditEvent", "resourceId", shot.id)).toEqual(await writtenBy("ImagingImage", "studyId", shot.id));
 
+    // A draft report the same: written by one transaction with its entry, and not saved when the entry cannot be written
+    const draft = { findings: "Synthetic picture: nothing to find.", impression: "Test object, not a patient." };
+    await expect(saveImagingReport({ ...who["dr.rao"], name: "Rao\u0000" }, shot.id, draft, false)).rejects.toThrow();
+    expect((await db.imagingStudy.findUniqueOrThrow({ where: { id: shot.id }, select: { findings: true } })).findings ?? "").toBe("");
+    await saveImagingReport(who["dr.rao"], shot.id, draft, false);
+    const [saved] = await db.$queryRawUnsafe<{ tx: string }[]>(`SELECT xmin::text AS tx FROM "ImagingStudy" WHERE id = $1`, shot.id);
+    expect(await db.$queryRawUnsafe(`SELECT xmin::text AS tx FROM "AuditEvent" WHERE "resourceId" = $1 AND action = 'imaging.report.draft'`, shot.id)).toEqual([saved]);
+
+    // A removal: not done without its entry, and not done to a study signed in the same instant
+    await expect(removeStudy(unwritable, shot.id)).rejects.toThrow();
+    expect(await db.imagingStudy.count({ where: { id: shot.id } })).toBe(1);
+    let sign!: () => void, held!: () => void;
+    const gate = new Promise<void>((r) => { sign = r; }), holding = new Promise<void>((r) => { held = r; });
+    const signing = db.$transaction(async (tx) => { await tx.imagingStudy.update({ where: { id: shot.id }, data: { status: "REPORTED" } }); held(); await gate; }, { timeout: 20_000 });
+    await holding;
+    const removal = removeStudy(nurse, shot.id).then(() => "removed", (e: { status?: number }) => e.status);
+    await new Promise((r) => setTimeout(r, 500)); // it has read "not reported" and now waits for the row
+    sign();
+    await signing;
+    expect(await removal).toBe(409);
+    expect(await db.imagingStudy.count({ where: { id: shot.id } })).toBe(1);
+
+    // A fault in the audit trail itself (its counter set back) is passed on as it is, not as "being filed by another upload"
+    const counter = `pg_get_serial_sequence('"AuditEvent"', 'seq')`;
+    await db.$executeRawUnsafe(`SELECT setval(${counter}, 1)`);
+    const fault = await uploadDicom(nurse, ramesh.id, {}, phantomStudy(ramesh.mrn, 1, 16, 784).map(file)).then(() => null, (e: { code?: string; status?: number }) => e)
+      .finally(() => db.$executeRawUnsafe(`SELECT setval(${counter}, (SELECT max(seq) FROM "AuditEvent"))`));
+    expect(fault).toMatchObject({ code: "P2002" });
+    expect(fault?.status).toBeUndefined();
+    expect(await db.imagingStudy.count({ where: { studyInstanceUid: "2.25.9000000784" } })).toBe(0);
+
     // and the trail is still one unbroken line
     expect(await verifyAuditChain(who.admin)).toMatchObject({ intact: true });
     await db.imagingStudy.deleteMany({ where: { id: { in: [study.id, shot.id] } } });
+  });
+
+  it("keeps the audit trail one line when several filings and other entries are written at once", async () => {
+    const nurse = who["nurse.priya"], seeds = [790, 791, 792];
+    // The trail's lock is held while they all start, so they are all waiting to write their entry when it is let go
+    let go!: () => void, held!: () => void;
+    const gate = new Promise<void>((r) => { go = r; }), holding = new Promise<void>((r) => { held = r; });
+    const open = db.$transaction(async (tx) => { await tx.$executeRaw`SELECT pg_advisory_xact_lock(7203)`; held(); await gate; }, { timeout: 20_000 });
+    await holding;
+    const filings = seeds.map((seed) => uploadDicom(nurse, ramesh.id, {}, phantomStudy(ramesh.mrn, 1, 16, seed).map(file)));
+    const readings = [listStudies(nurse, ramesh.id), listStudies(who["dr.rao"], asha.id)]; // each writes a plain entry
+    await new Promise((r) => setTimeout(r, 700));
+    expect(await db.imagingStudy.count({ where: { studyInstanceUid: { in: seeds.map((n) => `2.25.${9000000000 + n}`) } } })).toBe(0); // none is on the chart before its entry is written
+    go();
+    await open;
+    expect(await Promise.all(filings)).toEqual(seeds.map(() => expect.objectContaining({ stored: 1, skipped: 0 })));
+    await Promise.all(readings);
+    expect(await verifyAuditChain(who.admin)).toMatchObject({ intact: true });
+    await db.imagingStudy.deleteMany({ where: { studyInstanceUid: { in: seeds.map((n) => `2.25.${9000000000 + n}`) } } });
   });
 
   it("is reported by a physician, after which it is closed to new images and appears in the FHIR export", async () => {
