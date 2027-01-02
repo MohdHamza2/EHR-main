@@ -1218,6 +1218,23 @@ model ImagingImage {
   @@index([studyId])
 }
 
+// A scan file too large for one request arrives in pieces. They are held here, not in the server's memory, until the last
+// has come and the file is joined and filed (filePieces in src/server/imaging.ts). They are removed when the file is
+// filed or refused, and whatever is left is removed six hours after it arrived.
+model ScanUploadPiece {
+  id         String   @id @default(cuid())
+  uploaderId String // the member of staff sending the file
+  patientId  String // whose record it is being sent for
+  uploadId   String // chosen by the browser for one file
+  index      Int
+  bytes      Bytes
+  sizeBytes  Int
+  createdAt  DateTime @default(now())
+
+  @@unique([uploaderId, uploadId, index]) // sending a piece again replaces it
+  @@index([createdAt])
+}
+
 model Immunization {
   id String @id @default(cuid())
 

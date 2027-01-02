@@ -3,13 +3,13 @@ import { AppError } from "@/lib/errors";
 import { inTurn, place } from "@/lib/limit";
 import { LARGE_AT_ONCE, LARGE_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
 
-const mocks = vi.hoisted(() => ({ user: null as Record<string, unknown> | null, uploadDicom: vi.fn(), revalidatePath: vi.fn() }));
+const mocks = vi.hoisted(() => ({ user: null as Record<string, unknown> | null, uploadDicom: vi.fn(), filePieces: vi.fn(), revalidatePath: vi.fn() }));
 // the real rule for who may do what, without the sign-in machinery behind it
 vi.mock("@/lib/auth/session", async () => {
   const { hasPermission } = await import("@/lib/auth/roles");
   return { currentUser: async () => mocks.user, can: (a: { role: never; mustChangePassword?: boolean; mustEnrolTwoFactor?: boolean }, p: never) => !a.mustChangePassword && !a.mustEnrolTwoFactor && hasPermission(a.role, p) };
 });
-vi.mock("@/server/imaging", () => ({ uploadDicom: mocks.uploadDicom }));
+vi.mock("@/server/imaging", () => ({ uploadDicom: mocks.uploadDicom, filePieces: mocks.filePieces }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 import { POST } from "./route";
 
@@ -34,6 +34,7 @@ const large = { "content-length": String(LARGE_DICOM_BYTES) };
 beforeEach(() => {
   mocks.user = nurse;
   mocks.uploadDicom.mockReset().mockResolvedValue({ id: "s1", stored: 2, skipped: 1, studyInstanceUid: "2.25.1" });
+  mocks.filePieces.mockReset().mockResolvedValue({ id: "s1", stored: 1, skipped: 0, studyInstanceUid: "2.25.9" });
   mocks.revalidatePath.mockReset();
 });
 
@@ -119,6 +120,16 @@ describe("POST /api/imaging/upload", () => {
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/patients/p1", "layout");
     await POST(await good()); // no tick and no earlier part
     expect(mocks.uploadDicom.mock.calls[1][2]).toEqual({ confirmed: null, after: undefined });
+  });
+
+  it("has the pieces of a file that came ahead joined and filed, when the form names them in place of files", async () => {
+    const r = await POST(await good({}, { patientId: "p1", confirmed: "on", after: "2.25.9", pieces: "0123456789abcdef01234567", of: "6", size: "20972242" }, []));
+    expect([r.status, await r.json()]).toEqual([200, { stored: 1, skipped: 0, study: "2.25.9" }]);
+    expect(mocks.filePieces.mock.calls).toEqual([[nurse, "p1", { confirmed: "on", after: "2.25.9", upload: "0123456789abcdef01234567", of: "6", size: "20972242" }]]);
+    expect(mocks.uploadDicom).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/patients/p1", "layout");
+    mocks.filePieces.mockRejectedValueOnce(new AppError("Some pieces of this file are no longer held, so it was not filed. Send the file again.", 409));
+    expect(await said(await POST(await good({}, { patientId: "p1", pieces: "0123456789abcdef01234567", of: "6", size: "20972242" }, [])))).toMatchObject({ status: 409, error: expect.stringContaining("no longer held") });
   });
 
   it("refuses a form that names no patient in words, and passes on the service's own refusal, but not the text of an unexpected failure", async () => {

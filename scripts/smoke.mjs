@@ -134,6 +134,9 @@ check("lab technician cannot fetch imaging", (await tech.call("/api/imaging/none
 // Version 1.44: scan files go to their own route, which the proxy does not guard, so it must guard itself
 const sendScan = (s, origin = base) => { const f = new FormData(); f.set("patientId", ramesh); f.append("files", new Blob(["not a scan"]), "x.dcm"); return s.call("/api/imaging/upload", { method: "POST", headers: { origin }, body: f }); };
 check("lab technician cannot upload scan files", (await sendScan(tech)).status === 403);
+// Version 1.45: a large file comes in pieces, to an address of its own. The piece here is not the size it says, so nothing of it is ever kept.
+const sendPiece = (s, origin = base) => s.call(`/api/imaging/upload/piece?patient=${ramesh}&upload=${"0".repeat(24)}&index=0&of=1&size=11`, { method: "POST", headers: { origin }, body: "not a scan" });
+check("lab technician cannot send a piece of a scan file", (await sendPiece(tech)).status === 403);
 check("lab technician cannot open the pharmacy list", !(await tech.text("/pharmacy")).body.includes("have not been handed over"));
 
 // Pharmacy counter: prescriptions to hand over, no charts
@@ -146,6 +149,11 @@ check("pharmacist cannot read a chart or the bench queue", !(await pharm.text(`/
 // New modules, by role
 check("imaging needs a session", (await anon.call("/api/imaging/none")).status === 401);
 check("uploading scan files needs a session", (await sendScan(anon)).status === 401);
+check("a piece of a scan file needs a session", (await sendPiece(anon)).status === 401);
+check("a piece that another site's page sent in a physician's name is refused", (await sendPiece(doc, "https://elsewhere.example")).status === 403);
+const badPiece = await sendPiece(doc);
+check("a piece that is not the size it says is refused with the reason", badPiece.status === 400 && /not the size/.test((await badPiece.json()).error));
+check("the piece address answers nothing but a piece", (await doc.call(`/api/imaging/upload/piece?patient=${ramesh}`)).status === 405);
 check("an upload that another site's page sent in a physician's name is refused", (await sendScan(doc, "https://elsewhere.example")).status === 403);
 const notScan = await sendScan(doc);
 check("a physician's upload of something that is not a scan file is refused with the reason", notScan.status === 400 && (await notScan.json()).error.includes("not a DICOM file"));

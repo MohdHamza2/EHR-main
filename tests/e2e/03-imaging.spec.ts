@@ -344,7 +344,7 @@ test("an image that changed in storage is refused with the reason, in the viewer
   }
 });
 
-test("a clip larger than one form may carry is uploaded whole, filed and played to its last frame; the upload answers only this site's signed-in staff", async ({ browser }) => {
+test("a clip larger than one request is sent in pieces, carries on after a broken connection, and is filed and played to its last frame; the upload answers only this site's signed-in staff", async ({ browser }) => {
   test.setTimeout(180_000); // two uploads of 21 MB, and a view of it
   const nurse = await as(browser, "nurse");
   await openChart(nurse, "Sharma", "imaging");
@@ -355,11 +355,23 @@ test("a clip larger than one form may carry is uploaded whole, filed and played 
   const clip = Buffer.from(writeDicom({ ...study, sopUid: `${uid}.1`, instanceNumber: 1, rows: side, columns: side, frames, pixels, windowCenter: 128, windowWidth: 256, frameTime: 40 }));
   expect(clip.length).toBeGreaterThan(20 * 1024 * 1024); // more than the 16 MB at which a form, or the proxy, would cut it short
 
-  const sent = nurse.waitForRequest((r) => r.url().endsWith("/api/imaging/upload") && r.method() === "POST");
+  // The clip is larger than one part, so it goes in pieces of 4 MB: six of them. The connection breaks at the fourth piece,
+  // every time it is tried. The form gives that piece up and says so; the file stays chosen.
+  const pieces: number[] = [], fourth = /\/api\/imaging\/upload\/piece\?.*index=3/;
+  nurse.on("request", (r) => { const piece = /\/api\/imaging\/upload\/piece\?.*index=(\d+)/.exec(r.url()); if (piece) pieces.push(Number(piece[1])); });
+  await nurse.route(fourth, (route) => route.abort("connectionreset"));
   await nurse.getByLabel("DICOM files of one study").setInputFiles([{ name: "liver-clip.dcm", mimeType: "application/dicom", buffer: clip }]);
   await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
-  expect(Number((await (await sent).allHeaders())["content-length"])).toBeGreaterThan(clip.length);
+  await expect(nurse.getByRole("button", { name: /^Sending piece \d of 6…$/ })).toBeDisabled();
+  await expect(nurse.getByRole("alert").filter({ hasText: "The connection was lost before the server answered." })).toBeVisible({ timeout: 60_000 });
+  expect(pieces).toEqual([0, 1, 2, 3, 3, 3, 3]); // the piece was tried four times, and nothing after it was sent
+  // The connection is back. Pressing the button again sends only what had not arrived, and the file is joined and filed.
+  await nurse.unroute(fourth);
+  const joined = nurse.waitForRequest((r) => r.url().endsWith("/api/imaging/upload") && r.method() === "POST");
+  await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
+  expect(Number((await (await joined).allHeaders())["content-length"])).toBeLessThan(2000); // the request that has them joined carries no file
   await expect(nurse.getByRole("status").filter({ hasText: "stored" })).toHaveText("1 image stored.", { timeout: 60_000 });
+  expect(pieces.slice(7)).toEqual([3, 4, 5]);
 
   // A study is fetched when it comes near the screen. The upload form is at the foot of the page and the new study at its head:
   // until someone scrolls up to it, it has not been fetched.

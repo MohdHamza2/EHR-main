@@ -9,7 +9,7 @@ import { can, currentUser, type Actor } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
 import { inTurn, place } from "@/lib/limit";
 import { LARGE_AT_ONCE, LARGE_DICOM_BYTES, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
-import { uploadDicom } from "@/server/imaging";
+import { filePieces, uploadDicom } from "@/server/imaging";
 
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) => Response.json({ error }, { status, headers: { "Cache-Control": "no-store", ...headers } });
 const tooLarge = () => refuse(413, `One upload may carry ${MAX_DICOM_BYTES / 1024 ** 2} MB of DICOM files. Nothing was stored. Send the study in smaller parts.`);
@@ -53,7 +53,10 @@ async function file(actor: Actor, body: Uint8Array, type: string) {
   try {
     const patientId = form.get("patientId");
     if (typeof patientId !== "string") throw new AppError("That request was not understood.", 400);
-    const r = await uploadDicom(actor, patientId, { confirmed: form.get("confirmed"), after: form.get("after") ?? undefined }, form.getAll("files").filter((f): f is File => typeof f !== "string"));
+    const fields = { confirmed: form.get("confirmed"), after: form.get("after") ?? undefined }, pieces = form.get("pieces");
+    // A file too large for one request came ahead in pieces (see the piece route beside this one): this request has them joined and filed
+    const r = typeof pieces === "string" ? await filePieces(actor, patientId, { ...fields, upload: pieces, of: form.get("of"), size: form.get("size") })
+      : await uploadDicom(actor, patientId, fields, form.getAll("files").filter((f): f is File => typeof f !== "string"));
     revalidatePath(`/patients/${patientId}`, "layout");
     return Response.json({ stored: r.stored, skipped: r.skipped, study: r.studyInstanceUid }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
