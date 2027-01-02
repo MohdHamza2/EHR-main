@@ -14,6 +14,7 @@ import { fhirEverything } from "@/server/fhir";
 import * as portal from "@/server/portal";
 import * as billing from "@/server/billing";
 import * as theatre from "@/server/theatre";
+import { together, withoutAudit } from "./audit-fault";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}". Use a database whose name ends in _test.`);
@@ -802,7 +803,11 @@ describe("the operation note", () => {
     expect((await noteOf(who["nurse.priya"], op)).opNote).not.toHaveProperty("findings");
     expect((await noteOf(fourth, op)).opNote).toMatchObject({ findings: "Indirect sac", bloodLossMl: null });
     // the surgeon carries the draft on and signs it: the signer is its author
+    // no audit entry, no signature: what is signed cannot be signed again to write the entry later
+    expect(await withoutAudit(async () => theatre.saveOperationNote(fourth, op, { ...full, seen: await seen(op) }, true))).toMatchObject({ code: "P2002" });
+    expect(await noteOf(who["nurse.priya"], op)).toMatchObject({ noteState: "DRAFT", opNote: { authorName: who["dr.rao"].name } });
     await theatre.saveOperationNote(fourth, op, { ...full, seen: await seen(op) }, true);
+    await together("OperationNote", "operationId", op, "theatre.note.sign");
     expect(await noteOf(who["nurse.priya"], op)).toMatchObject({ noteState: "SIGNED", opNote: { ...full, bloodLossMl: 40, authorName: fourth.name } });
     expect((await db.auditEvent.findFirstOrThrow({ where: { action: "theatre.note.sign", resourceId: op } })).outcomeDescription).toBe(`draft begun by ${who["dr.rao"].name}`);
     await expect(theatre.saveOperationNote(fourth, op, { ...full, findings: "Something else" }, false), "signed is permanent").rejects.toEqual(status(409));
@@ -953,7 +958,10 @@ describe("the anaesthetic record and the printed operation note", () => {
     await again({ events: "Pressure fell to 70 systolic after the spinal" });
     expect((await of(who["nurse.priya"], open)).recordState).toBe("DRAFT");
     expect((await procedures()).find((r) => r.id === open), "called off with only a draft: nothing is exported").toBeUndefined();
+    expect(await withoutAudit(async () => theatre.saveAnaestheticRecord(fourth, open, { ...given, events: "Pressure fell to 70 systolic after the spinal", seen: await seen(open) }, true)), "no audit entry, no signature").toMatchObject({ code: "P2002" });
+    expect(await of(who["nurse.priya"], open)).toMatchObject({ recordState: "DRAFT", anaesthetic: { authorName: who["dr.rao"].name } });
     await theatre.saveAnaestheticRecord(fourth, open, { ...given, events: "Pressure fell to 70 systolic after the spinal", seen: await seen(open) }, true);
+    await together("AnaestheticRecord", "operationId", open, "theatre.anaesthetic.sign");
     expect(await theatre.operationSheet(who["nurse.priya"], open)).toMatchObject({ status: "CANCELLED", cancelReason: "Blood pressure too high after the spinal", opNote: null, anaesthetic: { drugs: given.drugs, authorName: fourth.name } });
     const gone = (await procedures()).find((r) => r.id === open)!;
     expect(gone).toMatchObject({ status: "not-done", statusReason: { text: "Blood pressure too high after the spinal" }, performedPeriod: { start: expect.any(String), end: expect.any(String) } });

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.45.3 (2 January 2027): a signed note, a medicine handed over and a death record always have their audit entry
+
+The audit entry that says who signed a note, handed over a medicine or decided a step on a death record was written after the change was saved. If that write failed, the change stayed. These steps cannot be repeated, so the entry could never be written afterwards.
+
+### Changed
+
+- **A visit note and its audit entry are saved together or not at all:** saved as a draft, signed straight away, signed later, or discarded.
+- **A medicine handed over the same**, together with the units taken off the shelf.
+- **Each step on a death record the same:** recording a death, asking for a correction, and confirming, refusing or withdrawing a step, with everything a confirmation closes or reopens.
+- **Ending a hospital stay the same**, with the death it records when the patient died on the ward.
+- **The operation note and the anaesthetic record the same**, as a draft and when signed.
+- **Two presses of "Sign" in the same instant sign a visit note once** and leave one entry. Before, both could go through and the trail showed two signatures.
+- **A draft signed in the same instant as its discard stays.** The check and the discard were two steps; a signed note could be deleted between them.
+- A fault in the audit trail itself is reported as it is at the pharmacy counter, where it could have read "already handed over".
+
+### Limits
+
+- These steps now wait their turn for the audit trail inside their own transaction, for up to 30 seconds, while holding the rows they changed. Not measured under load.
+- Elsewhere (prescribing, orders, results, bills, stock, bookings, additions to a signed theatre note, account administration and every read) the entry is still written just after the change.
+- No database table changed and no screen changed.
+
 ## 1.45.2 (2 January 2027): a stored scan always has its audit entry
 
 The audit entry that says who filed a scan was written after the images were saved. If that write failed, the images stayed on the chart, the upload was sent again, and the trail said "already on file" without saying who stored them.

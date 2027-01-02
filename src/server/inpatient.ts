@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { mustBeIds, textId } from "@/lib/bound";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, WITH_AUDIT } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { news2, observationsOverdue, stayDays } from "@/lib/clinical/scores";
@@ -217,7 +217,7 @@ export async function discharge(actor: Actor, id: string, raw: unknown) {
   // the field gives whole minutes, so the stay's start is taken to the minute too; a day that does not exist is not rolled into the next month
   if (Number.isNaN(diedAt.getTime()) || diedAt > now || diedAt.getTime() < Math.floor(stay.admittedAt.getTime() / 60_000) * 60_000 || (i.disposition === "DIED" && i.diedAt && dayOf(diedAt) !== i.diedAt.slice(0, 10))) throw new AppError("The time of death has to be during this stay, and not in the future.", 400);
   // One step, and only if the patient is still in the bed we read: a move in between must not leave the wrong bed marked for cleaning
-  const { count, death } = await db.$transaction(async (tx) => {
+  const count = await db.$transaction(async (tx) => {
     const ended = await tx.admission.updateMany({
       where: { id, status: "ADMITTED", openBedKey: stay.bedId },
       data: { status: "DISCHARGED", openPatientKey: null, openBedKey: null, dischargedAt: new Date(), dischargedByName: actor.name, disposition: i.disposition, dischargeSummary: i.dischargeSummary, followUp: i.followUp, summaryAiDrafted: i.aiDrafted },
@@ -225,11 +225,12 @@ export async function discharge(actor: Actor, id: string, raw: unknown) {
     if (ended.count) await tx.bed.update({ where: { id: stay.bedId }, data: { status: "CLEANING" } });
     // reminders, messages and the recall list stop for this patient now; the portal account and booked visits wait for a second person to confirm
     const death = ended.count && i.disposition === "DIED" ? await reportWardDeath(tx, actor, stay.patientId, diedAt) : null;
-    return { count: ended.count, death };
-  });
+    // written with the discharge: a stay that has ended cannot be ended again to write its entries later
+    if (ended.count) await audit(actor, { type: "update", action: "inpatient.discharge", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: `${i.disposition}${i.aiDrafted ? ", summary started from an AI draft" : ""}` }, tx);
+    if (death) await audit(actor, { type: "create", action: "death.record", resourceType: "DeathRecord", resourceId: death.id, patientId: stay.patientId, detail: `died ${dayOf(diedAt)}, from the hospital stay; waiting for a second person` }, tx);
+    return ended.count;
+  }, WITH_AUDIT);
   if (!count) throw new AppError("This stay changed while you were working. Reload and try again.", 409);
-  await audit(actor, { type: "update", action: "inpatient.discharge", resourceType: "Admission", resourceId: id, patientId: stay.patientId, detail: `${i.disposition}${i.aiDrafted ? ", summary started from an AI draft" : ""}` });
-  if (death) await audit(actor, { type: "create", action: "death.record", resourceType: "DeathRecord", resourceId: death.id, patientId: stay.patientId, detail: `died ${dayOf(diedAt)}, from the hospital stay; waiting for a second person` });
 }
 
 /**
