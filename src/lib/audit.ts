@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { mac } from "@/lib/crypto";
 import type { Actor } from "@/lib/auth/session";
@@ -52,15 +53,23 @@ export function checkChain(rows: (Chained & { seq: number; hash: string | null; 
   return null;
 }
 
-/** Append one entry to the chain. One writer at a time, so the chain stays a single line. */
-export async function appendAudit(data: Omit<Chained, "id" | "occurredAt">): Promise<void> {
+/**
+ * Append one entry to the chain. One writer at a time, so the chain stays a single line.
+ * Given `within`, the entry is written in that transaction: it and the change it records are saved together or not at
+ * all. Call it last there, with nothing slow after it: the lock is held until that transaction ends, and every other
+ * audit write waits for it. Never follow it with a plain audit() in the same transaction: that one would wait for this
+ * one's lock. The transaction must be READ COMMITTED (the default): under a stricter level the last entry would be read
+ * from before the wait for the lock, and the chain could fork.
+ */
+export async function appendAudit(data: Omit<Chained, "id" | "occurredAt">, within?: Prisma.TransactionClient): Promise<void> {
   const row = { ...data, id: randomUUID(), occurredAt: new Date() };
-  await db.$transaction(async (tx) => {
+  const write = async (tx: Prisma.TransactionClient) => {
     // shortcut: a database-wide lock serialises audit writes, fine for one clinic; partition the chain if writes queue up
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(7203)`;
     const last = await tx.auditEvent.findFirst({ orderBy: { seq: "desc" }, select: { hash: true } });
     await tx.auditEvent.create({ data: { ...row, prevHash: last?.hash ?? null, hash: auditDigest(last?.hash ?? null, row) } });
-  });
+  };
+  await (within ? write(within) : db.$transaction(write));
 }
 
 async function requestMeta() {
@@ -75,8 +84,9 @@ async function requestMeta() {
 /**
  * Append to the audit trail. Awaited and allowed to throw: if we cannot record an access to
  * patient data, the access itself must fail (HIPAA 164.312(b) audit controls).
+ * `within`: write it in the caller's transaction, as its last step (see appendAudit).
  */
-export async function audit(actor: Actor, e: AuditEntry): Promise<void> {
+export async function audit(actor: Actor, e: AuditEntry, within?: Prisma.TransactionClient): Promise<void> {
   await appendAudit({
     type: e.type,
     action: e.action,
@@ -89,5 +99,5 @@ export async function audit(actor: Actor, e: AuditEntry): Promise<void> {
     outcome: e.outcome ?? "success",
     outcomeDescription: e.detail?.slice(0, 500),
     ...(await requestMeta()),
-  });
+  }, within);
 }

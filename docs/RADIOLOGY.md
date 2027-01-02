@@ -47,7 +47,7 @@ Since 1.42 every stored image, scan file or picture, carries a keyed fingerprint
 
 ## Audit
 
-Filing, opening a study, looking at its images (one entry per person per study per 10 minutes), signing a report and removing a study filed by mistake are all written to the audit log, and the patient sees them in "Who has seen my record".
+Since 1.45.2 filing, saving or signing a report, and removing a study are saved in one database transaction with their audit entry: both or neither. Filing, opening a study, looking at its images (one entry per person per study per 10 minutes), signing a report and removing a study filed by mistake are all written to the audit log, and the patient sees them in "Who has seen my record".
 
 ## AI draft reports (experimental)
 
