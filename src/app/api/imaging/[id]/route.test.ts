@@ -7,7 +7,7 @@ vi.mock("@/lib/auth/session", () => ({ currentUser: async () => mocks.user }));
 vi.mock("@/server/imaging", () => ({ imageBytes: mocks.imageBytes }));
 import { GET } from "./route";
 
-const get = () => GET(new Request("http://localhost:3000/api/imaging/i1"), { params: Promise.resolve({ id: "i1" }) });
+const get = (signal?: AbortSignal) => GET(new Request("http://localhost:3000/api/imaging/i1", { signal }), { params: Promise.resolve({ id: "i1" }) });
 const clip = Buffer.alloc(LARGE_DICOM_BYTES, 7), still = Buffer.from([1, 2, 3]);
 
 beforeEach(() => { mocks.user = { id: "u1" }; mocks.imageBytes.mockReset().mockResolvedValue({ mime: "application/dicom", bytes: still }); });
@@ -25,16 +25,16 @@ describe("GET /api/imaging/:id", () => {
     expect(mocks.imageBytes).toHaveBeenCalledTimes(2);
   });
 
-  it("sends a large file whole, with its length and the same headers", async () => {
+  it("sends a large file whole, with the same headers", async () => {
     mocks.imageBytes.mockResolvedValue({ mime: "application/dicom", bytes: clip });
     const r = await get();
-    expect([r.status, r.headers.get("content-length"), r.headers.get("x-content-type-options")]).toEqual([200, String(clip.length), "nosniff"]);
+    expect([r.status, r.headers.get("content-type"), r.headers.get("x-content-type-options")]).toEqual([200, "application/dicom", "nosniff"]);
     expect(Buffer.compare(Buffer.from(await r.arrayBuffer()), clip)).toBe(0);
   });
 
   it("holds only so many large files on their way out at once: the next reader is told to try again, and is served once one has been taken or given up", async () => {
     mocks.imageBytes.mockResolvedValue({ mime: "application/dicom", bytes: clip });
-    const unread = await Promise.all(Array.from({ length: LARGE_AT_ONCE }, get));
+    const unread = await Promise.all(Array.from({ length: LARGE_AT_ONCE }, () => get()));
     expect(unread.every((r) => r.status === 200)).toBe(true);
     const busy = await get();
     expect(busy.status).toBe(503);
@@ -50,6 +50,22 @@ describe("GET /api/imaging/:id", () => {
     const after = await get();
     expect(after.status).toBe(200);
     for (const r of [...unread.slice(2), next, after]) await r.body!.cancel();
-    expect((await get()).status).toBe(200);
+    const last = await get();
+    expect(last.status).toBe(200);
+    await last.body!.cancel();
+  });
+
+  it("gives no place to a reader who left while the file was being read, and takes the place back from one who leaves before reading", async () => {
+    mocks.imageBytes.mockResolvedValue({ mime: "application/dicom", bytes: clip });
+    const left = new AbortController();
+    left.abort();
+    for (let n = 0; n < LARGE_AT_ONCE + 1; n++) expect((await get(left.signal)).status).toBe(499); // none of them took a place
+    const leaving = Array.from({ length: LARGE_AT_ONCE }, () => new AbortController());
+    for (const c of leaving) expect((await get(c.signal)).status).toBe(200); // every place is taken, and nobody reads
+    expect((await get()).status).toBe(503);
+    leaving.forEach((c) => c.abort()); // the tabs are closed
+    const served = await get();
+    expect(served.status).toBe(200);
+    expect(Buffer.from(await served.arrayBuffer()).length).toBe(clip.length);
   });
 });

@@ -89,7 +89,7 @@ test("a colour picture stored as lossy JPEG and a slice packed with JPEG Lossles
 
   // a form that is still not read is refused by name, and nothing is stored
   await upload([writeDicom({ ...study, sopUid: `${uid}.1.9`, rows: 2, columns: 2, pixels: new Uint16Array(4), transferSyntax: "1.2.840.10008.1.2.4.90" })]);
-  await expect(nurse.getByRole("alert").filter({ hasText: "File 1: This DICOM file is compressed with JPEG 2000, which this viewer does not read." })).toBeVisible();
+  await expect(nurse.getByRole("alert").filter({ hasText: "image-1.dcm: This DICOM file is compressed with JPEG 2000, which this viewer does not read." })).toBeVisible();
   await expect(nurse.getByRole("img", { name: /Ultrasound of ABDOMEN/ })).toHaveCount(0);
 
   // 32 pixels square in four stripes of 8: red, green, blue, white, stored the way ultrasound machines store colour (luminance and two colour differences)
@@ -155,7 +155,7 @@ test("a clip is filed as one image, stepped through frame by frame and played, a
   // a clip whose last frame is damaged is refused whole, with the frame named
   const packed = flatJpeg([[0], [255], [100], [201]], 2);
   await upload([writeDicom({ ...study, sopUid: `${uid}.1.9`, rows: 16, columns: 16, pixels: new Uint8Array(0), transferSyntax: "1.2.840.10008.1.2.4.50", frames: 2, packedFrames: [packed, packed.slice(0, -4)] })]);
-  await expect(nurse.getByRole("alert").filter({ hasText: "File 1, frame 2: The JPEG data in this DICOM file is damaged" })).toBeVisible();
+  await expect(nurse.getByRole("alert").filter({ hasText: "clip-1.dcm, frame 2: The JPEG data in this DICOM file is damaged" })).toBeVisible();
   await expect(nurse.getByRole("img", { name: /Ultrasound of HEART/ })).toHaveCount(0);
 
   await upload([grey, colour, fast, dark]);
@@ -322,6 +322,11 @@ test("an image that changed in storage is refused with the reason, in the viewer
     await expect(knee.getByRole("alert")).toHaveCount(0);
     await knee.getByRole("button", { name: "Next" }).click();
     await expect(knee.getByRole("alert")).toHaveText(refusal);
+    // "Try again" asks the server again, which refuses again: nothing is remembered from the first answer
+    const asked = nurse.waitForResponse((r) => /\/api\/imaging\/[^/]+$/.test(r.url()) && r.status() === 409);
+    await knee.getByRole("button", { name: "Try again" }).click();
+    await asked;
+    await expect(knee.getByRole("alert")).toHaveText(refusal);
     await expect(knee.getByText(/64 × 64 pixels/)).toHaveCount(0);
     expect(await knee.getByRole("img", { name: "MRI of KNEE, image 2 of 2" }).evaluate((c: HTMLCanvasElement) => { const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data; return d.every((v) => v === 0); })).toBe(true);
     // the changed picture gives its reason in the picture's place, and the other picture is still there
@@ -358,9 +363,9 @@ test("a clip larger than one form may carry is uploaded whole, filed and played 
 
   // A study is fetched when it comes near the screen. The upload form is at the foot of the page and the new study at its head:
   // until someone scrolls up to it, it has not been fetched.
-  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, loading" })).toBeVisible();
+  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, not loaded yet" })).toBeVisible();
   await nurse.waitForTimeout(1500);
-  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, loading" })).toBeVisible();
+  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, not loaded yet" })).toBeVisible();
   await nurse.getByRole("heading", { name: "Ultrasound: LIVER" }).scrollIntoViewIfNeeded();
   const canvas = nurse.getByRole("img", { name: /^Ultrasound of LIVER, image 1 of 1, frame 1 of 80$/ });
   await expect(canvas).toBeVisible({ timeout: 30_000 });

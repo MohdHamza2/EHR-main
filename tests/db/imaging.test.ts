@@ -358,7 +358,7 @@ describe("a large file: a clip of more than the 16 MB one form may carry", () =>
   // every query for an image that asks for the file itself: that is what must not happen too early, or for the wrong person
   const fileReads = () => {
     const spies = [vi.spyOn(db.imagingImage, "findUnique"), vi.spyOn(db.imagingImage, "findFirst"), vi.spyOn(db.imagingImage, "findMany")];
-    return { count: () => spies.flatMap((s) => s.mock.calls).filter(([q]) => (q as { select?: { bytes?: boolean } } | undefined)?.select?.bytes).length, restore: () => spies.forEach((s) => s.mockRestore()) };
+    return { count: () => spies.flatMap((s) => s.mock.calls).filter(([q]) => { const select = (q as { select?: { bytes?: boolean } } | undefined)?.select; return !select || select.bytes; }).length, restore: () => spies.forEach((s) => s.mockRestore()) };
   };
 
   it("waits its turn to be read from the database, while a small file is served at once", async () => {

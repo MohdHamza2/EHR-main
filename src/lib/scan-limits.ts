@@ -51,23 +51,25 @@ export type UploadResult = { ok?: true; message?: string; error?: string; refres
  * `post` sends one part: the files at those places in the selection, and the study the parts before it were filed in,
  * so that the server can refuse a file of another study. Nothing is sent when the selection could not be filed whole
  * anyway: no files, more files than a study holds, or a file that is too large. When a later part is refused, the
- * parts before it have been filed: the message says so, and what to do if they should not have been.
+ * parts before it have been filed: the message says so, and what to do if they should not have been. When no answer
+ * came, or one that cannot be trusted, the part may have been filed all the same, and the message says that it is
+ * not known. A refusal that counts the files ("File 3") names the file as it was chosen instead.
  */
 export async function sendInParts(files: { name: string; size: number }[], post: (part: number[], after: string) => Promise<PartAnswer>, onPart: (n: number, of: number) => void = () => {}): Promise<UploadResult> {
   if (!files.length) return { error: "Choose the DICOM files of one study.", refresh: false };
   if (files.length > MAX_DICOM_INSTANCES) return { error: `You chose ${files.length} files, and a study can hold ${MAX_DICOM_INSTANCES} here. Nothing was sent. Choose the key series.`, refresh: false };
   const big = files.find((f) => f.size > MAX_DICOM_BYTES);
-  if (big) return { error: `${big.name} is ${mb(big.size)}, and a DICOM file may be ${mb(MAX_DICOM_BYTES)} at most. Nothing was sent. Export the clip in shorter parts and upload those.`, refresh: false };
+  if (big) return { error: `${big.name} is ${mb(big.size)}, and a DICOM file may be ${mb(MAX_DICOM_BYTES)} at most. Nothing was sent. If it is a clip, export it in shorter parts and upload those.`, refresh: false };
 
   const parts = uploadParts(files.map((f) => f.size));
   let stored = 0, skipped = 0, study = "", sent = 0;
   const filed = () => `${stored} image${stored === 1 ? "" : "s"} stored${skipped ? `, ${skipped} already on file` : ""}`;
-  const stopped = (why: string, refresh: boolean): UploadResult => {
+  const stopped = (why: string, refresh: boolean, known = true): UploadResult => {
     if (!sent) return { error: why, refresh: false };
     const after = parts.length - sent - 1, s = (n: number) => (n === 1 ? "part" : `${n} parts`), were = (n: number) => (n === 1 ? "was" : "were");
     return {
       // the server's "nothing was stored" is about the part it was sent
-      error: `Part ${sent + 1} of ${parts.length} was not filed: ${why.replace("Nothing was stored.", "Nothing from this part was stored.")} The ${s(sent)} before it ${were(sent)} filed (${filed()})${after ? `, and the ${s(after)} after it ${were(after)} not sent` : ""}. If the images already filed are not this patient's, remove the study below.`,
+      error: `${known ? `Part ${sent + 1} of ${parts.length} was not filed` : `It is not known whether part ${sent + 1} of ${parts.length} was filed`}: ${why.replace("Nothing was stored.", "Nothing from this part was stored.")} The ${s(sent)} before it ${were(sent)} filed (${filed()})${after ? `, and the ${s(after)} after it ${were(after)} not sent` : ""}. If the images already filed are not this patient's, ${refresh ? "remove that study from the list above" : "reload this page and remove that study"}.`,
       refresh,
     };
   };
@@ -78,7 +80,7 @@ export async function sendInParts(files: { name: string; size: number }[], post:
       r = await post(part, study);
     } catch {
       // the page is not fetched again: with no connection that would put the browser's own error in its place
-      return stopped("The connection was lost before the server answered. Check the connection and send the same files again: images already on file are not stored twice.", false);
+      return stopped("The connection was lost before the server answered. Check the connection and send the same files again: images already on file are not stored twice.", false, false);
     }
     if (r.status !== 200 || typeof r.answer?.stored !== "number") {
       const said = r.answer?.error;
@@ -86,8 +88,9 @@ export async function sendInParts(files: { name: string; size: number }[], post:
         : said && (r.status < 500 || r.status === 503) ? said
         : r.status === 413 ? "An upload of this size was refused on its way to the server. Ask the administrator what size the network in front of the server allows."
         : "Something went wrong on the server. Try again: images already on file are not stored twice.";
-      // the server counts the files of the part it was sent; the person counts the files they chose
-      return stopped(parts.length > 1 ? why.replace(/^File (\d+)(?=[,:])/, (all, n) => files[part[Number(n) - 1]]?.name ?? all) : why, r.status !== 401);
+      // the server counts the files of the part it was sent; the person knows them by name.
+      // Only a refusal (4xx, or the server's own "busy") says that the part was not filed.
+      return stopped(why.replace(/^File (\d+)(?=[,:])/, (all, n) => files[part[Number(n) - 1]]?.name ?? all), r.status !== 401, (r.status >= 400 && r.status < 500) || (r.status === 503 && !!said));
     }
     stored += r.answer.stored;
     skipped += r.answer.skipped ?? 0;

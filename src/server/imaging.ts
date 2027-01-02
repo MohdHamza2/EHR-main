@@ -24,7 +24,7 @@ export const MODALITIES = { XR: "X-ray", CT: "CT", MR: "MRI", US: "Ultrasound", 
 export const MAX_IMAGES = 3;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-const fileTooLarge = () => new AppError(`Each DICOM file must be ${MAX_DICOM_BYTES / 1024 ** 2} MB or smaller. Nothing was stored. Export a longer clip in parts.`, 400);
+const fileTooLarge = () => new AppError(`Each DICOM file must be ${MAX_DICOM_BYTES / 1024 ** 2} MB or smaller. Nothing was stored. If it is a clip, export it in shorter parts.`, 400);
 const DICOM_MODALITY: Record<string, keyof typeof MODALITIES> = { CR: "XR", DX: "XR", XR: "XR", RF: "XR", MG: "XR", CT: "CT", MR: "MR", US: "US" };
 
 /**

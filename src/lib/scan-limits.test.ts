@@ -48,7 +48,7 @@ describe("a selection of files is sent part by part, and what came of it is said
     expect(await sendInParts([], post)).toEqual({ error: "Choose the DICOM files of one study.", refresh: false });
     const many = Array.from({ length: MAX_DICOM_INSTANCES + 1 }, (_, n) => file(`${n}.dcm`, 1));
     expect(await sendInParts(many, post)).toEqual({ error: "You chose 201 files, and a study can hold 200 here. Nothing was sent. Choose the key series.", refresh: false });
-    expect(await sendInParts([file("a.dcm", 1), { name: "long-clip.dcm", size: 70 * MB }], post)).toEqual({ error: "long-clip.dcm is 70 MB, and a DICOM file may be 64 MB at most. Nothing was sent. Export the clip in shorter parts and upload those.", refresh: false });
+    expect(await sendInParts([file("a.dcm", 1), { name: "long-clip.dcm", size: 70 * MB }], post)).toEqual({ error: "long-clip.dcm is 70 MB, and a DICOM file may be 64 MB at most. Nothing was sent. If it is a clip, export it in shorter parts and upload those.", refresh: false });
     expect(post).not.toHaveBeenCalled();
     expect((await sendInParts(many.slice(1), vi.fn(async () => ok(200)))).ok).toBe(true); // 200 files are allowed
     expect((await sendInParts([{ name: "at-the-limit.dcm", size: MAX_DICOM_BYTES }], vi.fn(async () => ok(1)))).ok).toBe(true);
@@ -60,8 +60,10 @@ describe("a selection of files is sent part by part, and what came of it is said
     expect(post.mock.calls).toEqual([[[0, 1], ""]]);
     expect(parts).toEqual(["1/1"]);
     expect(await sendInParts([file("a.dcm", 1)], async () => ok(1))).toMatchObject({ message: "1 image stored." });
-    // refused: the server's reason as it is, "File 2" and all, and the page is left alone
-    expect(await sendInParts(three.slice(0, 2), async () => no(400, "File 2: This is not a DICOM file. Nothing was stored."))).toEqual({ error: "File 2: This is not a DICOM file. Nothing was stored.", refresh: false });
+    // refused: the server's reason, with the file it counted named as it was chosen, and the page is left alone
+    expect(await sendInParts(three.slice(0, 2), async () => no(400, "File 2: This is not a DICOM file. Nothing was stored."))).toEqual({ error: "b.dcm: This is not a DICOM file. Nothing was stored.", refresh: false });
+    expect((await sendInParts(three.slice(0, 2), async () => no(400, "File 9: This is not a DICOM file."))).error).toBe("File 9: This is not a DICOM file."); // a number it cannot place is left as it is
+    expect((await sendInParts(three.slice(0, 2), async () => no(400, "Files 2 and 3 differ."))).error).toBe("Files 2 and 3 differ.");
   });
 
   it("sends the parts in order, adds up what was stored, and tells each later part which study the earlier ones were filed in", async () => {
@@ -75,22 +77,23 @@ describe("a selection of files is sent part by part, and what came of it is said
     const four = [...three, file("d.dcm", 60)]; // three parts
     const post = vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(no(400, "File 1, frame 3: The picture is cut short. Nothing was stored."));
     expect(await sendInParts(four, post)).toEqual({
-      error: "Part 2 of 3 was not filed: c.dcm, frame 3: The picture is cut short. Nothing from this part was stored. The part before it was filed (2 images stored), and the part after it was not sent. If the images already filed are not this patient's, remove the study below.",
+      error: "Part 2 of 3 was not filed: c.dcm, frame 3: The picture is cut short. Nothing from this part was stored. The part before it was filed (2 images stored), and the part after it was not sent. If the images already filed are not this patient's, remove that study from the list above.",
       refresh: true,
     });
     expect(post).toHaveBeenCalledTimes(2);
     const last = vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(ok(1)).mockResolvedValueOnce(no(400, "These files carry a different patient number from this record (SH1). Nothing was stored. Check you have the right patient."));
-    expect((await sendInParts(four, last)).error).toBe("Part 3 of 3 was not filed: These files carry a different patient number from this record (SH1). Nothing from this part was stored. Check you have the right patient. The 2 parts before it were filed (3 images stored). If the images already filed are not this patient's, remove the study below.");
+    expect((await sendInParts(four, last)).error).toBe("Part 3 of 3 was not filed: These files carry a different patient number from this record (SH1). Nothing from this part was stored. Check you have the right patient. The 2 parts before it were filed (3 images stored). If the images already filed are not this patient's, remove that study from the list above.");
   });
 
-  it("says in its own words what a lost connection, an ended session, a refusal on the way and a failure on the server mean, and fetches the page again only when that can help", async () => {
+  it("says in its own words what a lost connection, an ended session, a refusal on the way and a failure on the server mean, says so when it is not known whether a part was filed, and fetches the page again only when that can help", async () => {
     const lost = "The connection was lost before the server answered. Check the connection and send the same files again: images already on file are not stored twice.";
     expect(await sendInParts(three.slice(0, 1), async () => { throw new TypeError("Failed to fetch"); })).toEqual({ error: lost, refresh: false });
     const later = await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockRejectedValueOnce(new TypeError("Failed to fetch")));
-    expect(later).toMatchObject({ refresh: false, error: expect.stringContaining(`Part 2 of 2 was not filed: ${lost} The part before it was filed (2 images stored).`) });
+    // no answer came: the part may have been filed all the same, and the page, not fetched again, does not show the study
+    expect(later).toEqual({ refresh: false, error: `It is not known whether part 2 of 2 was filed: ${lost} The part before it was filed (2 images stored). If the images already filed are not this patient's, reload this page and remove that study.` });
     // signed out: the page would only turn into the sign-in page and take the message with it
     const out = await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(no(401, "Your session has ended. Please sign in again.")));
-    expect(out).toMatchObject({ refresh: false, error: expect.stringContaining("Your session has ended. Sign in again, then send the files again") });
+    expect(out).toMatchObject({ refresh: false, error: expect.stringMatching(/^Part 2 of 2 was not filed: Your session has ended\. Sign in again, then send the files again.* reload this page and remove that study\.$/) });
     expect(await sendInParts(three.slice(0, 1), async () => no(413))).toMatchObject({ refresh: false, error: expect.stringContaining("refused on its way to the server") });
     expect((await sendInParts(three.slice(0, 1), async () => no(413, "One upload may carry 64 MB of DICOM files."))).error).toBe("One upload may carry 64 MB of DICOM files.");
     expect((await sendInParts(three.slice(0, 1), async () => no(503, "The server is taking in other large uploads just now."))).error).toBe("The server is taking in other large uploads just now.");
@@ -98,7 +101,14 @@ describe("a selection of files is sent part by part, and what came of it is said
     expect((await sendInParts(three.slice(0, 1), async () => no(500, "Server error"))).error).toBe(broke);
     expect((await sendInParts(three.slice(0, 1), async () => no(502))).error).toBe(broke);
     expect((await sendInParts(three.slice(0, 1), async () => ({ status: 200, answer: null }))).error).toBe(broke); // an answer that is not the server's
-    expect((await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(no(500, "Server error")))).refresh).toBe(true);
+    // after an earlier part: a failure, an answer from something in between, or one that cannot be read leaves it unknown; a refusal does not
+    const unknown = /^It is not known whether part 2 of 2 was filed: Something went wrong on the server\..* remove that study from the list above\.$/;
+    for (const answer of [no(500, "Server error"), no(502), no(503), no(504, "Gateway Time-out"), { status: 200, answer: null }]) {
+      expect(await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(answer))).toEqual({ refresh: true, error: expect.stringMatching(unknown) });
+    }
+    for (const answer of [no(400, "These files belong to another study."), no(413), no(404), no(503, "The server is taking in other large uploads just now.")]) {
+      expect((await sendInParts(three, vi.fn().mockResolvedValueOnce(ok(2)).mockResolvedValueOnce(answer))).error).toMatch(/^Part 2 of 2 was not filed: /);
+    }
   });
 });
 

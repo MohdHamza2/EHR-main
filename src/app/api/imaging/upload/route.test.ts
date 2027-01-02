@@ -101,6 +101,11 @@ describe("POST /api/imaging/upload", () => {
     expect(mocks.uploadDicom).toHaveBeenCalledTimes(1);
     expect(await said(await POST(await good({}, { patientId: "p1" }, names(MAX_DICOM_INSTANCES + 20))))).toMatchObject({ status: 400, error: expect.stringContaining("could not be read") });
     expect(mocks.uploadDicom).toHaveBeenCalledTimes(1);
+    // a content type that names one boundary to the count and another to the reader: the form is read with the one that was counted
+    const f = await form({ patientId: "p1" }, names(MAX_DICOM_INSTANCES + 20)), real = /boundary=(.+)$/.exec(f.type)![1];
+    const two = await POST(request({ ...here, "content-type": `multipart/form-data; x="; boundary=aaa"; boundary=${real}`, "content-length": String(f.bytes.length) }, f.stream()));
+    expect(two.status).toBe(400);
+    expect(mocks.uploadDicom).toHaveBeenCalledTimes(1);
   });
 
   it("hands the files to the service as the signed-in person, and answers with what was filed", async () => {

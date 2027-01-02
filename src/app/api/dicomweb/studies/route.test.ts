@@ -31,7 +31,8 @@ describe("POST /api/dicomweb/studies", () => {
     const r = await send("100", new ReadableStream<Uint8Array>({ pull(c) { sent++; c.enqueue(megabyte); } })); // it says it is small and is not
     expect(r.status).toBe(413);
     expect(sent).toBeLessThan(MAX_UPLOAD_BYTES / megabyte.length + 40);
-    expect((await send("100", new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("reset")); } }))).status).toBe(400); // one that breaks off
+    const broken = await send("100", new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("reset")); } })); // one that breaks off
+    expect([broken.status, (await broken.json()).error]).toEqual([400, "The request was cut off before it had all arrived. Nothing was stored."]);
     expect(mocks.receiveDicom).toHaveBeenCalledTimes(1);
   });
 
@@ -40,6 +41,7 @@ describe("POST /api/dicomweb/studies", () => {
     const held = inTurn("scan-in", () => new Promise<void>((r) => { release = r; }));
     const large = send(String(LARGE_DICOM_BYTES)), unstated = send(null), unclear = send("lots");
     expect((await send(String(LARGE_DICOM_BYTES - 1))).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 20)); // long enough for the three to have arrived and been filed, were they not waiting
     expect(mocks.receiveDicom).toHaveBeenCalledTimes(1);
     release();
     await held;
@@ -47,8 +49,11 @@ describe("POST /api/dicomweb/studies", () => {
     expect(mocks.receiveDicom).toHaveBeenCalledTimes(4);
   });
 
-  it("answers that it is busy when as many large requests as it may hold are already arriving or waiting", async () => {
-    const places = Array.from({ length: LARGE_AT_ONCE }, () => place("scans-arriving", LARGE_AT_ONCE)!);
+  it("answers that it is busy when all but one of the places for large uploads are taken: the last is kept for a person at the upload form", async () => {
+    const places = Array.from({ length: LARGE_AT_ONCE - 1 }, () => place("scans-arriving", LARGE_AT_ONCE)!);
+    const forAPerson = place("scans-arriving", LARGE_AT_ONCE);
+    expect(forAPerson).not.toBeNull();
+    forAPerson!();
     const busy = await send(null);
     expect(busy.status).toBe(503);
     expect(busy.headers.get("retry-after")).toBe("60");

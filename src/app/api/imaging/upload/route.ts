@@ -43,11 +43,12 @@ export async function POST(req: Request) {
 async function file(actor: Actor, body: Uint8Array, type: string) {
   // A form cut into a great many tiny pieces would cost far more memory to read than its size: it may have as many
   // pieces as a study has files, and the form's few fields
-  const boundary = /;\s*boundary=(?:"([^"]{1,70})"|([^;\s"]{1,70}))/i.exec(type), mark = boundary && Buffer.from(`--${boundary[1] ?? boundary[2]}`);
+  const found = /;\s*boundary=(?:"([^"]{1,70})"|([^;\s"]{1,70}))/i.exec(type), boundary = found?.[1] ?? found?.[2], mark = boundary ? Buffer.from(`--${boundary}`) : null;
   const bytes = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
   let pieces = 0;
   for (let at = mark ? bytes.indexOf(mark) : -1; at >= 0 && pieces <= MAX_DICOM_INSTANCES + 8; at = bytes.indexOf(mark!, at + mark!.length)) pieces++;
-  const form = mark && pieces <= MAX_DICOM_INSTANCES + 8 ? await new Response(bytes as BodyInit, { headers: { "Content-Type": type } }).formData().catch(() => null) : null;
+  // The form is read with the boundary that was counted, whatever else the content type says
+  const form = mark && pieces <= MAX_DICOM_INSTANCES + 8 ? await new Response(bytes as BodyInit, { headers: { "Content-Type": `multipart/form-data; boundary="${boundary}"` } }).formData().catch(() => null) : null;
   if (!form) return refuse(400, "The upload could not be read. Nothing was stored. Try again.");
   try {
     const patientId = form.get("patientId");

@@ -49,20 +49,29 @@ export function sameOrigin(req: Request): boolean {
 }
 
 /**
- * A response body that hands out `bytes` a piece at a time, as its reader takes them, and calls `done` when it is over:
- * when the last piece has been taken, when the reader goes away, or when `within` milliseconds have passed, at which
- * the body ends in an error. For a large file that must not stay in memory for as long as a reader cares to wait.
+ * A response body that hands out a copy of `bytes` a megabyte at a time, as its reader takes them, and calls `done`
+ * once, when it is over: when the last piece has been handed out, when the reader goes away (it cancels, or `gone`
+ * fires), or when the reader has taken nothing for `within` milliseconds, at which the body ends in an error. For a
+ * large file that must not stay in memory for as long as a reader cares to wait: when it is over the file is let go,
+ * and a piece still waiting to be sent is a megabyte of its own, not a hold on the whole file.
  */
-export function sentInPieces(bytes: Uint8Array, done: () => void, within = 5 * 60_000): ReadableStream<Uint8Array> {
-  let at = 0, timer: ReturnType<typeof setTimeout> | undefined;
-  const over = () => { clearTimeout(timer); done(); };
+export function sentInPieces(bytes: Uint8Array, done: () => void, within = 60_000, gone?: AbortSignal): ReadableStream<Uint8Array> {
+  let left: Uint8Array | null = bytes, at = 0, timer: ReturnType<typeof setTimeout> | undefined;
+  const over = () => { clearTimeout(timer); left = null; done(); };
+  const stop = (c: ReadableStreamDefaultController<Uint8Array>, why: string) => { if (left) { c.error(new Error(why)); over(); } };
+  const wait = (c: ReadableStreamDefaultController<Uint8Array>) => { clearTimeout(timer); timer = setTimeout(() => stop(c, "the reader took too long"), within); };
   return new ReadableStream<Uint8Array>({
-    start(c) { timer = setTimeout(() => { c.error(new Error("the reader took too long")); done(); }, within); },
-    pull(c) {
-      c.enqueue(bytes.subarray(at, at += 1024 * 1024));
-      if (at >= bytes.length) { c.close(); over(); }
+    start(c) {
+      wait(c);
+      if (gone?.aborted) stop(c, "the reader went away");
+      else gone?.addEventListener("abort", () => stop(c, "the reader went away"), { once: true });
     },
-    cancel: over,
+    pull(c) {
+      if (!left) return;
+      c.enqueue(new Uint8Array(left.subarray(at, at += 1024 * 1024))); // a copy: a view would keep the whole file
+      if (at >= left.length) { c.close(); over(); } else wait(c); // the clock starts again with each piece taken
+    },
+    cancel() { if (left) over(); },
   });
 }
 

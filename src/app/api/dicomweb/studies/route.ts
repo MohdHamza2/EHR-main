@@ -23,7 +23,7 @@ export async function POST(req: Request) {
   // A request that does not say it is small holds a large study in memory from here on, so only so many may be arriving or
   // waiting at once. Its body is taken in first, and then it waits its turn to be filed: filing holds it several times over.
   const stated = Number(req.headers.get("content-length") ?? NaN);
-  const large = !(Number.isFinite(stated) && stated < LARGE_DICOM_BYTES), back = large ? place("scans-arriving", LARGE_AT_ONCE) : () => {};
+  const large = !(Number.isFinite(stated) && stated < LARGE_DICOM_BYTES), back = large ? place("scans-arriving", LARGE_AT_ONCE - 1) : () => {}; // one place is always left for a person at the upload form
   if (!back) return new Response("Busy with other large studies. Send again shortly.", { status: 503, headers: { "Retry-After": "60" } });
   try {
     const body = await readCapped(req, MAX_BYTES).catch(() => "cut off" as const);
