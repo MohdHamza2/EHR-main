@@ -9,7 +9,7 @@ import { fhirEverything } from "@/server/fhir";
 import { greyPng } from "@/lib/png";
 import { inTurn } from "@/lib/limit";
 import { LARGE_DICOM_BYTES, MAX_DICOM_BYTES, PIECE_BYTES, pieceCount } from "@/lib/scan-limits";
-import { dropOldPieces, filePieces, imageBytes, listStudies, MAX_UNPACKED_A_REQUEST, receivePiece, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy, DICOM_INTERFACE, receiveDicom } from "@/server/imaging";
+import { dropOldPieces, filePieces, imageBytes, removeStudy, listStudies, MAX_UNPACKED_A_REQUEST, receivePiece, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy, DICOM_INTERFACE, receiveDicom } from "@/server/imaging";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}".`);
@@ -470,7 +470,6 @@ describe("a file sent in pieces, for a slow or broken connection", () => {
     const nurse = who["nurse.priya"], f = clipOf(1, 36), upload = id(1), before = new Date();
     expect([f.length > 2 * PIECE_BYTES, pieceCount(f.length)]).toEqual([true, 3]);
     await put(nurse, ramesh.id, upload, f, 2);
-    await put(nurse, ramesh.id, upload, f, 0);
     await receivePiece(nurse, ramesh.id, { upload, index: "0", of: "3", size: String(f.length) }, new Uint8Array(PIECE_BYTES)); // as a form gives the numbers; the wrong bytes, which the next sending puts right
     await put(nurse, ramesh.id, upload, f, 0);
     expect(await held(upload)).toBe(2);
@@ -569,10 +568,12 @@ describe("a file sent in pieces, for a slow or broken connection", () => {
     const nurse = who["nurse.priya"], f = clipOf(41, 20), upload = id(41);
     expect(pieceCount(f.length)).toBe(2);
     await putAll(nurse, ramesh.id, upload, f);
-    // the first piece is replaced by a shorter one between the count and the read
-    const read = vi.spyOn(db.scanUploadPiece, "findUnique").mockImplementationOnce((() => Promise.resolve({ bytes: Buffer.alloc(1), patientId: ramesh.id })) as never);
-    await expect(finish(nurse, ramesh.id, upload, f)).rejects.toMatchObject(gone);
-    read.mockRestore();
+    // between the count and the read, the first piece is replaced by a shorter one, by one sent for another patient, or is gone
+    for (const changed of [{ bytes: Buffer.alloc(1), patientId: ramesh.id }, { bytes: Buffer.from(f.subarray(0, PIECE_BYTES)), patientId: asha.id }, null]) {
+      const read = vi.spyOn(db.scanUploadPiece, "findUnique").mockImplementationOnce((() => Promise.resolve(changed)) as never);
+      await expect(finish(nurse, ramesh.id, upload, f)).rejects.toMatchObject(gone);
+      read.mockRestore();
+    }
     expect([await stored(41), await held(upload)]).toEqual([null, 2]);
     expect(await finish(nurse, ramesh.id, upload, f)).toMatchObject({ stored: 1 });
   });
@@ -637,5 +638,18 @@ describe("a file sent in pieces, for a slow or broken connection", () => {
     await putAll(nurse, ramesh.id, id(11), f);
     expect(await finish(nurse, ramesh.id, id(11), f)).toMatchObject({ stored: 0, skipped: 1 });
     expect(await db.scanUploadPiece.count({ where: { uploaderId: nurse.id } })).toBe(0); // nothing is left on its way
+  });
+
+  it("does not repeat an answer that no longer stands: once the study is removed, the file is asked for again", async () => {
+    const nurse = who["nurse.priya"], f = stillOf(50), upload = id(50);
+    await putAll(nurse, ramesh.id, upload, f);
+    const filed = await finish(nurse, ramesh.id, upload, f);
+    expect(filed).toMatchObject({ stored: 1, skipped: 0 });
+    expect(await finish(nurse, ramesh.id, upload, f)).toEqual(filed); // the answer was lost on its way: given again
+    await putAll(nurse, ramesh.id, upload, f);
+    expect(await finish(nurse, ramesh.id, upload, f)).toMatchObject({ stored: 0, skipped: 1 }); // pieces sent again are joined, not answered from memory
+    await removeStudy(nurse, filed.id);
+    await expect(finish(nurse, ramesh.id, upload, f)).rejects.toMatchObject(gone);
+    expect(await stored(50)).toBeNull();
   });
 });

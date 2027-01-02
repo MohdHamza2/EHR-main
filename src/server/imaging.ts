@@ -71,7 +71,7 @@ function pieceShape(of: number, size: number) {
   if (size > MAX_DICOM_BYTES) throw fileTooLarge();
   if (size < 1 || of !== pieceCount(size)) throw new AppError("That request was not understood.", 400);
 }
-/** Removes pieces that arrived more than six hours ago. Run when a piece arrives, when the server starts, and every hour after that (src/instrumentation.ts). */
+/** Removes pieces that arrived more than six hours ago. Run when a piece arrives, when the server starts, and every hour after that (src/instrumentation.ts). No actor: the server runs it itself, and no request reaches it. */
 export async function dropOldPieces(): Promise<number> {
   return (await db.scanUploadPiece.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - PIECES_KEPT_MS) } } })).count;
 }
@@ -127,7 +127,8 @@ export async function filePieces(actor: Actor, patientId: string, raw: unknown) 
   const join = async () => {
     const held = await db.scanUploadPiece.findMany({ where: { ...mine, patientId }, select: { index: true, sizeBytes: true } });
     const before = held.length ? undefined : joinedLately.get(key);
-    if (before) return before; // asked again because the answer was lost on its way
+    // Asked again because the answer was lost on its way. Given again only while it still stands: the study may have been removed since.
+    if (before && (await db.imagingStudy.count({ where: { id: before.id, patientId } }))) return before;
     if (held.length !== of || held.reduce((sum, p) => sum + p.sizeBytes, 0) !== size) throw gone();
     const file = new Uint8Array(size);
     for (let index = 0; index < of; index++) {
@@ -150,7 +151,7 @@ export async function filePieces(actor: Actor, patientId: string, raw: unknown) 
     }
   };
   const back = place(`scan-join:${actor.id}`, 1);
-  if (!back) throw new AppError("Your last file is still being checked and filed. Try again in a minute.", 503);
+  if (!back) throw new AppError("A file of yours is still being checked and filed, which may be this one.", 503);
   try {
     return await (size >= LARGE_DICOM_BYTES ? inTurn("scan-in", join) : join());
   } finally {

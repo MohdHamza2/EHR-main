@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppError } from "@/lib/errors";
+import { place } from "@/lib/limit";
 import { PIECE_BYTES } from "@/lib/scan-limits";
 
 const mocks = vi.hoisted(() => ({ user: null as Record<string, unknown> | null, receivePiece: vi.fn() }));
@@ -21,6 +22,21 @@ const said = async (r: Response) => ({ status: r.status, ...(await r.json() as {
 beforeEach(() => { mocks.user = nurse; mocks.receivePiece.mockReset().mockResolvedValue({ index: 2 }); });
 
 describe("POST /api/imaging/upload/piece", () => {
+  it("takes in only a few of one person's pieces at once, without reading the next, and gives the place back", async () => {
+    const places = Array.from({ length: 4 }, () => place("scan-piece:u1", 4)!);
+    const req = send();
+    expect(await said(await POST(req))).toMatchObject({ status: 503, error: expect.stringContaining("Too many pieces") });
+    expect([req.body!.locked, mocks.receivePiece.mock.calls.length]).toEqual([false, 0]);
+    mocks.user = { ...nurse, id: "u2" };
+    expect((await POST(send())).status).toBe(200); // a colleague's piece is not held up
+    mocks.user = nurse;
+    places[0]();
+    mocks.receivePiece.mockRejectedValueOnce(new AppError("Patient not found.", 404));
+    expect((await POST(send())).status).toBe(404);
+    expect((await POST(send())).status).toBe(200); // the place came back after a refusal too
+    places.slice(1).forEach((back) => back());
+  });
+
   it("hands the piece to the service as the signed-in person, with what the address says of it", async () => {
     const r = await POST(send());
     expect([r.status, r.headers.get("cache-control"), await r.json()]).toEqual([200, "no-store", { held: true }]);

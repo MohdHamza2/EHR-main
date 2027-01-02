@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { inTurn, place } from "./limit";
-import { keptClips, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES, PART_BYTES, PIECE_BYTES, PIECE_RETRY_MS, PieceLost, pieceCount, sendFileInPieces, sendInParts, sendPieces, uploadParts, type PartAnswer } from "./scan-limits";
+import { keptClips, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES, PART_BYTES, PIECE_BYTES, JOIN_RETRY_MS, PIECE_RETRY_MS, PieceLost, StillFiling, pieceCount, sendFileInPieces, sendInParts, sendPieces, uploadParts, type PartAnswer } from "./scan-limits";
 
 describe("the viewer keeps the files of the clips opened last", () => {
   const clips = (...sizes: number[]) => sizes.map((size, n) => ({ id: `c${n}`, size }));
@@ -244,6 +244,33 @@ describe("a large file is sent in pieces", () => {
     const again = vi.fn(async () => ok);
     expect(await sendFileInPieces(size, sent, again, finish)).toBe(filed);
     expect(again).not.toHaveBeenCalled();
+  });
+
+  it("asks again when the server is still filing a file of this person's, and says it is not known when that goes on", async () => {
+    const busy = no(503, "A file of yours is still being checked and filed, which may be this one."), filed: PartAnswer = { status: 200, answer: { stored: 1 } };
+    // the answer to the first request was lost, and the second press found the first still at work: its answer comes in the end
+    const { waits, pause } = noWait(), finish = vi.fn().mockResolvedValueOnce(busy).mockResolvedValueOnce(busy).mockResolvedValueOnce(filed);
+    expect(await sendFileInPieces(size, new Set([0, 1, 2]), vi.fn(async () => ok), finish, undefined, pause)).toBe(filed);
+    expect([finish.mock.calls.length, waits]).toEqual([3, JOIN_RETRY_MS.slice(0, 2)]);
+    const still = noWait(), always = vi.fn(async () => busy);
+    await expect(sendFileInPieces(size, new Set([0, 1, 2]), vi.fn(async () => ok), always, undefined, still.pause)).rejects.toBeInstanceOf(StillFiling);
+    expect([always.mock.calls.length, still.waits]).toEqual([4, JOIN_RETRY_MS]);
+    // in words: not "was not filed", since the file may be the one being filed
+    const MBs = 1024 * 1024, small = { name: "a.dcm", size: 3 * MBs }, big = { name: "long-clip.dcm", size: 20 * MBs };
+    const why = "A file of yours is still being checked and filed, which may be this one. Wait a minute, leave the files chosen and press the upload button again: images already on file are not stored twice.";
+    expect(await sendInParts([big], async () => { throw new StillFiling(busy.answer!.error); })).toEqual({ error: why, refresh: false });
+    const post = vi.fn().mockResolvedValueOnce({ status: 200, answer: { stored: 1, skipped: 0, study: "2.25.1" } }).mockRejectedValueOnce(new StillFiling(busy.answer!.error));
+    expect((await sendInParts([small, big], post)).error).toMatch(/^It is not known whether part 2 of 2 was filed: A file of yours is still being checked and filed/);
+  });
+
+  it("does not say 'was not filed' of a piece lost after the server said the pieces were gone: the file may be on file by then", async () => {
+    const { pause } = noWait(), gone = vi.fn(async () => no(410, "Some pieces of this file are no longer held."));
+    // the first round finds every piece noted; the second sends them again, and the connection is gone
+    const lost = sendFileInPieces(size, new Set([0, 1, 2]), vi.fn(async () => { throw new TypeError("Failed to fetch"); }), gone, undefined, pause);
+    await expect(lost).rejects.not.toBeInstanceOf(PieceLost);
+    await expect(lost).rejects.toThrow("not known");
+    // in the first round a lost piece does show it
+    await expect(sendFileInPieces(size, new Set(), vi.fn(async () => { throw new TypeError("Failed to fetch"); }), gone, undefined, pause)).rejects.toBeInstanceOf(PieceLost);
   });
 
   it("says of a large file whose piece never arrived that it was not filed, and how to carry on", async () => {

@@ -25,7 +25,7 @@ export const PIECE_BYTES = 4 * 1024 * 1024;
 export const pieceCount = (size: number) => Math.max(1, Math.ceil(size / PIECE_BYTES));
 /** How long to wait before a piece that got no answer is sent again: three more times, then it is given up. */
 export const PIECE_RETRY_MS = [1000, 3000, 8000];
-/** One upload request: a file of the largest size, and the form around it. */
+/** One request from the imaging interface: a file of the largest size, and the message around it. */
 export const MAX_UPLOAD_BYTES = MAX_DICOM_BYTES + 8 * 1024 * 1024;
 
 const mb = (bytes: number) => `${Math.ceil(bytes / 1024 ** 2)} MB`;
@@ -56,6 +56,10 @@ export function uploadParts(sizes: number[], room = PART_BYTES): number[][] {
 
 /** A piece of a large file did not arrive, after every try. The file was therefore never asked to be filed. */
 export class PieceLost extends Error {}
+/** The server went on saying that it is still filing a file of this person's, which may be this one. Its words are the message. */
+export class StillFiling extends Error {}
+/** How long to wait before asking again for a file to be joined, when the server says one of this person's is still being filed. */
+export const JOIN_RETRY_MS = [5000, 15000, 30000];
 
 /**
  * Sends the pieces of one file that have not been sent yet, in order, and notes each that arrived in `sent`, so that a
@@ -87,12 +91,23 @@ export async function sendPieces(size: number, sent: Set<number>, post: (index: 
  * Sends one large file: its pieces, then the request that has the server join and file them, whose answer is the
  * answer for the file. If the server says it no longer holds every piece (410: it keeps them six hours, and two files
  * a person), they are all sent again, once. Any other refusal is the answer: sending the file again would not help.
+ * When the server says a file of this person's is still being filed (503), that may be this very file, asked for again
+ * after its answer was lost: the request is made again after a pause, and StillFiling is thrown if it goes on.
  */
-export async function sendFileInPieces(size: number, sent: Set<number>, piece: (index: number, from: number, to: number) => Promise<PartAnswer>, finish: () => Promise<PartAnswer>, onPiece?: (n: number, of: number, again: boolean) => void, pause?: (ms: number) => Promise<unknown>): Promise<PartAnswer> {
+export async function sendFileInPieces(size: number, sent: Set<number>, piece: (index: number, from: number, to: number) => Promise<PartAnswer>, finish: () => Promise<PartAnswer>, onPiece?: (n: number, of: number, again: boolean) => void, pause: (ms: number) => Promise<unknown> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<PartAnswer> {
   for (let round = 0; ; round++) {
-    const stopped = await sendPieces(size, sent, piece, onPiece, pause);
+    const stopped = await sendPieces(size, sent, piece, onPiece, pause).catch((e) => {
+      // After "pieces gone" the file may already be on file (its answer was lost, and the server has since forgotten it),
+      // so a piece lost now does not show that it was not filed
+      throw round > 0 && e instanceof PieceLost ? new Error("not known") : e;
+    });
     if (stopped) return stopped;
-    const r = await finish();
+    let r = await finish();
+    for (let i = 0; r.status === 503 && i < JOIN_RETRY_MS.length; i++) {
+      await pause(JOIN_RETRY_MS[i]);
+      r = await finish();
+    }
+    if (r.status === 503) throw new StillFiling(r.answer?.error ?? "The server did not take the request.");
     if (r.status !== 410 || round > 0) return r;
     sent.clear();
   }
@@ -139,6 +154,8 @@ export async function sendInParts(files: { name: string; size: number }[], post:
     } catch (e) {
       // A piece of a large file never arrived, so the file was never asked to be filed: that much is known. What did arrive is held.
       if (e instanceof PieceLost) return stopped(`${files[part[0]].name} could not be sent: the connection was lost, or the server did not answer. It was not filed. Check the connection, leave the files chosen and press the upload button again: the pieces that have arrived are not sent again.`, false);
+      // The file may be the one the server is still filing, so it is not known whether it was filed
+      if (e instanceof StillFiling) return stopped(`${e.message} Wait a minute, leave the files chosen and press the upload button again: images already on file are not stored twice.`, false, false);
       // the page is not fetched again: with no connection that would put the browser's own error in its place
       return stopped("The connection was lost before the server answered. Check the connection and send the same files again: images already on file are not stored twice.", false, false);
     }

@@ -5,6 +5,7 @@
 // reads the piece.
 import { failure, readCapped, sameOrigin } from "@/lib/api";
 import { can, currentUser } from "@/lib/auth/session";
+import { place } from "@/lib/limit";
 import { PIECE_BYTES } from "@/lib/scan-limits";
 import { receivePiece } from "@/server/imaging";
 
@@ -15,14 +16,20 @@ export async function POST(req: Request) {
   if (!actor) return refuse(401, "Your session has ended. Please sign in again.");
   if (!can(actor, "imaging:write")) return refuse(403, "You do not have permission to do that.");
   if (!sameOrigin(req)) return refuse(403, "This upload did not come from this site's own page, so it was not accepted.");
-  const body = await readCapped(req, PIECE_BYTES).catch(() => "cut off" as const);
-  if (body === "cut off") return refuse(408, "The piece was cut off before it had all arrived. Nothing of it was kept."); // the form sends it again
-  if (!body) return refuse(413, `A piece may be ${PIECE_BYTES / 1024 ** 2} MB. Nothing of it was kept.`);
-  const q = new URL(req.url).searchParams;
+  // The form sends one piece at a time. A piece is held in memory while it waits for the person's turn to be stored, so
+  // only a few of one person's may be here at once (503: the form sends it again after a pause).
+  const back = place(`scan-piece:${actor.id}`, 4);
+  if (!back) return refuse(503, "Too many pieces are arriving from you at once. Nothing of this one was kept.");
   try {
+    const body = await readCapped(req, PIECE_BYTES).catch(() => "cut off" as const);
+    if (body === "cut off") return refuse(408, "The piece was cut off before it had all arrived. Nothing of it was kept."); // the form sends it again
+    if (!body) return refuse(413, `A piece may be ${PIECE_BYTES / 1024 ** 2} MB. Nothing of it was kept.`);
+    const q = new URL(req.url).searchParams;
     await receivePiece(actor, q.get("patient") ?? "", { upload: q.get("upload"), index: q.get("index"), of: q.get("of"), size: q.get("size") }, body);
     return Response.json({ held: true }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     return failure(e);
+  } finally {
+    back();
   }
 }

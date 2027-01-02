@@ -43,14 +43,20 @@ export function IdleLogout({ minutes = 15 }: { minutes?: number }) {
       clearTimeout(timer);
       timer = setTimeout(() => signOut({ callbackUrl: "/login?reason=idle" }), minutes * 60_000);
     };
-    // "sanativa:activity": a scan upload that is making progress (dicom-upload.tsx). A large file on a slow line takes longer
-    // than the idle time, and signing out would start it again from nothing. Only a part or piece that arrived counts.
-    const events = ["pointerdown", "keydown", "scroll", "touchstart", "sanativa:activity"] as const;
-    events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
+    let touched = Date.now();
+    const used = () => { touched = Date.now(); reset(); };
+    // "sanativa:activity": a scan upload is sending its next part or piece (dicom-upload.tsx; not when one is tried again).
+    // A large file on a slow line takes longer than the idle time, and signing out would start it again from nothing. It
+    // holds the sign-out off for two hours after the last key or touch, no longer, so a screen left alone does not stay open.
+    const uploading = () => { if (Date.now() - touched < 2 * 60 * 60_000) reset(); };
+    const events = ["pointerdown", "keydown", "scroll", "touchstart"] as const;
+    events.forEach((e) => window.addEventListener(e, used, { passive: true }));
+    window.addEventListener("sanativa:activity", uploading);
     reset();
     return () => {
       clearTimeout(timer);
-      events.forEach((e) => window.removeEventListener(e, reset));
+      events.forEach((e) => window.removeEventListener(e, used));
+      window.removeEventListener("sanativa:activity", uploading);
     };
   }, [minutes]);
   return null;
