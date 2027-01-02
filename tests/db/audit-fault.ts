@@ -32,15 +32,17 @@ export async function behind(change: (tx: Prisma.TransactionClient) => Promise<u
   const colleague = db.$transaction(async (tx) => { await change(tx); begun(); await held; }, { timeout: 30_000 });
   await Promise.race([locked, colleague]); // a change that fails is reported, not waited for
   const late = mine().then(() => null, (e: { status?: number; message?: string }) => ({ status: e.status, message: e.message }));
+  let ended = false; // `mine` was refused before it waited for anything: its own refusal is what the caller is shown
+  void late.then(() => { ended = true; });
   try {
     for (let i = 0; ; i++) {
       // a wait in this database only: another database on the same server may be busy with its own tests
       const [{ n }] = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`;
-      if (Number(n) > 0) break;
+      if (Number(n) > 0 || ended) break;
       if (i > 400) throw new Error("the second writer never reached its write");
       await new Promise((r) => setTimeout(r, 25));
     }
-  } finally { commit(); }
+  } finally { commit(); await colleague.catch(() => {}); }
   await colleague;
   return late;
 }
