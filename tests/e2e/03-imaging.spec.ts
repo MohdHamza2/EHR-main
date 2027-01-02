@@ -20,9 +20,15 @@ test("a DICOM study is uploaded and checked, scrolled and windowed in the viewer
   await expect(nurse.getByRole("alert").filter({ hasText: "different patient number" })).toBeVisible();
   await expect(nurse.getByRole("img", { name: /CT of CHEST/ })).toHaveCount(0);
 
+  // The connection drops on the first sending: the part is sent again by itself, and the study is filed once
+  let sendings = 0;
+  await nurse.route("**/api/imaging/upload", (route) => (sendings++ ? route.continue() : route.abort("connectionreset")));
   await nurse.getByLabel("DICOM files of one study").setInputFiles(files(mrn, 32));
   await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
+  await expect(nurse.getByRole("button", { name: "No answer. Sending it again…" })).toBeDisabled();
   await done(nurse, "5 images stored.");
+  expect(sendings).toBe(2);
+  await nurse.unroute("**/api/imaging/upload");
   const canvas = nurse.getByRole("img", { name: "CT of CHEST, image 1 of 5" });
   await expect(canvas).toBeVisible();
   await expect(nurse.getByText(/128 × 128 pixels, 0\.7 mm per pixel/)).toBeVisible();
