@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.45.4 (2 January 2027): a theatre pause, an operation called off and a withdrawn stay always have their audit entry
+
+The steps left over from 1.45.3. Their audit entry was written after the change was saved; if that write failed, the change stayed without its entry, and these steps cannot be repeated to write it again.
+
+### Changed
+
+- **A theatre pause and its audit entry are saved together or not at all:** the sign in, the time out and the sign out.
+- **Calling an operation off the same.**
+- **An addition to a signed operation note or anaesthetic record the same.**
+- **Withdrawing a stay entered for the wrong patient the same.**
+
+### Limits
+
+- These steps now hold the operation, the patient (at the sign in) or the stay while they wait their turn for the audit trail: milliseconds as a rule, 30 seconds at most. Not measured under load.
+- A dose, a second check, a fluid entry or a handover charted while a stay's withdrawal waits for the trail lands on the withdrawn stay, and a bill line can be added then. This could already happen in the instant of the write; the wait is now longer. The care plan is not affected. It is in the roadmap as the next step.
+- A time out checks whether the patient has died without holding the patient's record, so a death confirmed while the time out waits for the trail does not stop it. Older; the wait is now longer.
+- Elsewhere (prescribing, orders, results, bills, stock, bookings, counts and implants in theatre, account administration and every read) the entry is still written just after the change.
+- No database table changed and no screen changed.
+
 ## 1.45.3 (2 January 2027): a signed note, a medicine handed over and a death record always have their audit entry
 
 The audit entry that says who signed a note, handed over a medicine or decided a step on a death record was written after the change was saved. If that write failed, the change stayed. These steps cannot be repeated, so the entry could never be written afterwards.
