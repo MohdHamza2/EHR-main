@@ -313,7 +313,7 @@ function packedFrame(d: dicomParser.DataSet, el: dicomParser.Element, frames: nu
   if (frames === 1) { from = 0; to = parts.length; }
   else if (parts.length !== frames) {
     const table = el.basicOffsetTable ?? [];
-    if (rle || parts.length < frames || (table.length !== 0 && table.length !== frames)) throw damaged();
+    if (rle) throw damaged();
     let starts: number[];
     if (table.length) starts = table.map((offset) => parts.findIndex((p) => p.offset === offset));
     else {

@@ -159,58 +159,60 @@ test("a clip is filed as one image, stepped through frame by frame and played, a
   await upload([grey, colour, fast]);
   await done(nurse, "3 images stored.");
   const canvas = nurse.getByRole("img", { name: /^Ultrasound of HEART, image \d of 3, frame \d of \d$/ });
+  // the page shows another study of this patient too: every control is looked for inside this study's viewer
+  const viewer = canvas.locator("xpath=ancestor::div[contains(@class,'space-y-2')][1]");
   const at = (x: number) => canvas.evaluate((c: HTMLCanvasElement, px) => [...c.getContext("2d")!.getImageData(px, 16, 1, 1).data.slice(0, 3)], x);
   const stripe = async () => { const lit: number[] = []; for (const k of [0, 1, 2, 3]) if ((await at(k * 8 + 4))[0] === 255) lit.push(k); return lit; };
 
   // the first clip opens on its first frame, and says how many frames it has and how fast the file says they go
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 1 of 3, frame 1 of 4");
-  await expect(nurse.getByText(/A clip of 4 frames: Play shows them at the speed stored in the file \(5 a second\)\./)).toBeVisible();
+  await expect(viewer.getByText(/A clip of 4 frames: Play shows them at the speed stored in the file \(5 a second\)\./)).toBeVisible();
   expect(await stripe()).toEqual([0]);
   // the arrow keys on the frame slider step through it
-  const slider = nurse.getByRole("slider", { name: /^Frame \d of \d$/ });
+  const slider = viewer.getByRole("slider", { name: /^Frame \d of \d$/ });
   await slider.focus();
   await nurse.keyboard.press("ArrowRight");
   await nurse.keyboard.press("ArrowRight");
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 1 of 3, frame 3 of 4");
   expect(await stripe()).toEqual([2]);
-  await expect(nurse.getByLabel("Level")).toHaveValue("500"); // a greyscale clip keeps its window controls
+  await expect(viewer.getByLabel("Level")).toHaveValue("500"); // a greyscale clip keeps its window controls
 
   // Play moves through the frames, comes round to the first again, and Pause holds the frame it is on
-  await nurse.getByRole("button", { name: "Play", exact: true }).click();
+  await viewer.getByRole("button", { name: "Play", exact: true }).click();
   await expect(canvas).toHaveAccessibleName(/frame 4 of 4$/);
   await expect(canvas).toHaveAccessibleName(/frame 1 of 4$/);
-  await nurse.getByRole("button", { name: "Pause", exact: true }).click();
+  await viewer.getByRole("button", { name: "Pause", exact: true }).click();
   const held = await canvas.getAttribute("aria-label");
   const lit = await stripe();
   expect(lit).toEqual([Number(held!.match(/frame (\d)/)![1]) - 1]); // the picture on screen is the frame the label names
   await nurse.waitForTimeout(700);
   await expect(canvas).toHaveAccessibleName(held!);
-  await expect(nurse.getByText("Playing slower than recorded.")).toHaveCount(0);
+  await expect(viewer.getByText("Playing slower than recorded.")).toHaveCount(0);
   await nurse.screenshot({ path: "test-results/evidence/dicom-clip.png", fullPage: true });
 
   // the next image is a colour clip packed with RLE that states no speed: it opens on its own first frame, not playing
-  await nurse.getByRole("button", { name: "Next" }).click();
+  await viewer.getByRole("button", { name: "Next" }).click();
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 3, frame 1 of 3");
-  await expect(nurse.getByText(/A clip of 3 frames\. The file does not state its speed: Play shows 10 a second, which is not the recorded speed\./)).toBeVisible();
-  await expect(nurse.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  await expect(viewer.getByText(/A clip of 3 frames\. The file does not state its speed: Play shows 10 a second, which is not the recorded speed\./)).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   expect([await at(4), await at(12)]).toEqual([[255, 0, 0], [0, 0, 0]]);
   await slider.focus();
   await nurse.keyboard.press("End");
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 3, frame 3 of 3");
   expect([await at(4), await at(20)]).toEqual([[0, 0, 0], [255, 0, 0]]);
-  await expect(nurse.getByLabel("Level")).toHaveCount(0);
+  await expect(viewer.getByLabel("Level")).toHaveCount(0);
 
   // the third says a thousand frames a second, which no screen draws: it plays, and says it is slower than recorded
-  await nurse.getByRole("button", { name: "Next" }).click();
+  await viewer.getByRole("button", { name: "Next" }).click();
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 3 of 3, frame 1 of 4");
   expect(await stripe()).toEqual([0]);
-  await nurse.getByRole("button", { name: "Play", exact: true }).click();
-  await expect(nurse.getByRole("status").filter({ hasText: "Playing slower than recorded." })).toBeVisible();
-  await nurse.getByRole("button", { name: "Pause", exact: true }).click();
+  await viewer.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(viewer.getByRole("status").filter({ hasText: "Playing slower than recorded." })).toBeVisible();
+  await viewer.getByRole("button", { name: "Pause", exact: true }).click();
   // going back to an image leaves the notice and the playing behind
-  await nurse.getByRole("button", { name: "Previous" }).click();
+  await viewer.getByRole("button", { name: "Previous" }).click();
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 3, frame 1 of 3");
-  await expect(nurse.getByText("Playing slower than recorded.")).toHaveCount(0);
+  await expect(viewer.getByText("Playing slower than recorded.")).toHaveCount(0);
   await nurse.context().close();
 });
 

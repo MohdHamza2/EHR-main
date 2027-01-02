@@ -429,6 +429,8 @@ describe("a clip: several frames in one file", () => {
   const grey = Uint16Array.from({ length: 18 }, (_, i) => 1000 * (Math.floor(i / 6) + 1) + (i % 6));
   const still = grey.subarray(0, 6);
   const lossless = "1.2.840.10008.1.2.4.70";
+  /** What the reader says when it cannot tell which bytes are which frame: not what a decoder says of a picture it could not unpack. */
+  const apart = "The DICOM file is damaged and could not be read.";
 
   it("hands out each frame of an unpacked clip, and says how many there are", () => {
     const file = writeDicom({ ...clip, pixels: grey });
@@ -497,26 +499,33 @@ describe("a clip: several frames in one file", () => {
     expect(() => readDicom(file, 3)).toThrow("no frame 4: it holds 3");
     for (const k of [-1, 1.5, NaN, Infinity]) expect(() => readDicom(file, k)).toThrow(/has no frame/);
     expect(() => readDicom(writeDicom({ ...base, pixels: still }), 1)).toThrow("no frame 2: it holds 1");
-    for (const framesText of ["0", "-2", "2.5", "x", "3\\3", "9999999"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText })), framesText).toThrow(/damaged/);
+    for (const framesText of ["0", "-2", "2.5", "x", "3\\3", "9999999"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText })), framesText).toThrow(apart);
     expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText: "4" }))).toThrow(/no complete image/); // four frames claimed, three stored
   });
 
   it("refuses a packed clip whose fragments cannot be told apart into its frames", () => {
     const packed = { ...clip, pixels: grey, transferSyntax: lossless };
-    expect(() => readDicom(writeDicom({ ...packed, framesText: "4" }))).toThrow(/damaged/); // fewer fragments than frames
-    expect(() => readDicom(writeDicom({ ...packed, framesText: "2" }))).toThrow(/damaged/); // three pictures for two frames
-    expect(() => readDicom(writeDicom({ ...packed, splitFrames: true, offsetTable: true, framesText: "2" }))).toThrow(/damaged/); // a table of three for two frames
-    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, transferSyntax: RLE, framesText: "2" }))).toThrow(/damaged/); // in RLE a fragment is a frame, always
-    // a table that points into the middle of a fragment, and one whose frames are out of order
+    expect(() => readDicom(writeDicom({ ...packed, framesText: "4" }))).toThrow(apart); // fewer fragments than frames
+    expect(() => readDicom(writeDicom({ ...packed, framesText: "2" }))).toThrow(apart); // three pictures for two frames
+    expect(() => readDicom(writeDicom({ ...packed, splitFrames: true, offsetTable: true, framesText: "2" }))).toThrow(apart); // a table of three for two frames
+    // In RLE a fragment is a frame, always. The first frame of this clip happens to end on the bytes that end a JPEG picture, and is not taken for one.
+    const rle = { ...clip, pixels: Uint8Array.from([9, 50, 90, 130, 255, 217, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), transferSyntax: RLE };
+    expect(readDicom(writeDicom(rle), 1).pixels[0]).toBe(1);
+    expect(() => readDicom(writeDicom({ ...rle, framesText: "2" }), 1)).toThrow(apart);
+
+    // six fragments, two to a frame, and a table that says where each frame starts
     const file = writeDicom({ ...packed, splitFrames: true, offsetTable: true });
     const table = file.findIndex((x, i) => x === 0xe0 && file[i + 1] === 0x7f && file[i + 2] === 0x10 && file[i + 3] === 0 && file[i + 4] === 0x4f) + 20;
-    const entry = (f: Uint8Array, n: number) => new DataView(f.buffer, f.byteOffset).getUint32(table + 4 * n, true);
-    const withEntry = (n: number, v: number) => { const f = file.slice(); new DataView(f.buffer).setUint32(table + 4 * n, v, true); return f; };
-    expect([entry(file, 0), entry(file, 1) > 0, entry(file, 2) > entry(file, 1)]).toEqual([0, true, true]); // the table is where this test thinks it is
-    expect(readDicom(file, 2).pixels).toEqual(readDicom(writeDicom({ ...clip, pixels: grey }), 2).pixels);
-    expect(() => readDicom(withEntry(1, entry(file, 1) + 2), 0)).toThrow(/damaged/);
-    expect(() => readDicom(withEntry(1, entry(file, 2)), 0)).toThrow(/damaged/);
-    expect(() => readDicom(withEntry(0, entry(file, 1)), 0)).toThrow(/damaged/);
+    const view = new DataView(file.buffer, file.byteOffset), offsets: number[] = [];
+    for (let p = table + 12; view.getUint16(p + 2, true) === 0xe000; p += 8 + view.getUint32(p + 4, true)) offsets.push(p - table - 12);
+    expect([offsets.length, [0, 1, 2].map((n) => view.getUint32(table + 4 * n, true))]).toEqual([6, [0, offsets[2], offsets[4]]]); // the table is where this test thinks it is
+    const withTable = (entries: number[]) => { const f = file.slice(), v = new DataView(f.buffer); entries.forEach((o, n) => v.setUint32(table + 4 * n, o, true)); return f; };
+    expect(readDicom(withTable([0, offsets[2], offsets[4]]), 2).pixels).toEqual(readDicom(writeDicom({ ...clip, pixels: grey }), 2).pixels);
+    expect(() => readDicom(withTable([0, offsets[2] + 2, offsets[4]]), 0)).toThrow(apart); // into the middle of a fragment
+    expect(() => readDicom(withTable([0, offsets[4], offsets[2]]), 0)).toThrow(apart); // frames out of order
+    expect(() => readDicom(withTable([0, offsets[2], offsets[2]]), 0)).toThrow(apart); // two frames at one place
+    // a table that starts at the second frame would show that frame as the first
+    expect(() => readDicom(withTable([offsets[2], offsets[4], offsets[5]]), 0)).toThrow(apart);
   });
 
   it("refuses an enhanced file, whose values are described frame by frame", () => {
