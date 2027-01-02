@@ -160,12 +160,7 @@ export const dispenseAction = async (requestId: string, _: S, fd: FormData): Pro
 const imagingTab = (id: string) => `/patients/${id}`;
 export const uploadImagingAction = async (id: string, _: S, fd: FormData): Promise<S> =>
   refused(id) ?? attempt(async (a) => void (await imaging.uploadStudy(a, id, fields(fd), fd.getAll("images").filter((f): f is File => typeof f !== "string"))), { revalidate: imagingTab(id), message: "Study filed." });
-export async function uploadDicomAction(id: string, _: S, fd: FormData): Promise<S> {
-  const no = refused(id);
-  if (no) return no;
-  const r = await attempt((a) => imaging.uploadDicom(a, id, fields(fd), fd.getAll("files").filter((f): f is File => typeof f !== "string")), { revalidate: imagingTab(id) });
-  return r.ok && r.data ? { ok: true, message: `${r.data.stored} image${r.data.stored === 1 ? "" : "s"} stored${r.data.skipped ? `, ${r.data.skipped} already on file` : ""}.` } : { error: r.error };
-}
+// DICOM files do not come through an action: a clip can be larger than a form may be. See src/app/api/imaging/upload.
 export const removeImagingAction = async (id: string, studyId: string): Promise<S> => refused(id, studyId) ?? attempt((a) => imaging.removeStudy(a, studyId), { revalidate: imagingTab(id) });
 export const saveImagingReportAction = async (id: string, studyId: string, _: S, fd: FormData): Promise<S> => {
   const no = refused(id, studyId);

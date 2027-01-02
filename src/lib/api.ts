@@ -4,7 +4,7 @@ import { ZodError } from "zod";
 import { currentUser, type Actor } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
 
-const failure = (e: unknown) => {
+export const failure = (e: unknown) => {
   if (e instanceof AppError) return NextResponse.json({ error: e.message }, { status: e.status });
   if (e instanceof ZodError) return NextResponse.json({ error: e.issues[0]?.message ?? "Invalid request" }, { status: 400 });
   console.error("api failed:", (e as Error).name, (e as { code?: string }).code ?? "");
@@ -31,6 +31,20 @@ export async function api<T>(fn: (actor: Actor) => Promise<T>, headers: Record<s
     return NextResponse.json(await fn(actor), { headers });
   } catch (e) {
     return failure(e);
+  }
+}
+
+/**
+ * Whether a request that changes something came from one of this site's own pages: its Origin names the host it was
+ * sent to (the public host, when a reverse proxy passes that on). Server actions have this check built in; a route that
+ * takes a signed-in user's cookie and a body needs it said. A page of another site cannot leave the header out or set it.
+ */
+export function sameOrigin(req: Request): boolean {
+  const host = (req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "").split(",")[0].trim();
+  try {
+    return !!host && new URL(req.headers.get("origin") ?? "").host === host;
+  } catch {
+    return false;
   }
 }
 

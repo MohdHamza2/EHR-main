@@ -131,6 +131,9 @@ const techChart = await tech.text(`/patients/${ramesh}`);
 check("lab technician cannot read a chart", !techChart.body.includes("Warfarin") && !techChart.body.includes("NEWS2"));
 check("lab technician cannot export clinical data", (await tech.call(`/api/fhir/Patient/${ramesh}/$everything`)).status === 403);
 check("lab technician cannot fetch imaging", (await tech.call("/api/imaging/none")).status === 403);
+// Version 1.44: scan files go to their own route, which the proxy does not guard, so it must guard itself
+const sendScan = (s, origin = base) => { const f = new FormData(); f.set("patientId", ramesh); f.append("files", new Blob(["not a scan"]), "x.dcm"); return s.call("/api/imaging/upload", { method: "POST", headers: { origin }, body: f }); };
+check("lab technician cannot upload scan files", (await sendScan(tech)).status === 403);
 check("lab technician cannot open the pharmacy list", !(await tech.text("/pharmacy")).body.includes("have not been handed over"));
 
 // Pharmacy counter: prescriptions to hand over, no charts
@@ -142,6 +145,11 @@ check("pharmacist cannot read a chart or the bench queue", !(await pharm.text(`/
 
 // New modules, by role
 check("imaging needs a session", (await anon.call("/api/imaging/none")).status === 401);
+check("uploading scan files needs a session", (await sendScan(anon)).status === 401);
+check("an upload that another site's page sent in a physician's name is refused", (await sendScan(doc, "https://elsewhere.example")).status === 403);
+const notScan = await sendScan(doc);
+check("a physician's upload of something that is not a scan file is refused with the reason", notScan.status === 400 && (await notScan.json()).error.includes("not a DICOM file"));
+check("the upload route answers nothing but an upload", (await doc.call("/api/imaging/upload")).status === 405);
 check("physician gets 404 for an unknown image", (await doc.call("/api/imaging/none")).status === 404);
 check("physician can file and report imaging", (await doc.text(`/patients/${asha}?tab=imaging`)).body.includes("File a study"));
 check("front desk has no imaging tab", !(await desk.text(`/patients/${asha}?tab=imaging`)).body.includes("File a study"));

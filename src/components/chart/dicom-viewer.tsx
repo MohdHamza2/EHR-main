@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CT_WINDOWS, defaultWindow, openDicom, widerWindow, windowImage, type DicomMeta, type Pixels } from "@/lib/dicom";
+import { keptClips } from "@/lib/scan-limits";
 
 type Win = { center: number; width: number };
 /**
@@ -12,7 +13,7 @@ type Loaded = { meta: DicomMeta; first: Pixels; frame: (n: number) => Pixels; ra
 /** The pace of Play when the file states no one speed. The screen says that this is not a recorded speed. */
 const UNSTATED_FRAME_MS = 100;
 /** A clip keeps its whole file in memory (up to 8 MB) so that a later frame can be unpacked; only the last few opened are kept. */
-const KEPT_CLIPS = 8;
+const KEPT_CLIP_BYTES = 160 * 1024 * 1024; // the files of the clips opened last are kept, to step through them again without fetching; the newest always is
 const button = "rounded border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 
 /**
@@ -24,7 +25,7 @@ const button = "rounded border px-2 py-1 text-xs font-medium hover:bg-muted disa
 export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label: string; ct: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const cache = useRef(new Map<string, Promise<Loaded>>());
-  const clips = useRef<string[]>([]);
+  const clips = useRef<{ id: string; size: number }[]>([]);
   // One later frame of a clip is kept unpacked at a time: a hundred colour frames would otherwise hold a hundred megabytes
   const held = useRef<{ key: string; pixels: Pixels } | null>(null);
   const due = useRef(0); // while playing: when the frame now on screen was due
@@ -59,13 +60,14 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
         cache.current.set(imageId, fetch(`/api/imaging/${imageId}`).then(async (r) => {
           // 409: the stored file does not carry the fingerprint of what was filed, and the server says so in words
           if (!r.ok) throw new Error(r.status === 401 ? "You have been signed out. Sign in again to see this image." : r.status === 409 ? ((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? "The image could not be loaded." : "The image could not be loaded.");
-          const file = openDicom(new Uint8Array(await r.arrayBuffer())), first = file.frame(0);
+          const bytes = new Uint8Array(await r.arrayBuffer()), file = openDicom(bytes), first = file.frame(0);
           if (file.meta.frames === 1) return { meta: file.meta, first, frame: () => first }; // the file itself is let go
-          clips.current.push(imageId);
-          if (clips.current.length > KEPT_CLIPS) cache.current.delete(clips.current.shift()!);
+          const kept = keptClips([...clips.current, { id: imageId, size: bytes.length }], KEPT_CLIP_BYTES);
+          for (const c of clips.current) if (!kept.includes(c)) cache.current.delete(c.id);
+          clips.current = kept;
           return { meta: file.meta, first, frame: file.frame };
         }));
-      } else if (clips.current.includes(imageId)) clips.current = [...clips.current.filter((c) => c !== imageId), imageId]; // a clip in use is the last to be let go
+      } else if (clips.current.some((c) => c.id === imageId)) clips.current = [...clips.current.filter((c) => c.id !== imageId), clips.current.find((c) => c.id === imageId)!]; // a clip in use is the last to be let go
       return cache.current.get(imageId)!;
     };
     load(id).then((l) => {
@@ -105,7 +107,7 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
       if (after) void load(after).catch(() => {}); // the next image is ready before it is asked for
     }).catch((e: Error) => {
       cache.current.delete(id);
-      clips.current = clips.current.filter((c) => c !== id);
+      clips.current = clips.current.filter((c) => c.id !== id);
       if (!current) return;
       // the picture of another image must not stay on screen under this image's error
       const c = canvas.current;
