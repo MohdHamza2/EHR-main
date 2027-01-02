@@ -2,6 +2,7 @@
 // the patient, viewed by clinicians and reported by a physician. An AI draft is optional, off unless an image model is
 // configured, and never becomes a report without a physician editing and signing it.
 import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { mustBeFlags, mustBeIds, textId } from "@/lib/bound";
 import { mac } from "@/lib/crypto";
@@ -287,6 +288,9 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
   }));
   const performedAt = first.studyDate && new Date(first.studyDate) <= new Date() ? new Date(first.studyDate) : new Date();
   let stored = fresh.length;
+  // Written in the filing's own transaction, last: images are never on a chart without the entry that says who filed them
+  const filed = (tx: Prisma.TransactionClient, id: string) =>
+    audit(actor, { type: "create", action, resourceType: "ImagingStudy", resourceId: id, patientId, detail: `${first.modality || "unknown modality"}: ${stored} image(s) stored, ${parsed.length - stored} already on file` }, tx);
   const study = existing
     ? await db.$transaction(async (tx) => {
       // Takes the study's row lock, so images cannot slip into a study while its report is being signed
@@ -297,6 +301,7 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
       const add = images.filter((i) => !now.has(i.sopInstanceUid));
       if (now.size + add.length > MAX_DICOM_INSTANCES) throw new AppError(`A study can hold ${MAX_DICOM_INSTANCES} images here. For larger studies, upload the key series.`, 400);
       stored = (await tx.imagingImage.createMany({ data: add.map((i) => ({ ...i, studyId: existing.id, seal: sealOf(existing, i) })), skipDuplicates: true })).count;
+      await filed(tx, existing.id);
       return existing;
     }, { timeout: 30_000 })
     // The study first, then its images: an image's fingerprint names the study it is filed in
@@ -309,6 +314,7 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
         select: LABEL, // as stored: the fingerprint is taken of exactly that
       });
       await tx.imagingImage.createMany({ data: images.map((i) => ({ ...i, studyId: made.id, seal: sealOf(made, i) })) });
+      await filed(tx, made.id);
       return made;
     }, { timeout: 30_000 }).catch((e: { code?: string }) => {
       // studyInstanceUid is unique in the database: the same new study uploaded twice at the same moment is filed once
@@ -321,7 +327,6 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
     if (again) throw new AppError("This study is being filed by another upload right now. Reload the page, then add any images still missing.", 409);
     return fileStudy(actor, patientId, parsed, action, true);
   }
-  await audit(actor, { type: "create", action, resourceType: "ImagingStudy", resourceId: study.id, patientId, detail: `${first.modality || "unknown modality"}: ${stored} image(s) stored, ${parsed.length - stored} already on file` });
   return { id: study.id, stored, skipped: parsed.length - stored };
 }
 
@@ -377,9 +382,10 @@ export async function uploadStudy(actor: Actor, patientId: string, raw: unknown,
   const study = await db.$transaction(async (tx) => {
     const made = await tx.imagingStudy.create({ data: { patientId, ...i, uploadedById: actor.id }, select: LABEL });
     await tx.imagingImage.createMany({ data: images.map((im) => ({ ...im, studyId: made.id, seal: sealOf(made, im) })) });
+    // with the pictures or not at all, as for DICOM files
+    await audit(actor, { type: "create", action: "imaging.upload", resourceType: "ImagingStudy", resourceId: made.id, patientId, detail: `${i.modality}, ${images.length} image(s)` }, tx);
     return { id: made.id };
   }, { timeout: 30_000 });
-  await audit(actor, { type: "create", action: "imaging.upload", resourceType: "ImagingStudy", resourceId: study.id, patientId, detail: `${i.modality}, ${images.length} image(s)` });
   return study;
 }
 

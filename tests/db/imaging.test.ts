@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
 import { isDicom, readDicom } from "@/lib/dicom";
 import { flatJpeg, phantomSlice, phantomStudy, writeDicom } from "@/lib/dicom-fixture";
+import { verifyAuditChain } from "@/server/admin";
 import { fhirEverything } from "@/server/fhir";
 import { greyPng } from "@/lib/png";
 import { inTurn } from "@/lib/limit";
@@ -118,6 +119,50 @@ describe("DICOM upload", () => {
     expect(over.find((r) => "reason" in r)).toMatchObject({ reason: { status: 400, message: expect.stringContaining("A study can hold 200 images") } });
     expect(await db.imagingImage.count({ where: { studyId: study.id } })).toBe(200);
     await db.imagingStudy.delete({ where: { id: study.id } });
+  });
+
+  it("stores images and the audit entry that says who filed them together, or neither", async () => {
+    const nurse = who["nurse.priya"], uid = "2.25.9000000779", all = phantomStudy(ramesh.mrn, 3, 16, 779).map(file);
+    // A name the database refuses as text: the images can be stored for this actor, the audit entry cannot be written
+    const unwritable = { ...nurse, name: "Priya\u0000" };
+    const picture = file(new Uint8Array(greyPng(new Uint8Array(16), 4, 4)));
+    const xr = { modality: "XR", bodyPart: "Chest PA", performedAt: "2026-12-01" };
+    /** The database's own number of the transaction that wrote a row: the same for rows saved together. */
+    const writtenBy = async (table: "ImagingImage" | "AuditEvent", column: "studyId" | "resourceId", id: string) =>
+      (await db.$queryRawUnsafe<{ tx: string }[]>(`SELECT DISTINCT xmin::text AS tx FROM "${table}" WHERE "${column}" = $1`, id)).map((r) => r.tx);
+
+    // A new study: no study and no image is left behind
+    await expect(uploadDicom(unwritable, ramesh.id, {}, all.slice(0, 2))).rejects.toThrow();
+    expect(await db.imagingStudy.count({ where: { studyInstanceUid: uid } })).toBe(0);
+    const pictures = await db.imagingStudy.count({ where: { patientId: ramesh.id, source: { not: "DICOM" } } });
+    await expect(uploadStudy(unwritable, ramesh.id, xr, [picture])).rejects.toThrow();
+    expect(await db.imagingStudy.count({ where: { patientId: ramesh.id, source: { not: "DICOM" } } })).toBe(pictures);
+
+    // Filed by someone whose entry can be written: the images and the entry were written by one transaction
+    expect(await uploadDicom(nurse, ramesh.id, {}, all.slice(0, 2))).toMatchObject({ stored: 2, skipped: 0 });
+    const study = await db.imagingStudy.findFirstOrThrow({ where: { studyInstanceUid: uid }, select: { id: true } });
+    const first = await writtenBy("ImagingImage", "studyId", study.id);
+    expect(first).toHaveLength(1);
+    expect(await writtenBy("AuditEvent", "resourceId", study.id)).toEqual(first);
+
+    // An existing study: the third image is not added without its entry, and the repeat that stores it says so
+    await expect(uploadDicom(unwritable, ramesh.id, {}, all)).rejects.toThrow();
+    expect(await db.imagingImage.count({ where: { studyId: study.id } })).toBe(2);
+    expect(await uploadDicom(nurse, ramesh.id, {}, all)).toMatchObject({ stored: 1, skipped: 2 });
+    const entries = await db.auditEvent.findMany({ where: { resourceId: study.id, action: "imaging.dicom.upload" }, orderBy: { seq: "asc" }, select: { outcomeDescription: true, userName: true } });
+    expect(entries).toEqual([
+      { userName: nurse.name, outcomeDescription: expect.stringContaining("2 image(s) stored, 0 already on file") },
+      { userName: nurse.name, outcomeDescription: expect.stringContaining("1 image(s) stored, 2 already on file") },
+    ]);
+    expect((await writtenBy("ImagingImage", "studyId", study.id)).sort()).toEqual((await writtenBy("AuditEvent", "resourceId", study.id)).sort());
+
+    // Pictures the same
+    const shot = await uploadStudy(nurse, ramesh.id, xr, [picture]);
+    expect(await writtenBy("AuditEvent", "resourceId", shot.id)).toEqual(await writtenBy("ImagingImage", "studyId", shot.id));
+
+    // and the trail is still one unbroken line
+    expect(await verifyAuditChain(who.admin)).toMatchObject({ intact: true });
+    await db.imagingStudy.deleteMany({ where: { id: { in: [study.id, shot.id] } } });
   });
 
   it("is reported by a physician, after which it is closed to new images and appears in the FHIR export", async () => {
