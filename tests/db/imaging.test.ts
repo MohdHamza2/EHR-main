@@ -6,7 +6,7 @@ import { isDicom, readDicom } from "@/lib/dicom";
 import { flatJpeg, phantomSlice, phantomStudy, writeDicom } from "@/lib/dicom-fixture";
 import { fhirEverything } from "@/server/fhir";
 import { greyPng } from "@/lib/png";
-import { imageBytes, listStudies, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy } from "@/server/imaging";
+import { imageBytes, listStudies, MAX_UNPACKED_A_REQUEST, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy } from "@/server/imaging";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}".`);
@@ -133,6 +133,44 @@ describe("packed and colour DICOM files", () => {
     expect([...a.pixels.subarray(0, 3)].map((v, i) => Math.abs(v - [255, 0, 0][i]) <= 3)).toEqual([true, true, true]);
     expect(b.meta).toMatchObject({ colour: false, lossy: false, signed: true });
     expect([...b.pixels]).toEqual([...phantomSlice(32, 1, 3)]);
+  });
+});
+
+describe("a clip: several frames in one file", () => {
+  const uid = "2.25.9000005701", baseline = "1.2.840.10008.1.2.4.50";
+  const study = () => ({ patientId: asha.mrn, studyUid: uid, modality: "US", bodyPart: "HEART", rows: 8, columns: 16, pixels: new Uint8Array(0), transferSyntax: baseline });
+  const beat = (k: number) => flatJpeg([[40 * k], [200 - 40 * k]], 2); // two flat blocks whose greys change from frame to frame
+
+  it("is filed only when every one of its frames can be read, and the refusal names the frame", async () => {
+    const frames = [0, 1, 2].map(beat);
+    const cut = writeDicom({ ...study(), sopUid: `${uid}.9`, frames: 3, packedFrames: [frames[0], frames[1], frames[2].slice(0, -5)] });
+    expect(readDicom(cut).meta.frames).toBe(3); // its first frame is sound: only reading on finds the damage
+    await expect(uploadDicom(who["dr.rao"], asha.id, {}, [file(cut)])).rejects.toThrow(/File 1, frame 3: The JPEG data in this DICOM file is damaged/);
+    const still = writeDicom({ ...study(), sopUid: `${uid}.7`, frame: beat(0) });
+    await expect(uploadDicom(who["dr.rao"], asha.id, {}, [file(still), file(cut)])).rejects.toThrow(/File 2, frame 3: /);
+    expect(await db.imagingStudy.count({ where: { studyInstanceUid: uid } })).toBe(0);
+
+    const clip = writeDicom({ ...study(), sopUid: `${uid}.1`, instanceNumber: 1, frames: 3, packedFrames: frames, frameTime: 40 });
+    const r = await uploadDicom(who["dr.rao"], asha.id, {}, [file(clip)]);
+    expect(r).toMatchObject({ stored: 1, skipped: 0 });
+    const filed = (await listStudies(who["nurse.priya"], asha.id)).find((s) => s.id === r.id)!;
+    const got = new Uint8Array((await imageBytes(who["nurse.priya"], filed.images[0].id)).bytes);
+    expect(Buffer.from(got).equals(Buffer.from(clip))).toBe(true); // one stored file holds the whole clip, as it came
+    expect(readDicom(got, 2).meta).toMatchObject({ frames: 3, frameTime: 40, lossy: true });
+    expect([0, 1, 2].map((k) => readDicom(got, k).pixels[0])).toEqual([0, 40, 80]);
+  });
+
+  it("refuses, before they are unpacked, a small file that claims more frames than one upload may carry", async () => {
+    // one real picture of a megabyte, then 2,199 fragments of two bytes each: read to the end it would be 2.1 GB of work
+    const real = flatJpeg(Array.from({ length: 128 * 128 }, () => [128]), 128);
+    const bomb = writeDicom({ ...study(), sopUid: `${uid}.8`, rows: 1024, columns: 1024, frames: 2200, packedFrames: [real, ...Array.from({ length: 2199 }, () => Uint8Array.from([0xff, 0xd9]))] });
+    expect(bomb.length).toBeLessThan(100_000);
+    expect(2200 * 1024 * 1024).toBeGreaterThan(MAX_UNPACKED_A_REQUEST);
+    await expect(uploadDicom(who["dr.rao"], asha.id, {}, [file(bomb)])).rejects.toThrow(/more image data than one upload may carry/);
+    // just under the limit, the same file is read on, and its second frame is found to be no picture
+    const under = writeDicom({ ...study(), sopUid: `${uid}.8`, rows: 1024, columns: 1024, frames: 2000, packedFrames: [real, ...Array.from({ length: 1999 }, () => Uint8Array.from([0xff, 0xd9]))] });
+    await expect(uploadDicom(who["dr.rao"], asha.id, {}, [file(under)])).rejects.toThrow(/File 1, frame 2: /);
+    expect(await db.imagingImage.count({ where: { sopInstanceUid: `${uid}.8` } })).toBe(0);
   });
 });
 

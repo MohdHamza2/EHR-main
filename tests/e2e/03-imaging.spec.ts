@@ -1,5 +1,6 @@
 // Workflow 5: a DICOM study is filed, viewed, reported and signed. Synthetic phantom images only.
 // Then: a colour picture stored as lossy JPEG and a slice packed with JPEG Lossless are filed and shown.
+// Then: clips (several frames in one file) are filed, stepped through and played.
 import { expect, test } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 import { flatJpeg, phantomSlice, phantomStudy, writeDicom } from "../../src/lib/dicom-fixture";
@@ -131,6 +132,85 @@ test("a colour picture stored as lossy JPEG and a slice packed with JPEG Lossles
   expect(tissue).toBeLessThan(160);
   expect((await at(second, 32, 44))[0]).toBe(255); // the dense "spine"
   await nurse.screenshot({ path: "test-results/evidence/dicom-jpeg-lossless.png", fullPage: true });
+  await nurse.context().close();
+});
+
+test("a clip is filed as one image, stepped through frame by frame and played, and says what it knows about its speed", async ({ browser }) => {
+  const nurse = await as(browser, "nurse");
+  await openChart(nurse, "Sharma", "imaging");
+  const mrn = (await nurse.getByText(/MRN SH\d+/).first().innerText()).match(/SH\d+/)![0];
+  const uid = "2.25.9000005700", study = { patientId: mrn, studyUid: uid, modality: "US", bodyPart: "HEART", description: "Synthetic moving stripes, not a patient", rows: 32, columns: 32 };
+  // frame k is black with one white stripe, 8 pixels wide, that stands k places from the left
+  const stripes = (n: number, white: number) => Array.from({ length: n * 32 * 32 }, (_, i) => (Math.floor((i % 32) / 8) === Math.floor(i / 1024) ? white : 0));
+  const grey = writeDicom({ ...study, sopUid: `${uid}.1.1`, instanceNumber: 1, frames: 4, pixels: Uint16Array.from(stripes(4, 1000)), windowCenter: 500, windowWidth: 1000, frameTime: 200 });
+  const colour = writeDicom({ ...study, sopUid: `${uid}.1.2`, instanceNumber: 2, frames: 3, pixels: Uint8Array.from(stripes(3, 255).flatMap((v) => [v, 0, 0])), samplesPerPixel: 3, photometric: "RGB", transferSyntax: "1.2.840.10008.1.2.5" });
+  const fast = writeDicom({ ...study, sopUid: `${uid}.1.3`, instanceNumber: 3, frames: 4, pixels: Uint16Array.from(stripes(4, 1000)), windowCenter: 500, windowWidth: 1000, frameTime: 1, transferSyntax: "1.2.840.10008.1.2.4.70", splitFrames: true });
+  const upload = async (list: Uint8Array[]) => {
+    await nurse.getByLabel("DICOM files of one study").setInputFiles(list.map((b, i) => ({ name: `clip-${i + 1}.dcm`, mimeType: "application/dicom", buffer: Buffer.from(b) })));
+    await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
+  };
+
+  // a clip whose last frame is damaged is refused whole, with the frame named
+  const packed = flatJpeg([[0], [255], [100], [201]], 2);
+  await upload([writeDicom({ ...study, sopUid: `${uid}.1.9`, rows: 16, columns: 16, pixels: new Uint8Array(0), transferSyntax: "1.2.840.10008.1.2.4.50", frames: 2, packedFrames: [packed, packed.slice(0, -4)] })]);
+  await expect(nurse.getByRole("alert").filter({ hasText: "File 1, frame 2: The JPEG data in this DICOM file is damaged" })).toBeVisible();
+  await expect(nurse.getByRole("img", { name: /Ultrasound of HEART/ })).toHaveCount(0);
+
+  await upload([grey, colour, fast]);
+  await done(nurse, "3 images stored.");
+  const canvas = nurse.getByRole("img", { name: /^Ultrasound of HEART, image \d of 3, frame \d of \d$/ });
+  const at = (x: number) => canvas.evaluate((c: HTMLCanvasElement, px) => [...c.getContext("2d")!.getImageData(px, 16, 1, 1).data.slice(0, 3)], x);
+  const stripe = async () => { const lit: number[] = []; for (const k of [0, 1, 2, 3]) if ((await at(k * 8 + 4))[0] === 255) lit.push(k); return lit; };
+
+  // the first clip opens on its first frame, and says how many frames it has and how fast the file says they go
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 1 of 3, frame 1 of 4");
+  await expect(nurse.getByText(/A clip of 4 frames: Play shows them at the speed stored in the file \(5 a second\)\./)).toBeVisible();
+  expect(await stripe()).toEqual([0]);
+  // the arrow keys on the frame slider step through it
+  const slider = nurse.getByRole("slider", { name: /^Frame \d of \d$/ });
+  await slider.focus();
+  await nurse.keyboard.press("ArrowRight");
+  await nurse.keyboard.press("ArrowRight");
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 1 of 3, frame 3 of 4");
+  expect(await stripe()).toEqual([2]);
+  await expect(nurse.getByLabel("Level")).toHaveValue("500"); // a greyscale clip keeps its window controls
+
+  // Play moves through the frames, comes round to the first again, and Pause holds the frame it is on
+  await nurse.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(canvas).toHaveAccessibleName(/frame 4 of 4$/);
+  await expect(canvas).toHaveAccessibleName(/frame 1 of 4$/);
+  await nurse.getByRole("button", { name: "Pause", exact: true }).click();
+  const held = await canvas.getAttribute("aria-label");
+  const lit = await stripe();
+  expect(lit).toEqual([Number(held!.match(/frame (\d)/)![1]) - 1]); // the picture on screen is the frame the label names
+  await nurse.waitForTimeout(700);
+  await expect(canvas).toHaveAccessibleName(held!);
+  await expect(nurse.getByText("Playing slower than recorded.")).toHaveCount(0);
+  await nurse.screenshot({ path: "test-results/evidence/dicom-clip.png", fullPage: true });
+
+  // the next image is a colour clip packed with RLE that states no speed: it opens on its own first frame, not playing
+  await nurse.getByRole("button", { name: "Next" }).click();
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 3, frame 1 of 3");
+  await expect(nurse.getByText(/A clip of 3 frames\. The file does not state its speed: Play shows 10 a second, which is not the recorded speed\./)).toBeVisible();
+  await expect(nurse.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  expect([await at(4), await at(12)]).toEqual([[255, 0, 0], [0, 0, 0]]);
+  await slider.focus();
+  await nurse.keyboard.press("End");
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 3, frame 3 of 3");
+  expect([await at(4), await at(20)]).toEqual([[0, 0, 0], [255, 0, 0]]);
+  await expect(nurse.getByLabel("Level")).toHaveCount(0);
+
+  // the third says a thousand frames a second, which no screen draws: it plays, and says it is slower than recorded
+  await nurse.getByRole("button", { name: "Next" }).click();
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 3 of 3, frame 1 of 4");
+  expect(await stripe()).toEqual([0]);
+  await nurse.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(nurse.getByRole("status").filter({ hasText: "Playing slower than recorded." })).toBeVisible();
+  await nurse.getByRole("button", { name: "Pause", exact: true }).click();
+  // going back to an image leaves the notice and the playing behind
+  await nurse.getByRole("button", { name: "Previous" }).click();
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 3, frame 1 of 3");
+  await expect(nurse.getByText("Playing slower than recorded.")).toHaveCount(0);
   await nurse.context().close();
 });
 

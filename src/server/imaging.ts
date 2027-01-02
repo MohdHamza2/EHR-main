@@ -122,18 +122,33 @@ export async function sealStoredFiles(again: boolean): Promise<number> {
 }
 
 /**
- * Reads each file in turn, and lets other requests have a turn between two: unpacking one large packed picture can take
- * about half a second, and a request may hold 200. The first file that cannot be read refuses them all.
+ * The most image data, counted unpacked, that one request may ask the server to read: a little over what 200 single
+ * pictures of 8 MB come to. Every frame of a clip counts, so a small file that claims thousands of large frames is
+ * refused before they are unpacked.
+ */
+export const MAX_UNPACKED_A_REQUEST = 2 * 1024 ** 3;
+
+/**
+ * Reads each file in turn, and lets other requests have a turn between two pictures: unpacking one large packed picture
+ * can take about half a second, and a request may hold 200. Every frame of a clip is read before the file is kept, so a
+ * clip that is filed can be played to its end. The first file that cannot be read refuses them all.
  */
 async function readAll(files: Uint8Array[], called: "File" | "Image"): Promise<ParsedDicom[]> {
-  const parsed: ParsedDicom[] = [];
+  const parsed: ParsedDicom[] = [], turn = () => new Promise((next) => setImmediate(next));
+  let unpacked = 0;
   for (const [n, bytes] of files.entries()) {
+    let frame = 0;
     try {
-      parsed.push({ bytes, meta: readDicom(bytes).meta });
+      const { meta } = readDicom(bytes);
+      unpacked += meta.frames * meta.rows * meta.columns * (meta.colour ? 3 : meta.bitsAllocated / 8);
+      if (unpacked > MAX_UNPACKED_A_REQUEST) throw new AppError("These files hold more image data than one upload may carry (2 GB once unpacked). Send fewer files at a time.", 400);
+      for (frame = 1; frame < meta.frames; frame++) { await turn(); readDicom(bytes, frame); }
+      parsed.push({ bytes, meta });
     } catch (e) {
-      throw new AppError(`${called} ${n + 1}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
+      if (e instanceof AppError) throw e;
+      throw new AppError(`${called} ${n + 1}${frame ? `, frame ${frame + 1}` : ""}: ${e instanceof DicomError ? e.message : "could not be read."}`, 400);
     }
-    await new Promise((turn) => setImmediate(turn));
+    await turn();
   }
   return parsed;
 }

@@ -74,7 +74,6 @@ describe("reading a DICOM file", () => {
     expect(() => readDicom(writeDicom({ ...base, pixels: new Uint8Array(6), photometric: "PALETTE COLOR" }))).toThrow(/palette/);
     expect(() => readDicom(writeDicom({ ...base, pixels: new Uint8Array(18), samplesPerPixel: 3, photometric: "YBR_FULL_422" }))).toThrow(/colours in a way/);
     expect(() => readDicom(writeDicom({ ...base, pixels: new Uint16Array(18), samplesPerPixel: 3, photometric: "RGB" }))).toThrow(/16 bits per value/);
-    expect(() => readDicom(writeDicom({ ...base, pixels: new Uint8Array(18), samplesPerPixel: 3, photometric: "RGB", transferSyntax: RLE }))).toThrow(/packed with RLE/);
     // a "deflated" file is refused before anything is unpacked: a small upload could otherwise expand to gigabytes
     expect(() => readDicom(writeDicom({ ...base, pixels: px, transferSyntax: "1.2.840.10008.1.2.1.99" }))).toThrow(/compressed/);
     expect(() => readDicom(writeDicom({ ...base, rows: 9, pixels: px }))).toThrow(/no complete image/);
@@ -88,6 +87,20 @@ describe("colour", () => {
   // red, green, blue, white, black, a mid grey: 3 across, 2 down
   const rgb = Uint8Array.from([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 90, 90, 90]);
   const colour = { ...base, samplesPerPixel: 3, photometric: "RGB" };
+
+  it("unpacks colour RLE to exactly the colours of the unpacked file", () => {
+    // runs and single values in each of the three colours, so a segment put in the wrong place would show
+    const px = Uint8Array.from({ length: 30 * 40 * 3 }, (_, i) => (i < 900 ? [200, 10, 60][i % 3] : (i * 53 + (i % 3) * 91) % 256));
+    const big = { ...colour, rows: 30, columns: 40, pixels: px };
+    const packed = readDicom(writeDicom({ ...big, transferSyntax: RLE }));
+    expect(Array.from(packed.pixels)).toEqual(Array.from(px));
+    expect(packed.meta).toEqual(readDicom(writeDicom({ ...big, planar: 0 })).meta);
+    expect(readDicom(writeDicom({ ...big, photometric: "YBR_FULL", transferSyntax: RLE })).pixels).toEqual(readDicom(writeDicom({ ...big, photometric: "YBR_FULL", planar: 0 })).pixels);
+    // a greyscale frame's header (one or two segments) does not pass for a colour one, nor the other way round
+    const grey = readFrame(writeDicom({ ...base, rows: 30, columns: 40, pixels: new Uint16Array(1200), transferSyntax: RLE }));
+    expect(() => decodeRle(grey, 1200, 3)).toThrow(DicomError);
+    expect(() => decodeRle(readFrame(writeDicom({ ...big, transferSyntax: RLE })), 1200, 2)).toThrow(DicomError);
+  });
 
   it("reads red, green and blue for each pixel, and says the image is colour and exact", () => {
     const { meta, pixels } = readDicom(writeDicom({ ...colour, pixels: rgb, planar: 0 }));
@@ -407,6 +420,108 @@ describe("lossy JPEG", () => {
     refused(fourColour, { samplesPerPixel: 3, photometric: "YBR_FULL" });
     const shifted = plain.slice(); shifted[markerAt(plain, 0xda) + 11] = 1; // a point transform
     refused(shifted, { samplesPerPixel: 3, photometric: "YBR_FULL" });
+  });
+});
+
+describe("a clip: several frames in one file", () => {
+  // three frames of 2 rows by 3 columns, each with values of its own
+  const clip = { ...base, frames: 3 };
+  const grey = Uint16Array.from({ length: 18 }, (_, i) => 1000 * (Math.floor(i / 6) + 1) + (i % 6));
+  const still = grey.subarray(0, 6);
+  const lossless = "1.2.840.10008.1.2.4.70";
+
+  it("hands out each frame of an unpacked clip, and says how many there are", () => {
+    const file = writeDicom({ ...clip, pixels: grey });
+    for (const k of [0, 1, 2]) {
+      const { meta, pixels } = readDicom(file, k);
+      expect(meta.frames).toBe(3);
+      expect(Array.from(pixels)).toEqual(Array.from(grey.subarray(k * 6, k * 6 + 6)));
+    }
+    expect(readDicom(file).pixels).toEqual(readDicom(file, 0).pixels); // asked for none, it gives the first
+    expect(readDicom(writeDicom({ ...base, pixels: still })).meta.frames).toBe(1);
+    expect(readDicom(writeDicom({ ...base, pixels: still, framesText: "1" })).meta.frames).toBe(1);
+  });
+
+  it("reads each frame of a colour clip, also when the colours are stored one after another", () => {
+    const two = Uint8Array.from({ length: 36 }, (_, i) => (i * 53) % 256), planes = new Uint8Array(36);
+    for (let k = 0; k < 2; k++) for (let i = 0; i < 6; i++) for (let c = 0; c < 3; c++) planes[k * 18 + c * 6 + i] = two[k * 18 + i * 3 + c];
+    const colour = { ...base, frames: 2, samplesPerPixel: 3, photometric: "RGB" };
+    for (const file of [writeDicom({ ...colour, pixels: two, planar: 0 }), writeDicom({ ...colour, pixels: planes, planar: 1 }), writeDicom({ ...colour, pixels: two, transferSyntax: RLE })]) {
+      for (const k of [0, 1]) expect(Array.from(readDicom(file, k).pixels)).toEqual(Array.from(two.subarray(k * 18, k * 18 + 18)));
+    }
+  });
+
+  it("reads the speed of a clip as the file states it, and claims none when it does not", () => {
+    expect(readDicom(writeDicom({ ...clip, pixels: grey, frameTime: 40 })).meta.frameTime).toBe(40);
+    expect(readDicom(writeDicom({ ...clip, pixels: grey, cineRate: 25 })).meta.frameTime).toBe(40);
+    expect(readDicom(writeDicom({ ...clip, pixels: grey, frameTime: 33.333, cineRate: 10 })).meta.frameTime).toBe(33.333); // the recorded time before a display rate
+    expect(readDicom(writeDicom({ ...clip, pixels: grey, frameTime: 40 }), 2).meta.frameTime).toBe(40);
+    for (const unstated of [{}, { frameTime: 0 }, { frameTime: 60_000 }, { frameTime: 0.2 }, { cineRate: 0 }]) expect(readDicom(writeDicom({ ...clip, pixels: grey, ...unstated })).meta.frameTime).toBeUndefined();
+    expect(readDicom(writeDicom({ ...base, pixels: still, frameTime: 40 })).meta.frameTime).toBeUndefined(); // one picture has no speed
+  });
+
+  it("unpacks each frame of a packed clip to exactly the values of the unpacked one", () => {
+    const px = Int16Array.from({ length: 3 * 30 * 40 }, (_, i) => ((i * 37) % 3000) - 1000 + Math.floor(i / 1200) * 7);
+    const big = { ...base, rows: 30, columns: 40, signed: true, frames: 3, pixels: px }, plain = writeDicom(big);
+    const packed = {
+      "RLE, a fragment for each frame": writeDicom({ ...big, transferSyntax: RLE }),
+      "RLE with its table": writeDicom({ ...big, transferSyntax: RLE, offsetTable: true }),
+      "JPEG Lossless, a fragment for each frame": writeDicom({ ...big, transferSyntax: lossless }),
+      "frames in two fragments, found by the table": writeDicom({ ...big, transferSyntax: lossless, splitFrames: true, offsetTable: true }),
+      "frames in two fragments, found by where each picture ends": writeDicom({ ...big, transferSyntax: lossless, splitFrames: true }),
+    };
+    for (const [how, file] of Object.entries(packed)) for (const k of [0, 1, 2]) {
+      const got = readDicom(file, k);
+      expect(Array.from(got.pixels), `${how}, frame ${k + 1}`).toEqual(Array.from(px.subarray(k * 1200, (k + 1) * 1200)));
+      expect(got.meta, how).toEqual(readDicom(plain, k).meta);
+    }
+    // one picture in several fragments is still one picture
+    const one = { ...base, rows: 30, columns: 40, signed: true, pixels: px.subarray(0, 1200), transferSyntax: lossless };
+    expect(readDicom(writeDicom({ ...one, splitFrames: true })).pixels).toEqual(readDicom(writeDicom(one)).pixels);
+  });
+
+  it("reads each frame of a lossy JPEG clip, and refuses only the frame that is damaged", () => {
+    const a = flatJpeg([[0], [255], [100], [201]], 2), b = flatJpeg([[40], [41], [42], [43]], 2);
+    const jpeg = { ...base, rows: 16, columns: 16, transferSyntax: "1.2.840.10008.1.2.4.50", pixels: new Uint8Array(0), frames: 2 };
+    const file = writeDicom({ ...jpeg, packedFrames: [a, b] });
+    expect([readDicom(file, 0).pixels[0], readDicom(file, 1).pixels[0], readDicom(file, 1).meta.lossy, readDicom(file, 1).meta.frames]).toEqual([0, 40, true, 2]);
+    const cut = writeDicom({ ...jpeg, packedFrames: [a, b.slice(0, -2)] }); // the second picture has lost its end
+    expect(readDicom(cut, 0).pixels[0]).toBe(0);
+    expect(() => readDicom(cut, 1)).toThrow(DicomError);
+    // a frame of another size than the header says is not stretched to fit
+    expect(() => readDicom(writeDicom({ ...jpeg, packedFrames: [a, flatJpeg([[9]], 1)] }), 1)).toThrow(DicomError);
+  });
+
+  it("refuses a frame that is not there, and a count of frames it cannot believe", () => {
+    const file = writeDicom({ ...clip, pixels: grey });
+    expect(() => readDicom(file, 3)).toThrow("no frame 4: it holds 3");
+    for (const k of [-1, 1.5, NaN, Infinity]) expect(() => readDicom(file, k)).toThrow(/has no frame/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: still }), 1)).toThrow("no frame 2: it holds 1");
+    for (const framesText of ["0", "-2", "2.5", "x", "3\\3", "9999999"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText })), framesText).toThrow(/damaged/);
+    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText: "4" }))).toThrow(/no complete image/); // four frames claimed, three stored
+  });
+
+  it("refuses a packed clip whose fragments cannot be told apart into its frames", () => {
+    const packed = { ...clip, pixels: grey, transferSyntax: lossless };
+    expect(() => readDicom(writeDicom({ ...packed, framesText: "4" }))).toThrow(/damaged/); // fewer fragments than frames
+    expect(() => readDicom(writeDicom({ ...packed, framesText: "2" }))).toThrow(/damaged/); // three pictures for two frames
+    expect(() => readDicom(writeDicom({ ...packed, splitFrames: true, offsetTable: true, framesText: "2" }))).toThrow(/damaged/); // a table of three for two frames
+    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, transferSyntax: RLE, framesText: "2" }))).toThrow(/damaged/); // in RLE a fragment is a frame, always
+    // a table that points into the middle of a fragment, and one whose frames are out of order
+    const file = writeDicom({ ...packed, splitFrames: true, offsetTable: true });
+    const table = file.findIndex((x, i) => x === 0xe0 && file[i + 1] === 0x7f && file[i + 2] === 0x10 && file[i + 3] === 0 && file[i + 4] === 0x4f) + 20;
+    const entry = (f: Uint8Array, n: number) => new DataView(f.buffer, f.byteOffset).getUint32(table + 4 * n, true);
+    const withEntry = (n: number, v: number) => { const f = file.slice(); new DataView(f.buffer).setUint32(table + 4 * n, v, true); return f; };
+    expect([entry(file, 0), entry(file, 1) > 0, entry(file, 2) > entry(file, 1)]).toEqual([0, true, true]); // the table is where this test thinks it is
+    expect(readDicom(file, 2).pixels).toEqual(readDicom(writeDicom({ ...clip, pixels: grey }), 2).pixels);
+    expect(() => readDicom(withEntry(1, entry(file, 1) + 2), 0)).toThrow(/damaged/);
+    expect(() => readDicom(withEntry(1, entry(file, 2)), 0)).toThrow(/damaged/);
+    expect(() => readDicom(withEntry(0, entry(file, 1)), 0)).toThrow(/damaged/);
+  });
+
+  it("refuses an enhanced file, whose values are described frame by frame", () => {
+    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, enhanced: true }))).toThrow(/enhanced DICOM file/);
+    expect(() => readDicom(writeDicom({ ...base, pixels: still, enhanced: true }))).toThrow(/enhanced DICOM file/);
   });
 });
 

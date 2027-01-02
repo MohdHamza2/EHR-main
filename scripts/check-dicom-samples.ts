@@ -20,8 +20,12 @@ for (const name of readdirSync(folder).sort()) {
     const w = defaultWindow(pixels, meta);
     let min = Infinity, max = -Infinity;
     for (const v of pixels) { if (v < min) min = v; if (v > max) max = v; }
+    // every later frame of a clip is read too, as the server does before it files one
+    const started = performance.now();
+    for (let f = 1; f < meta.frames; f++) { try { readDicom(bytes, f); } catch (e) { throw new Error(`frame ${f + 1}: ${(e as Error).message}`); } }
+    const clip = meta.frames > 1 ? `, clip of ${meta.frames} frames (${meta.frameTime ? `${Math.round(meta.frameTime * 10) / 10} ms apart` : "speed not stated"}; the later ones read in ${Math.round(performance.now() - started)} ms)` : "";
     shown++;
-    console.log(`${name}: ${meta.modality || "?"} ${meta.columns}x${meta.rows}${meta.colour ? " colour" : ""}${meta.lossy ? " LOSSY" : ""}, stored values ${min} to ${max}, window centre ${Math.round(w.center)} width ${Math.round(w.width)}, values fingerprint ${createHash("sha256").update(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)).digest("hex").slice(0, 12)}`);
+    console.log(`${name}: ${meta.modality || "?"} ${meta.columns}x${meta.rows}${meta.colour ? " colour" : ""}${meta.lossy ? " LOSSY" : ""}${clip}, stored values ${min} to ${max}, window centre ${Math.round(w.center)} width ${Math.round(w.width)}, values fingerprint ${createHash("sha256").update(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)).digest("hex").slice(0, 12)}`);
   } catch (e) {
     refused++;
     console.log(`${name}: REFUSED: ${(e as Error).message}`);
