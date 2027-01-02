@@ -565,6 +565,18 @@ describe("a file sent in pieces, for a slow or broken connection", () => {
     expect(await finish(nurse, ramesh.id, id(6), stillOf(6))).toMatchObject({ stored: 1 });
   });
 
+  it("refuses the join when a piece is no longer what was counted, fills no gap with nothing, and keeps the pieces", async () => {
+    const nurse = who["nurse.priya"], f = clipOf(41, 20), upload = id(41);
+    expect(pieceCount(f.length)).toBe(2);
+    await putAll(nurse, ramesh.id, upload, f);
+    // the first piece is replaced by a shorter one between the count and the read
+    const read = vi.spyOn(db.scanUploadPiece, "findUnique").mockImplementationOnce((() => Promise.resolve({ bytes: Buffer.alloc(1), patientId: ramesh.id })) as never);
+    await expect(finish(nurse, ramesh.id, upload, f)).rejects.toMatchObject(gone);
+    read.mockRestore();
+    expect([await stored(41), await held(upload)]).toEqual([null, 2]);
+    expect(await finish(nurse, ramesh.id, upload, f)).toMatchObject({ stored: 1 });
+  });
+
   it("holds at most two files a person on their way, and nothing for longer than six hours", async () => {
     const nurse = who["nurse.priya"], ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
     await db.scanUploadPiece.deleteMany({});
