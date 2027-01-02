@@ -913,6 +913,19 @@ Two independent reads of the audit entry being written inside steps that cannot 
 - **Left as they were, listed in the roadmap.** A theatre pause (sign in, time out, sign out), calling an operation off, withdrawing a stay, additions to a signed theatre note, stock received or adjusted, and the rest of the application still write the entry just after the change.
 - Not read by anyone independent: the change made after the second read (two lines in a test helper). Codex was asked on the pull request; its result is recorded there.
 
+### Fifty-fifth review, version 1.45.4
+
+One independent read of the audit entry being written inside five more steps. No new table, address, permission, dependency or setting.
+
+- **What changed.** A theatre pause (sign in, time out, sign out), calling an operation off, an addition to a signed operation note or anaesthetic record, and withdrawing a stay write their audit entry as the last statement of the same database transaction, which has 30 seconds.
+- **Found sound.** Refusals, their words and their status codes are unchanged; a refusal is thrown before the entry and nothing is half-written. Nothing runs after the entry in any of the five, and no plain audit write is reachable inside them. The only callers are the server actions, outside any transaction; confirming a death calls operations off with its own update, not through this function. No new lock cycle: each step takes its rows first (the patient and then the operation at the sign in, the operation alone otherwise, the stay for a withdrawal) and the trail's lock last, and the holder of the trail's lock never waits for a row.
+- **Tests found sound.** The fault test alone would also pass on the old code; the check after it that the row is unchanged is what proves the rule, and each of the seven cases has one. The transaction-number check cannot match by coincidence. On the two addition tables it is right only while one addition exists, which is where it stands. Each of the five rules switched off fails a test.
+- **Medium, older, wider, written down and not fixed.** A withdrawn stay is held while the withdrawal waits for the trail. A dose, a second check, a fluid entry or a handover charted in that wait reads the stay as open, waits for it, and is then saved on a withdrawn stay; a bill line can be added the same way. Before this change it needed the instant of the write. The care plan locks the stay and is not affected. The code's note says so and the roadmap has it as the next step.
+- **Low, written down.** The older deadlock between confirming a death and the first save of a theatre note has a slightly wider window, because the operation is now held through the wait; one side is stopped, nothing is saved by it, and trying again works. A time out reads whether the patient has died without holding the patient, so a death confirmed during its wait does not stop it. Work behind a held patient, operation or stay still gives up after five seconds, and calling an operation off is now a transaction that can fail to start when the database is busy, with nothing saved.
+- **Small point, applied.** Two variables in the pause's code had the same name.
+- **No test.** A fluid entry, dose or handover charted while a withdrawal waits; the 30-second limit.
+- Not read by anyone independent: the changes made after the read (the reworded note in the code and the renamed variable). Codex was asked on the pull request; its result is recorded there.
+
 ## Known limits
 
 - **Pieces of a scan file wait in the database, unfiled, for up to six hours.** They are patient images outside any record: tied to the person who sent them and the patient they are for, readable by nobody through the app, left out of backups, and removed when the file is filed or refused, within an hour of being six hours old, and at every start. They are not sealed while they wait.
