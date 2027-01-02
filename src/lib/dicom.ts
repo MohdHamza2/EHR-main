@@ -22,15 +22,16 @@ const NOT_READ: Record<string, string> = { "1.2.840.10008.1.2.4.80": "JPEG-LS", 
 /** Video forms (PS3.5 A.4.5 to A.4.8), named in the refusal: unpacked, such a clip would rarely fit an upload. */
 const VIDEO: Record<string, string> = Object.fromEntries(Object.entries({ "MPEG-2": [100, 101], "H.264": [102, 103, 104, 105, 106], "H.265": [107, 108] }).flatMap(([name, codes]) => codes.map((c) => [`1.2.840.10008.1.2.4.${c}`, name])));
 const BIG_ENDIAN = "1.2.840.10008.1.2.2";
-/** The most frames read from one file. Nothing that fits an upload of 8 MB comes near it, and a file that claims more is refused before any is unpacked. */
+/** The most frames read from one file: more than a clip that fits an upload of 8 MB ordinarily holds. A file that claims more is refused before any is unpacked. */
 export const MAX_FRAMES = 2000;
 /**
  * Storage classes whose files give their rescale, window and position frame by frame: the enhanced and the "legacy
- * converted enhanced" CT, MR and PET, enhanced MR colour, ultrasound volume, enhanced XA and XRF, 3D X-ray and breast
- * tomosynthesis (identifiers from PS3.6 Annex A). A file of one of these is refused also when those descriptions have
+ * converted enhanced" CT, MR and PET, enhanced MR colour, ultrasound volume, enhanced XA and XRF, 3D X-ray, breast
+ * tomosynthesis and projection, intravascular OCT, parametric map, segmentation, ophthalmic tomography and whole-slide
+ * microscopy (identifiers from PS3.6 Annex A). A file of one of these is refused also when those descriptions have
  * been stripped from it, because its values would then be shown as if they needed no rescale.
  */
-const ENHANCED = new Set(["2.1", "2.2", "4.1", "4.3", "4.4", "6.2", "12.1.1", "12.2.1", "13.1.1", "13.1.2", "13.1.3", "128.1", "130"].map((c) => `1.2.840.10008.5.1.4.1.1.${c}`));
+const ENHANCED = new Set(["2.1", "2.2", "4.1", "4.3", "4.4", "6.2", "12.1.1", "12.2.1", "13.1.1", "13.1.2", "13.1.3", "13.1.4", "13.1.5", "14.1", "14.2", "30", "66.4", "77.1.5.4", "77.1.6", "128.1", "130"].map((c) => `1.2.840.10008.5.1.4.1.1.${c}`));
 export const MAX_SIDE = 4096;
 export const MAX_UNPACKED = 8 * 1024 * 1024; // the same ceiling as one uploaded DICOM file
 
@@ -59,7 +60,7 @@ export interface DicomMeta {
 export type Pixels = Uint8Array | Uint16Array | Int16Array;
 const damaged = () => new DicomError("The DICOM file is damaged and could not be read.");
 const apart = () => new DicomError("The frames of this DICOM file could not be told apart. Export it again, uncompressed or with JPEG compression, and upload it.");
-const more = () => new DicomError("This DICOM file holds more pictures than it says it does, so some would be left out. Export it again and upload it.");
+const more = () => new DicomError("This DICOM file holds more pictures than it says it does, so some would be left out. Export it again, or export its pictures as separate files, and upload those.");
 
 /** True when the bytes are a DICOM Part 10 file: 128 bytes of preamble, then "DICM". */
 export const isDicom = (b: Uint8Array) => b.length > 132 && b[128] === 0x44 && b[129] === 0x49 && b[130] === 0x43 && b[131] === 0x4d;
@@ -376,7 +377,7 @@ export function openDicom(bytes: Uint8Array): OpenDicom {
   if (!colour && (samples !== 1 || !/^MONOCHROME[12]$/.test(photometric))) throw new DicomError(`This DICOM image stores its colours in a way this viewer does not read (${(photometric || "not stated").slice(0, 20)}, ${samples} values a pixel). Export it as RGB or greyscale and upload it again.`);
   // A count that is missing, zero or not a number is read as one picture, as it always was here; the checks below refuse a file that then holds more than it says
   const stated = text("x00280008"), frames = /^\+?\d+$/.test(stated) && Number(stated) > 0 ? Number(stated) : 1;
-  if (frames > MAX_FRAMES) throw new DicomError(`This DICOM file holds ${stated.replace("+", "")} frames, and this viewer reads up to ${MAX_FRAMES} in one file. Export the clip in shorter parts and upload those.`);
+  if (frames > MAX_FRAMES) throw new DicomError(`This DICOM file holds ${frames} frames, and this viewer reads up to ${MAX_FRAMES} in one file. Export the clip in shorter parts and upload those.`);
   if (rows < 1 || columns < 1 || rows > MAX_SIDE || columns > MAX_SIDE) throw new DicomError(`The image size is not supported (${columns} × ${rows}).`);
   if (bitsAllocated !== 8 && bitsAllocated !== 16) throw new DicomError(`Images stored with ${bitsAllocated} bits per value are not supported.`);
   if (colour && bitsAllocated !== 8) throw new DicomError("Colour images stored with 16 bits per value are not supported.");
@@ -389,7 +390,10 @@ export function openDicom(bytes: Uint8Array): OpenDicom {
   if (packed && length > MAX_UNPACKED) throw new DicomError("This packed DICOM image is too large to unpack here (over 8 MB). Export the study uncompressed, or at a smaller size.");
   // Pixel data in fragments under a syntax that says it is not packed would be read with the fragment headers as pixels
   if (!el || (packed ? !el.fragments?.length : el.hadUndefinedLength || el.length < frames * length || el.dataOffset + frames * length > bytes.length)) throw new DicomError("The DICOM file has no complete image in it.");
-  if (!packed && el.length > frames * length + 1) throw more(); // one byte may pad the data to an even length
+  // One byte may pad the data to an even length. A single picture may carry more padding than that, as some writers add, short of a whole
+  // further picture; in a clip, any more would be a sign that its frames are not where this reader would look for them.
+  const extra = packed ? 0 : el.length - frames * length;
+  if (extra > 1 && (frames > 1 || extra >= length)) throw more();
   const uids = { studyInstanceUid: text("x0020000d"), seriesUid: text("x0020000e"), sopInstanceUid: text("x00080018") };
   if (Object.values(uids).some((u) => !/^[0-9.]{3,64}$/.test(u))) throw new DicomError("The DICOM file is missing its study or image identifiers.");
   const signed = !colour && d.uint16("x00280103") === 1;
@@ -400,7 +404,7 @@ export function openDicom(bytes: Uint8Array): OpenDicom {
   const width = num(d.string("x00281051"));
   // One speed for all the frames is stated only by Frame Time, and not when the file also gives each frame a time of its own, or says its frames
   // are ordered by something other than that time: the frame increment pointer (PS3.3 C.7.6.5 and C.7.6.6). A rate for display is not a recorded speed.
-  const pointer = d.elements.x00280009, orderedBy = pointer ? Array.from({ length: pointer.length >> 2 }, (_, i) => `${d.uint16("x00280009", 2 * i)},${d.uint16("x00280009", 2 * i + 1)}`) : [];
+  const pointer = d.elements.x00280009, orderedBy = pointer ? Array.from({ length: Math.min(pointer.length >> 2, 16) }, (_, i) => `${d.uint16("x00280009", 2 * i)},${d.uint16("x00280009", 2 * i + 1)}`) : [];
   const each = !d.elements.x00181065 && (!pointer || orderedBy.includes(`${0x0018},${0x1063}`)) ? num(d.string("x00181063")) ?? 0 : 0;
   return {
     meta: {

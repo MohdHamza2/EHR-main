@@ -168,6 +168,8 @@ test("a clip is filed as one image, stepped through frame by frame and played, a
   const play = viewer.getByRole("button", { name: "Play", exact: true }), pause = viewer.getByRole("button", { name: "Pause", exact: true });
   const frames = viewer.getByRole("slider", { name: /^Frame \d of \d$/ }), images = viewer.getByRole("slider", { name: /^Image \d of 4/ });
   const slower = viewer.getByText("Playing slower than recorded.");
+  // While a clip plays, the frame on screen is asked for many times a second: a slower question could keep missing the frame it waits for
+  const frameShown = (want: RegExp) => expect.poll(() => canvas.getAttribute("aria-label"), { intervals: [40], timeout: 15_000 }).toMatch(want);
 
   // the first clip opens on its first frame, and says how many frames it has and how fast the file says they go
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 1 of 4, frame 1 of 4");
@@ -182,13 +184,11 @@ test("a clip is filed as one image, stepped through frame by frame and played, a
   expect(await stripe()).toEqual([2]);
   await expect(viewer.getByLabel("Level")).toHaveValue("500"); // a greyscale clip keeps its window controls
 
-  // Play moves through the frames and comes round to the first again. Inverting on the way draws a frame again, which is not a late frame.
+  // Play moves through the frames and comes round to the first again
   await play.click();
-  await expect(canvas).toHaveAccessibleName(/frame 4 of 4$/);
-  await viewer.getByRole("button", { name: "Invert" }).click();
-  await viewer.getByRole("button", { name: "Invert" }).click();
-  await expect(canvas).toHaveAccessibleName(/frame 1 of 4$/);
-  await expect(canvas).toHaveAccessibleName(/frame 2 of 4$/);
+  await frameShown(/frame 4 of 4$/);
+  await frameShown(/frame 1 of 4$/);
+  await frameShown(/frame 2 of 4$/);
   // Pause holds the frame it is on, and the picture on screen is the frame the label names
   await pause.click();
   const held = await canvas.getAttribute("aria-label");
@@ -201,18 +201,29 @@ test("a clip is filed as one image, stepped through frame by frame and played, a
   // Moving to the next image while this one plays leaves the playing behind. It is a colour clip packed with RLE; a rate
   // for display is all the file gives, and that is not called its recorded speed.
   await play.click();
+  await frameShown(/frame [^1] of 4$/);
   await viewer.getByRole("button", { name: "Next" }).click();
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 4, frame 1 of 3");
   await expect(play).toBeVisible();
   await expect(pause).toHaveCount(0);
+  // and coming back to the first finds it at its first frame, standing still, with no notice: it does not take up where it was left
+  await viewer.getByRole("button", { name: "Previous" }).click();
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 1 of 4, frame 1 of 4");
+  await expect(play).toBeVisible();
+  await nurse.waitForTimeout(1200);
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 1 of 4, frame 1 of 4");
+  await expect(pause).toHaveCount(0);
+  await expect(slower).toHaveCount(0);
+  await viewer.getByRole("button", { name: "Next" }).click();
+  await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 4, frame 1 of 3");
   await expect(viewer.getByText(/3 frames in one file\. The file does not state one speed for them: Play shows 10 a second, which is not a recorded speed\./)).toBeVisible();
   expect([await at(4), await at(12)]).toEqual([[255, 0, 0], [0, 0, 0]]);
   await nurse.waitForTimeout(700);
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 2 of 4, frame 1 of 3"); // it really is standing still
   // played, it moves, and is never said to be slower than a recording it has no speed for
   await play.click();
-  await expect(canvas).toHaveAccessibleName(/frame 3 of 3$/);
-  await expect(canvas).toHaveAccessibleName(/frame 1 of 3$/);
+  await frameShown(/frame 3 of 3$/);
+  await frameShown(/frame 1 of 3$/);
   await pause.click();
   await expect(slower).toHaveCount(0);
   await frames.focus();
@@ -232,6 +243,7 @@ test("a clip is filed as one image, stepped through frame by frame and played, a
   expect([await at(4), await at(20)]).toEqual([[0, 0, 0], [255, 0, 0]]);
   await expect(frames).toBeDisabled();
   await expect(play).toBeDisabled();
+  await expect(viewer.getByRole("button", { name: "Invert" })).toBeDisabled();
   arrive();
   await expect(canvas).toHaveAccessibleName("Ultrasound of HEART, image 4 of 4, frame 1 of 2");
   await nurse.unroute("**/api/imaging/*");

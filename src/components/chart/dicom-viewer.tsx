@@ -42,6 +42,8 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
   const mine = clip.id === id ? clip : { id, frame: 0, playing: false, slow: false };
   const { frame, playing } = mine;
   const change = (patch: Partial<typeof clip>) => setClip({ ...mine, ...patch });
+  // Going to an image, also back to one seen before, starts it afresh: first frame, standing still, with no notice or error left from before
+  const go = (to: number) => { setIndex(to); setClip({ id: "", frame: 0, playing: false, slow: false }); setError(undefined); };
 
   // A clip does not go on playing in a tab nobody is looking at: the browser slows its timers there, which is not this computer being slow
   useEffect(() => {
@@ -63,7 +65,7 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
           if (clips.current.length > KEPT_CLIPS) cache.current.delete(clips.current.shift()!);
           return { meta: file.meta, first, frame: file.frame };
         }));
-      }
+      } else if (clips.current.includes(imageId)) clips.current = [...clips.current.filter((c) => c !== imageId), imageId]; // a clip in use is the last to be let go
       return cache.current.get(imageId)!;
     };
     load(id).then((l) => {
@@ -103,6 +105,7 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
       if (after) void load(after).catch(() => {}); // the next image is ready before it is asked for
     }).catch((e: Error) => {
       cache.current.delete(id);
+      clips.current = clips.current.filter((c) => c !== id);
       if (!current) return;
       // the picture of another image must not stay on screen under this image's error
       const c = canvas.current;
@@ -126,7 +129,7 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
         <canvas
           ref={canvas} role="img" aria-label={on < 0 ? `${label}, image ${index + 1} of ${imageIds.length}${error ? "" : ", loading"}` : `${label}, image ${on + 1} of ${imageIds.length}${frames > 1 ? `, frame ${at + 1} of ${frames}` : ""}`} className="mx-auto block touch-none select-none"
           style={{ width: large ? "min(100%, 1024px)" : "min(100%, 512px)", imageRendering: "pixelated", cursor: colour ? "default" : "crosshair" }}
-          onPointerDown={(e) => { if (win && !colour) { drag.current = { x: e.clientX, y: e.clientY, win }; e.currentTarget.setPointerCapture(e.pointerId); } }}
+          onPointerDown={(e) => { if (win && !colour && !loading) { drag.current = { x: e.clientX, y: e.clientY, win }; e.currentTarget.setPointerCapture(e.pointerId); } }}
           onPointerMove={(e) => { const d = drag.current; if (d) set({ width: d.win.width + (e.clientX - d.x) * Math.max(1, d.win.width / 200), center: d.win.center + (e.clientY - d.y) * Math.max(1, d.win.width / 200) }); }}
           onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}
         />
@@ -137,11 +140,11 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
       <div className="flex flex-wrap items-end gap-x-4 gap-y-2 text-sm">
         {imageIds.length > 1 && (
           <div className="flex items-end gap-2">
-            <button type="button" className={button} disabled={index === 0} onClick={() => setIndex(index - 1)}>Previous</button>
+            <button type="button" className={button} disabled={index === 0} onClick={() => go(index - 1)}>Previous</button>
             <label className="text-xs">{on < 0 || !loading ? `Image ${index + 1} of ${imageIds.length}` : `Image ${on + 1} of ${imageIds.length}, loading image ${index + 1}…`}
-              <input type="range" min={1} max={imageIds.length} value={index + 1} onChange={(e) => setIndex(Number(e.target.value) - 1)} className="block w-44" />
+              <input type="range" min={1} max={imageIds.length} value={index + 1} onChange={(e) => go(Number(e.target.value) - 1)} className="block w-44" />
             </label>
-            <button type="button" className={button} disabled={index >= imageIds.length - 1} onClick={() => setIndex(index + 1)}>Next</button>
+            <button type="button" className={button} disabled={index >= imageIds.length - 1} onClick={() => go(index + 1)}>Next</button>
           </div>
         )}
         {frames > 1 && (
@@ -152,12 +155,12 @@ export function DicomViewer({ imageIds, label, ct }: { imageIds: string[]; label
             </label>
           </div>
         )}
-        {!colour && m && <><label className="text-xs">Level<input type="number" value={win ? Math.round(win.center) : ""} onChange={(e) => set({ center: Number(e.target.value) })} className="field block w-24 py-1" /></label>
-        <label className="text-xs">Width<input type="number" min={1} value={win ? Math.round(win.width) : ""} onChange={(e) => set({ width: Number(e.target.value) })} className="field block w-24 py-1" /></label></>}
+        {!colour && m && <><label className="text-xs">Level<input type="number" disabled={loading} value={win ? Math.round(win.center) : ""} onChange={(e) => set({ center: Number(e.target.value) })} className="field block w-24 py-1" /></label>
+        <label className="text-xs">Width<input type="number" min={1} disabled={loading} value={win ? Math.round(win.width) : ""} onChange={(e) => set({ width: Number(e.target.value) })} className="field block w-24 py-1" /></label></>}
         <div className="flex flex-wrap gap-1">
-          {ct && !colour && CT_WINDOWS.map((w) => <button key={w.name} type="button" className={button} aria-pressed={chosen?.center === w.center && chosen?.width === w.width} onClick={() => setChosen({ center: w.center, width: w.width })}>{w.name}</button>)}
-          {!colour && <button type="button" className={button} disabled={!chosen} onClick={() => setChosen(null)}>Window from file</button>}
-          <button type="button" className={button} aria-pressed={invert} onClick={() => setInvert(!invert)}>Invert</button>
+          {ct && !colour && CT_WINDOWS.map((w) => <button key={w.name} type="button" className={button} disabled={loading} aria-pressed={chosen?.center === w.center && chosen?.width === w.width} onClick={() => setChosen({ center: w.center, width: w.width })}>{w.name}</button>)}
+          {!colour && <button type="button" className={button} disabled={!chosen || loading} onClick={() => setChosen(null)}>Window from file</button>}
+          <button type="button" className={button} disabled={loading} aria-pressed={invert} onClick={() => setInvert(!invert)}>Invert</button>
           <button type="button" className={button} aria-pressed={large} onClick={() => setLarge(!large)}>{large ? "Smaller" : "Larger"}</button>
         </div>
       </div>

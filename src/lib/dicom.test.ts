@@ -531,7 +531,13 @@ describe("a clip: several frames in one file", () => {
     // but three pictures under such a count, under no count, or under a smaller one, are not shown as fewer
     for (const framesText of ["0", "-2", "2.5", "x", "3\\3", "1", "2"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText })), framesText).toThrow(more);
     expect(() => readDicom(writeDicom({ ...base, pixels: grey }))).toThrow(more);
-    expect(readDicom(writeDicom({ ...base, rows: 1, columns: 3, pixels: Uint8Array.from([1, 2, 3]) })).pixels.length).toBe(3); // one byte that pads the data to an even length is not a picture
+    // one byte that pads the data to an even length is not a picture, in a still or in a clip
+    expect(readDicom(writeDicom({ ...base, rows: 1, columns: 3, pixels: Uint8Array.from([1, 2, 3]) })).pixels.length).toBe(3);
+    expect(readDicom(writeDicom({ ...base, rows: 1, columns: 1, frames: 3, pixels: Uint8Array.from([1, 2, 3]) }), 2).pixels[0]).toBe(3);
+    // a single picture may be padded further, as some writers do, short of a whole second picture; a clip may not
+    expect(Array.from(readDicom(writeDicom({ ...base, pixels: Uint16Array.from([...still, 0, 0]) })).pixels)).toEqual(Array.from(still));
+    expect(() => readDicom(writeDicom({ ...base, pixels: grey.subarray(0, 12) }))).toThrow(more);
+    expect(() => readDicom(writeDicom({ ...clip, pixels: Uint16Array.from([...grey, 0]) }))).toThrow(more);
     // more frames than are read from one file, whatever the file then holds
     for (const framesText of ["2001", "9999999", "99999999999999999999"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, framesText })), framesText).toThrow(/reads up to 2000 in one file/);
     const most = writeDicom({ ...base, rows: 1, columns: 1, frames: 2000, pixels: Uint8Array.from({ length: 2000 }, (_, i) => i % 251) });
@@ -569,12 +575,13 @@ describe("a clip: several frames in one file", () => {
 
   it("refuses an enhanced file, whose values are described frame by frame, also when that description has been stripped from it", () => {
     const enhanced = /enhanced DICOM file/;
-    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, enhanced: true }))).toThrow(enhanced);
-    expect(() => readDicom(writeDicom({ ...base, pixels: still, enhanced: true }))).toThrow(enhanced);
-    // Enhanced CT, legacy converted enhanced MR and enhanced PET by their storage class alone
-    for (const c of ["2.1", "4.4", "130"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, sopClass: `1.2.840.10008.5.1.4.1.1.${c}` })), c).toThrow(enhanced);
+    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, enhanced: "shared" }))).toThrow(enhanced);
+    expect(() => readDicom(writeDicom({ ...clip, pixels: grey, enhanced: "each" }))).toThrow(enhanced);
+    expect(() => readDicom(writeDicom({ ...base, pixels: still, enhanced: "shared" }))).toThrow(enhanced);
+    // by their storage class alone: each enhanced class this reader knows of
+    for (const c of ["2.1", "2.2", "4.1", "4.3", "4.4", "6.2", "12.1.1", "12.2.1", "13.1.1", "13.1.2", "13.1.3", "13.1.4", "13.1.5", "14.1", "14.2", "30", "66.4", "77.1.5.4", "77.1.6", "128.1", "130"]) expect(() => readDicom(writeDicom({ ...clip, pixels: grey, sopClass: `1.2.840.10008.5.1.4.1.1.${c}` })), c).toThrow(enhanced);
     // the classic classes for the same machines are read: CT, MR, and the ultrasound and angiography clips
-    for (const c of ["2", "4", "3.1", "12.1"]) expect(readDicom(writeDicom({ ...clip, pixels: grey, sopClass: `1.2.840.10008.5.1.4.1.1.${c}` }), 2).meta.frames, c).toBe(3);
+    for (const c of ["2", "4", "3.1", "6.1", "12.1", "12.2", "20", "7", "77.1.5.1"]) expect(readDicom(writeDicom({ ...clip, pixels: grey, sopClass: `1.2.840.10008.5.1.4.1.1.${c}` }), 2).meta.frames, c).toBe(3);
   });
 
   it("names a video, which it does not read, and says what to export in its place", () => {

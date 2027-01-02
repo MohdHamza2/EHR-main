@@ -48,8 +48,8 @@ export interface SyntheticDicom {
   sopClass?: string;
   /** For a packed clip: write the table that says where each frame starts; break each frame into two fragments. */
   offsetTable?: boolean; splitFrames?: boolean;
-  /** Mark the file as an enhanced one, whose values are described frame by frame (an empty shared functional groups sequence). */
-  enhanced?: boolean;
+  /** Mark the file as an enhanced one, whose values are described frame by frame: an empty sequence of the descriptions shared by all frames, or of those given for each. */
+  enhanced?: "shared" | "each";
   /** Written as the number of frames, whatever `frames` says: for files that lie. */
   framesText?: string;
 }
@@ -176,7 +176,7 @@ export function writeDicom(s: SyntheticDicom): Uint8Array {
     [0x00280002, "US", samples], [0x00280004, "CS", s.photometric ?? (s.inverted ? "MONOCHROME1" : "MONOCHROME2")], ...(s.planar === undefined ? [] : [[0x00280006, "US", s.planar] as Element]), ...optional(0x00280008, "IS", s.framesText ?? s.frames), ...(s.orderedBy ? [[0x00280009, "AT", new Uint8Array(new Uint16Array(s.orderedBy.flatMap((t) => [t >>> 16, t & 0xffff])).buffer)] as Element] : []), [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
     [0x00280030, "DS", "0.7\\0.7"], [0x00280100, "US", bits], [0x00280101, "US", stored], [0x00280102, "US", stored - 1], [0x00280103, "US", s.signed ? 1 : 0],
     ...optional(0x00281050, "DS", s.windowCenter), ...optional(0x00281051, "DS", s.windowWidth), [0x00281052, "DS", String(s.intercept ?? 0)], [0x00281053, "DS", String(s.slope ?? 1)],
-    ...optional(0x00282110, "CS", s.lossy ? "01" : undefined), ...(s.enhanced ? [[0x52009229, "SQ", new Uint8Array(0)] as Element] : []),
+    ...optional(0x00282110, "CS", s.lossy ? "01" : undefined), ...(s.enhanced ? [[s.enhanced === "shared" ? 0x52009229 : 0x52009230, "SQ", new Uint8Array(0)] as Element] : []),
   ] as Element[]).map(element), packed ? encapsulated(packed, s.offsetTable, s.splitFrames) : element([0x7fe00010, "OW", pixelBytes])]);
   const preamble = new Uint8Array(132);
   preamble.set([0x44, 0x49, 0x43, 0x4d], 128);
