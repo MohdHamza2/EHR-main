@@ -876,6 +876,21 @@ Two independent reads of a part of an upload being sent again by itself: the fir
 - **Accepted, written down.** The audit entry for a filing is written after the images are stored; if that write fails, the repeat succeeds and the trail says "already on file" (roadmap). After a proxy's 504 the first filing may still be running while up to three more start. Some browsers repeat a request by themselves on a 408; nothing was filed by then and filing skips what is on file.
 - Not read by anyone independent: the changes after the second read, which include looking again under the lock. No automatic test covers the idle sign-out being held off, the ten-minute limit, or a second meeting in the same instant. Codex was asked on the pull request; its result is recorded there.
 
+### Fifty-third review, version 1.45.2
+
+One independent read of the audit entry being written inside the filing of a scan. No new table, address, permission, dependency or setting. The audit writer (`src/lib/audit.ts`) can now write in a caller's transaction.
+
+- **What changed.** Filing a scan (files, joined pieces, the imaging interface, pictures), saving or signing a report, and removing a study now write their audit entry as the last step of the same database transaction. The trail's lock is then held until that transaction ends.
+- **Found sound.** No deadlock: after taking the trail's lock a transaction only reads and inserts audit rows and commits, so it never waits for something another audit writer holds. The chain stays one line: the last entry is read after the lock is granted, and numbers are given under the lock. The repeat of a new study that met another upload writes exactly one entry with the right count. Return values, entry texts and counts are unchanged.
+- **Low, fixed and tested. A fault of the audit trail could be misread.** The new-study step treats a "unique" error as "another upload filed this study". With the entry written in the same step, a unique error of the audit table would have read "being filed by another upload", and a large file's pieces would have been dropped. Only the study number's clash is read that way now.
+- **Medium, older, fixed and tested. Removing a study had the same gap, and it could not be repeated:** the study was gone and nothing said who removed it. Removal and entry are one transaction now.
+- **Medium, older, fixed and tested. A study signed in the instant of its removal could be removed**, against the rule that a reported study stays. The removal is conditional on "not reported" now.
+- **Low, older, fixed and tested. Saving or signing a report** wrote its entry afterwards; a failed entry on signing could never be written later.
+- **Low, applied.** The writer's comment states that the caller's transaction must be the default kind and must not be followed by a plain audit write. A test files several studies while other entries are written and checks the chain.
+- **Not measured.** How long other audit writes wait while a 64 MB file is committed. They give up after five seconds, so a very slow commit would fail reads of patient data behind it; PostgreSQL writes most of a large transaction before the commit, so the added time is expected to be small.
+- **Not checked.** That an entry written inside a filing still carries the request's address and browser; the tests run outside a request.
+- Not read by anyone independent: the changes made after the read (the three older points and the narrower error reading). Codex was asked on the pull request; its result is recorded there.
+
 ## Known limits
 
 - **Pieces of a scan file wait in the database, unfiled, for up to six hours.** They are patient images outside any record: tied to the person who sent them and the patient they are for, readable by nobody through the app, left out of backups, and removed when the file is filed or refused, within an hour of being six hours old, and at every start. They are not sealed while they wait.

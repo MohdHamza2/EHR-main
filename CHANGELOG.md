@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.45.2 (2 January 2027): a stored scan always has its audit entry
+
+The audit entry that says who filed a scan was written after the images were saved. If that write failed, the images stayed on the chart, the upload was sent again, and the trail said "already on file" without saying who stored them.
+
+### Changed
+
+- **A scan and its audit entry are saved together or not at all.** This holds for scan files from the upload form, for large files joined from pieces, for studies sent by the imaging interface, and for pictures. If the entry cannot be written, nothing is stored and the upload can be sent again.
+- **A report and its audit entry the same**, for a draft and for a signing. A signing cannot be repeated, so its entry could otherwise never be written.
+- **Removing a study filed by mistake and its audit entry the same.** A removal cannot be repeated either.
+- **A study signed in the same instant as its removal stays.** The check and the removal were two steps; a signed report could be removed between them.
+- A fault in the audit trail itself is reported as it is, where it could have read "being filed by another upload".
+
+### Limits
+
+- The audit trail has one writer at a time. A filing now holds that place until its images are committed, so other audit entries wait a moment longer behind a large file. Not measured with a 64 MB file.
+- Everywhere else in the application the audit entry is still written just after the change it records.
+- No database table changed.
+
 ## 1.45.1 (2 January 2027): a study of many small files is sent again by itself
 
 Since 1.45.0 one request carries at most 8 MB of files, so a CT of 200 slices goes in about 14 requests. A large file's pieces were tried again when the connection dropped; these ordinary requests were not, so the commonest study had more chances to fail than before.
@@ -21,7 +39,7 @@ Since 1.45.0 one request carries at most 8 MB of files, so a CT of 200 slices go
 ### Limits
 
 - On a dead connection one press of the button can run for about 40 minutes before it gives up (four sendings of ten minutes).
-- If the audit entry cannot be written after the images are stored, the first sending fails and the repeat succeeds: the images are on the chart and the audit entry says "already on file", not who stored them.
+- If the audit entry cannot be written after the images are stored, the first sending fails and the repeat succeeds: the images are on the chart and the audit entry says "already on file", not who stored them. (Closed in 1.45.2.)
 - A study removed between two sendings is made again by the repeat, with only that part's images.
 - No database table changed.
 
