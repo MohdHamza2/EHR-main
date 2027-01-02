@@ -38,6 +38,20 @@ export interface SyntheticDicom {
   photometric?: string; planar?: 0 | 1; bitsStored?: number; lossy?: boolean;
   /** A packed frame made elsewhere (see `flatJpeg`), stored as it is. `pixels` then only tells the bit depth. */
   frame?: Uint8Array;
+  /** A clip: `pixels` holds this many frames one after another, each of `rows` by `columns`. */
+  frames?: number;
+  /** Several packed frames made elsewhere, in place of `frame`. */
+  packedFrames?: Uint8Array[];
+  /** Milliseconds between frames; frames a second for display; a time for each frame ("0\\20\\200"); and the tags the file says its frames are ordered by (0x00181063 is the frame time). */
+  frameTime?: number; cineRate?: number; frameTimeVector?: string; orderedBy?: number[];
+  /** Written as the storage class in place of Secondary Capture. */
+  sopClass?: string;
+  /** For a packed clip: write the table that says where each frame starts; break each frame into two fragments. */
+  offsetTable?: boolean; splitFrames?: boolean;
+  /** Mark the file as an enhanced one, whose values are described frame by frame: an empty sequence of the descriptions shared by all frames, or of those given for each. */
+  enhanced?: "shared" | "each";
+  /** Written as the number of frames, whatever `frames` says: for files that lie. */
+  framesText?: string;
 }
 
 /** Bits written most significant first, with the zero byte JPEG puts after each 0xFF, and ones to fill the last byte (ITU-T T.81 F.1.2.3). */
@@ -117,21 +131,33 @@ function packBits(b: Uint8Array): number[] {
   if (out.length % 2) out.push(0); // segments have even length
   return out;
 }
-/** One RLE Lossless frame of two segments (high bytes, low bytes). */
-function rleFrame(bytes: Uint8Array): Uint8Array {
-  const plane = (k: number) => packBits(bytes.filter((_, i) => i % 2 === k));
-  const high = plane(1), low = plane(0), head = new DataView(new ArrayBuffer(64));
-  head.setUint32(0, 2, true); head.setUint32(4, 64, true); head.setUint32(8, 64 + high.length, true);
-  return Uint8Array.from([...new Uint8Array(head.buffer), ...high, ...low]);
+/** One RLE Lossless frame: a segment for each byte of a value, in the order given (16 bits: high bytes, low bytes; colour: reds, greens, blues). */
+function rleFrame(bytes: Uint8Array, order: number[]): Uint8Array {
+  const planes = order.map((k) => packBits(bytes.filter((_, i) => i % order.length === k))), head = new DataView(new ArrayBuffer(64));
+  head.setUint32(0, order.length, true);
+  let at = 64;
+  for (const [s, p] of planes.entries()) { head.setUint32(4 + 4 * s, at, true); at += p.length; }
+  return Uint8Array.from([...new Uint8Array(head.buffer), ...planes.flat()]);
 }
-/** The pixel data element of a packed file (PS3.5 A.4): an empty offset table, then the frame as one fragment of even length. */
-function encapsulated(frame: Uint8Array): Uint8Array {
+/**
+ * The pixel data element of a packed file (PS3.5 A.4): the offset table (empty unless `table`), then each frame as one
+ * fragment of even length, or as two when `split`.
+ */
+function encapsulated(frames: Uint8Array[], table = false, split = false): Uint8Array {
   const item = (body: Uint8Array) => { const h = new DataView(new ArrayBuffer(8)); h.setUint16(0, 0xfffe, true); h.setUint16(2, 0xe000, true); h.setUint32(4, body.length, true); return join([new Uint8Array(h.buffer), body]); };
-  return join([Uint8Array.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]), item(new Uint8Array(0)), item(frame.length % 2 ? Uint8Array.from([...frame, 0]) : frame), Uint8Array.from([0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0])]);
+  const even = (b: Uint8Array) => (b.length % 2 ? Uint8Array.from([...b, 0]) : b);
+  const offsets: number[] = [], items: Uint8Array[] = [];
+  let at = 0;
+  for (const f of frames) {
+    offsets.push(at);
+    const cut = split ? (f.length >> 2) * 2 : 0; // an even place to break the frame
+    for (const piece of cut ? [f.subarray(0, cut), even(f.subarray(cut))] : [even(f)]) { const written = item(piece); items.push(written); at += written.length; }
+  }
+  return join([Uint8Array.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]), item(table ? new Uint8Array(new Uint32Array(offsets).buffer) : new Uint8Array(0)), ...items, Uint8Array.from([0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0])]);
 }
 
 export function writeDicom(s: SyntheticDicom): Uint8Array {
-  const sopClass = "1.2.840.10008.5.1.4.1.1.7"; // Secondary Capture: the honest class for an image no scanner made
+  const sopClass = s.sopClass ?? "1.2.840.10008.5.1.4.1.1.7"; // Secondary Capture: the honest class for an image no scanner made
   const meta = join(([
     [0x00020001, "OB", Uint8Array.from([0, 1])], [0x00020002, "UI", sopClass], [0x00020003, "UI", s.sopUid],
     [0x00020010, "UI", s.transferSyntax ?? "1.2.840.10008.1.2.1"], [0x00020012, "UI", "2.25.329800735698586629295641978511506172918"],
@@ -139,17 +165,19 @@ export function writeDicom(s: SyntheticDicom): Uint8Array {
   const optional = (tag: number, vr: string, v: string | number | undefined): Element[] => (v === undefined ? [] : [[tag, vr, String(v)]]);
   const pixelBytes = new Uint8Array(s.pixels.buffer, s.pixels.byteOffset, s.pixels.byteLength);
   const syntax = s.transferSyntax ?? "", samples = s.samplesPerPixel ?? 1, bits = s.pixels.BYTES_PER_ELEMENT * 8, stored = s.bitsStored ?? bits;
-  const frame = s.frame ?? (syntax === "1.2.840.10008.1.2.5" ? rleFrame(pixelBytes) : /^1\.2\.840\.10008\.1\.2\.4\.(57|70)$/.test(syntax) ? losslessJpeg(s.pixels, s.rows, s.columns, samples, stored) : undefined);
+  const count = s.frames ?? 1, each = s.pixels.length / count, width = s.pixels.BYTES_PER_ELEMENT;
+  const pack = (px: SyntheticDicom["pixels"]) => (syntax === "1.2.840.10008.1.2.5" ? rleFrame(new Uint8Array(px.buffer, px.byteOffset, px.byteLength), samples === 3 ? [0, 1, 2] : width === 2 ? [1, 0] : [0]) : losslessJpeg(px, s.rows, s.columns, samples, stored));
+  const packed = s.packedFrames ?? (s.frame ? [s.frame] : /^1\.2\.840\.10008\.1\.2\.(5|4\.57|4\.70)$/.test(syntax) ? Array.from({ length: count }, (_, k) => pack(s.pixels.subarray(k * each, (k + 1) * each))) : undefined);
   const data = join([...([
     [0x00080016, "UI", sopClass], [0x00080018, "UI", s.sopUid], [0x00080020, "DA", s.studyDate ?? "20260115"], ...optional(0x00080050, "SH", s.accession),
-    [0x00080060, "CS", s.modality ?? "CT"], ...optional(0x00081030, "LO", s.description),
+    [0x00080060, "CS", s.modality ?? "CT"], ...optional(0x00081030, "LO", s.description), ...optional(0x00180040, "IS", s.cineRate), ...optional(0x00181063, "DS", s.frameTime), ...optional(0x00181065, "DS", s.frameTimeVector),
     [0x00100010, "PN", s.patientName ?? "SYNTHETIC^PHANTOM"], [0x00100020, "LO", s.patientId], ...optional(0x00100030, "DA", s.birthDate), ...optional(0x00180015, "CS", s.bodyPart),
     [0x0020000d, "UI", s.studyUid], [0x0020000e, "UI", s.seriesUid ?? `${s.studyUid}.1`], ...optional(0x00200013, "IS", s.instanceNumber),
-    [0x00280002, "US", samples], [0x00280004, "CS", s.photometric ?? (s.inverted ? "MONOCHROME1" : "MONOCHROME2")], ...(s.planar === undefined ? [] : [[0x00280006, "US", s.planar] as Element]), [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
+    [0x00280002, "US", samples], [0x00280004, "CS", s.photometric ?? (s.inverted ? "MONOCHROME1" : "MONOCHROME2")], ...(s.planar === undefined ? [] : [[0x00280006, "US", s.planar] as Element]), ...optional(0x00280008, "IS", s.framesText ?? s.frames), ...(s.orderedBy ? [[0x00280009, "AT", new Uint8Array(new Uint16Array(s.orderedBy.flatMap((t) => [t >>> 16, t & 0xffff])).buffer)] as Element] : []), [0x00280010, "US", s.rows], [0x00280011, "US", s.columns],
     [0x00280030, "DS", "0.7\\0.7"], [0x00280100, "US", bits], [0x00280101, "US", stored], [0x00280102, "US", stored - 1], [0x00280103, "US", s.signed ? 1 : 0],
     ...optional(0x00281050, "DS", s.windowCenter), ...optional(0x00281051, "DS", s.windowWidth), [0x00281052, "DS", String(s.intercept ?? 0)], [0x00281053, "DS", String(s.slope ?? 1)],
-    ...optional(0x00282110, "CS", s.lossy ? "01" : undefined),
-  ] as Element[]).map(element), frame ? encapsulated(frame) : element([0x7fe00010, "OW", pixelBytes])]);
+    ...optional(0x00282110, "CS", s.lossy ? "01" : undefined), ...(s.enhanced ? [[s.enhanced === "shared" ? 0x52009229 : 0x52009230, "SQ", new Uint8Array(0)] as Element] : []),
+  ] as Element[]).map(element), packed ? encapsulated(packed, s.offsetTable, s.splitFrames) : element([0x7fe00010, "OW", pixelBytes])]);
   const preamble = new Uint8Array(132);
   preamble.set([0x44, 0x49, 0x43, 0x4d], 128);
   return join([preamble, element([0x00020000, "UL", meta.length]), meta, data]);
