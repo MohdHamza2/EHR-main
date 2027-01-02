@@ -24,6 +24,7 @@ import { TrendChart } from "@/components/chart/trend-chart";
 import * as act from "@/app/actions";
 import { LetterEditor } from "@/components/chart/letter-editor";
 import { DicomViewer } from "@/components/chart/dicom-viewer";
+import { DicomUpload } from "@/components/chart/dicom-upload";
 import { StoredPicture } from "@/components/chart/stored-picture";
 import { speechReady } from "@/lib/ai/speech";
 import { careTeam, NOT_ON_TEAM, RESTRICTED, TEAM_REASONS, TEAM_VISIT_MONTHS } from "@/server/access";
@@ -496,10 +497,10 @@ async function ImagingTab({ chart, actor }: TabProps) {
             <div><label className="label" htmlFor="images">Pictures</label><input id="images" name="images" type="file" accept="image/png,image/jpeg" multiple required className="field" aria-describedby="images-hint" /><p id="images-hint" className="hint mt-1">Up to 3 PNG or JPEG pictures, 5 MB each: an export from the viewer or a photograph of the film. Check the name on the film matches this patient.</p></div>
           </ActionForm>
           <h3 className="label mb-2 mt-6">Or upload the original DICOM files</h3>
-          <ActionForm action={act.uploadDicomAction.bind(null, chart.id)} submit="Upload DICOM study" variant="outline">
-            <div><label className="label" htmlFor="dicom-files">DICOM files of one study</label><input id="dicom-files" name="files" type="file" accept=".dcm,.dicom,application/dicom" multiple required className="field" aria-describedby="dicom-hint" /><p id="dicom-hint" className="hint mt-1">DICOM files (X-ray, CT, MRI, ultrasound stills and clips), greyscale or colour: uncompressed, or packed with RLE, JPEG or JPEG Lossless. JPEG 2000, JPEG-LS, video, and the newer &ldquo;enhanced&rdquo; files that some CT and MRI scanners make are not read. Up to 8 MB a file and about 16 MB at a time; add the rest of a large series with further uploads. The type, body part and date are read from the files, and the patient number inside them must match this record ({chart.mrn}).</p></div>
+          <DicomUpload patientId={chart.id}>
+            <div><label className="label" htmlFor="dicom-files">DICOM files of one study</label><input id="dicom-files" name="files" type="file" accept=".dcm,.dicom,application/dicom" multiple required className="field" aria-describedby="dicom-hint" /><p id="dicom-hint" className="hint mt-1">DICOM files (X-ray, CT, MRI, ultrasound stills and clips), greyscale or colour: uncompressed, or packed with RLE, JPEG or JPEG Lossless. JPEG 2000, JPEG-LS, video, and the newer &ldquo;enhanced&rdquo; files that some CT and MRI scanners make are not read. Up to 64 MB a file; a larger selection is sent in several parts, one after another. The type, body part and date are read from the files, and the patient number inside them must match this record ({chart.mrn}).</p></div>
             <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="confirmed" className="mt-1" /><span>If these files have had the patient number removed: I have checked that they belong to this patient.</span></label>
-          </ActionForm>
+          </DicomUpload>
         </section>
       )}
     </div>

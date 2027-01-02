@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.44.0 (2 January 2027): scan files up to 64 MB
+
+A real angiography run or a long heart clip is often 20 to 60 MB. Until now one scan file could be 8 MB, so most of them did not fit.
+
+### Added
+
+- **A DICOM file may be 64 MB**, in the chart's upload form and through the imaging interface. A study may still hold 200 images.
+- **A selection larger than one request is sent in parts**, one after another, and the button says which part is on its way. The server refuses a part that belongs to another study than the parts before it.
+- **The upload form checks the selection before anything is sent.** More than 200 files, or a file over 64 MB, is refused at once, with the file's name and size.
+- **When a later part is refused, the message says what happened to each part**: which part was refused and why, that the parts before it were filed and how many images that was, that the parts after it were not sent, and what to do if the images already filed are not this patient's. When the connection was lost or the server failed, it says that it is not known whether that part was filed, instead of saying it was not.
+- **A refusal names the file as you chose it** ("clip-3.dcm, frame 2: ...") where it used to count ("File 3, frame 2: ...").
+- **"Try again" in the viewer** when an image could not be loaded.
+
+### Changed
+
+- **Scan files go to their own address** (`POST /api/imaging/upload`), not through the form mechanism every other screen uses, because that one is held to 16 MB for every form. The address checks for itself, in this order and before it reads any of the upload: that you are signed in, that your role may file images, that the request comes from this site's own page, and how large it says it is.
+- **The server handles one large file at a time.** Filing a 64 MB file needs about four times its size in memory for a moment (measured), so files of 16 MB or more are filed one after another and read from the database one after another. At most four large uploads may be arriving or waiting, and at most four large files may be on their way out to viewers; beyond that the server answers that it is busy and says when to try again. The imaging interface may use three of the four places for uploads, so one is always left for a person.
+- **A large file is sent to the viewer in pieces** and let go when the last piece has been handed out, when the reader goes away, or when the reader takes nothing for a minute.
+- **The viewer fetches a study when you scroll to it**, not when the chart opens: a chart can list thirty studies. Until then the picture's place says "Not loaded yet".
+- **The viewer keeps at most 160 MB of clip files for the whole page**, not for each study. Clips on screen are the last to be let go.
+- Smaller uploads work as before. The limits for pictures (5 MB) and for every other form (16 MB) are unchanged.
+
+### For whoever runs the server
+
+- A reverse proxy in front of the app must allow request bodies of 72 MB on `/api/imaging/upload` and `/api/dicomweb/studies` (nginx allows 1 MB unless told otherwise). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- Plan for about 1.3 GB of memory above the usual when several large files arrive and leave at once.
+
+### Limits
+
+- Files still live in the database row and pass through the server's memory whole. That is what holds the limit at 64 MB; longer clips need file or object storage read as a stream (roadmap).
+- Without a buffering reverse proxy, the server gives up on an upload that has not fully arrived in five minutes: a 64 MB file then needs an upstream of about 2 Mbit/s.
+- A study that is not on screen is not printed with the page.
+
 ## 1.43.0 (2 January 2027): clips are read and played
 
 An ultrasound or angiography clip is one DICOM file that holds many frames. Until now such a file was refused whole.

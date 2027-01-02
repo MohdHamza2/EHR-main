@@ -1,13 +1,15 @@
 // DICOM ingestion against a real database, with synthetic files only.
 import dicomParser from "dicom-parser";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import type { Actor } from "@/lib/auth/session";
 import { isDicom, readDicom } from "@/lib/dicom";
 import { flatJpeg, phantomSlice, phantomStudy, writeDicom } from "@/lib/dicom-fixture";
 import { fhirEverything } from "@/server/fhir";
 import { greyPng } from "@/lib/png";
-import { imageBytes, listStudies, MAX_UNPACKED_A_REQUEST, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy } from "@/server/imaging";
+import { inTurn } from "@/lib/limit";
+import { LARGE_DICOM_BYTES, MAX_DICOM_BYTES } from "@/lib/scan-limits";
+import { imageBytes, listStudies, MAX_UNPACKED_A_REQUEST, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy, DICOM_INTERFACE, receiveDicom } from "@/server/imaging";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}".`);
@@ -40,7 +42,7 @@ describe("DICOM upload", () => {
     const first = await uploadDicom(who["dr.rao"], ramesh.id, {}, files.slice(0, 4).map(file));
     expect(first).toMatchObject({ stored: 4, skipped: 0 });
     studyId = first.id;
-    expect(await uploadDicom(who["dr.rao"], ramesh.id, {}, files.map(file))).toEqual({ id: studyId, stored: 2, skipped: 4 });
+    expect(await uploadDicom(who["dr.rao"], ramesh.id, {}, files.map(file))).toEqual({ id: studyId, stored: 2, skipped: 4, studyInstanceUid: "2.25.9000004242" });
     const study = (await listStudies(who["nurse.priya"], ramesh.id)).find((s) => s.id === studyId)!;
     expect(study).toMatchObject({ source: "DICOM", modality: "CT", bodyPart: "CHEST", status: "AWAITING_REPORT", studyInstanceUid: "2.25.9000004242" });
     expect(study.images).toHaveLength(6);
@@ -326,5 +328,122 @@ describe("the fingerprint of a stored file", () => {
     // the side of the body is part of what was filed
     await db.imagingStudy.update({ where: { id: study.id }, data: { bodyPart: "Chest AP" } });
     await expect(imageBytes(who["nurse.priya"], images[1].id)).rejects.toMatchObject(refused);
+  });
+});
+
+describe("a large file: a clip of more than the 16 MB one form may carry", () => {
+  const uid = "2.25.9000005801", frames = 80, side = 512, common = { studyUid: uid, modality: "US", bodyPart: "HEART", description: "Synthetic grey steps, not a patient" };
+  let clip: Uint8Array, clipId: string, stillId: string;
+  const still = (n: number, studyUid = uid) => writeDicom({ ...common, studyUid, patientId: ramesh.mrn, sopUid: `${studyUid}.${n}`, instanceNumber: n, rows: 2, columns: 2, pixels: Uint16Array.from([1, 2, 3, 4]) });
+
+  beforeAll(() => {
+    const pixels = new Uint8Array(frames * side * side);
+    for (let k = 0; k < frames; k++) pixels.fill(k * 3, k * side * side, (k + 1) * side * side); // frame k is one grey, three steps brighter than the one before
+    clip = writeDicom({ ...common, patientId: ramesh.mrn, sopUid: `${uid}.1`, instanceNumber: 1, rows: side, columns: side, frames, pixels, windowCenter: 128, windowWidth: 256 });
+  });
+  afterAll(async () => { await db.imagingStudy.deleteMany({ where: { studyInstanceUid: { startsWith: "2.25.90000058" } } }); });
+
+  it("is filed whole, fingerprinted and served back exactly as it came", async () => {
+    expect(clip.length).toBeGreaterThan(LARGE_DICOM_BYTES);
+    expect(await uploadDicom(who["nurse.priya"], ramesh.id, {}, [file(clip), file(still(2))])).toMatchObject({ stored: 2, skipped: 0, studyInstanceUid: uid });
+    const images = await db.imagingImage.findMany({ where: { study: { studyInstanceUid: uid } }, orderBy: { instanceNumber: "asc" }, select: { id: true, sizeBytes: true, seal: true } });
+    expect(images.map((i) => i.sizeBytes)).toEqual([clip.length, expect.any(Number)]);
+    expect(images.every((i) => i.seal)).toBe(true);
+    [clipId, stillId] = images.map((i) => i.id);
+    const back = await imageBytes(who["dr.rao"], clipId);
+    expect(Buffer.compare(Buffer.from(back.bytes), Buffer.from(clip))).toBe(0);
+    expect(readDicom(new Uint8Array(back.bytes), frames - 1).pixels[0]).toBe((frames - 1) * 3);
+  });
+
+  // every query for an image that asks for the file itself: that is what must not happen too early, or for the wrong person
+  const fileReads = () => {
+    const spies = [vi.spyOn(db.imagingImage, "findUnique"), vi.spyOn(db.imagingImage, "findFirst"), vi.spyOn(db.imagingImage, "findMany")];
+    return { count: () => spies.flatMap((s) => s.mock.calls).filter(([q]) => { const select = (q as { select?: { bytes?: boolean } } | undefined)?.select; return !select || select.bytes; }).length, restore: () => spies.forEach((s) => s.mockRestore()) };
+  };
+
+  it("waits its turn to be read from the database, while a small file is served at once", async () => {
+    let release!: () => void;
+    const held = inTurn("scan-out", () => new Promise<void>((r) => { release = r; }));
+    const reads = fileReads();
+    try {
+      const large = imageBytes(who["dr.rao"], clipId);
+      expect((await imageBytes(who["dr.rao"], stillId)).bytes.length).toBeLessThan(2000);
+      expect(reads.count()).toBe(1); // the small file's; the large one's has not been asked for
+      await new Promise((r) => setTimeout(r, 100));
+      expect(reads.count()).toBe(1);
+      release();
+      await held;
+      expect((await large).bytes.length).toBe(clip.length);
+      expect(reads.count()).toBe(2);
+    } finally {
+      reads.restore();
+    }
+  });
+
+  it("is not read at all for someone who may not see images, and a file that is gone is not found", async () => {
+    const reads = fileReads();
+    try {
+      await expect(imageBytes(who.frontdesk, clipId)).rejects.toEqual(status(403));
+      await expect(imageBytes(who["dr.rao"], "no-such-image")).rejects.toEqual(status(404));
+      expect(reads.count()).toBe(0);
+    } finally {
+      reads.restore();
+    }
+  });
+
+  it("is refused by its size before it is read when it is over 64 MB, and read when it is exactly 64 MB", async () => {
+    const over = { size: MAX_DICOM_BYTES + 1, arrayBuffer: vi.fn() };
+    await expect(uploadDicom(who["nurse.priya"], ramesh.id, {}, [file(still(3)), over])).rejects.toThrow("Each DICOM file must be 64 MB or smaller. Nothing was stored.");
+    expect(over.arrayBuffer).not.toHaveBeenCalled();
+    expect(await db.imagingImage.count({ where: { study: { studyInstanceUid: uid } } })).toBe(2);
+    const at = { size: MAX_DICOM_BYTES, arrayBuffer: vi.fn(async () => new ArrayBuffer(200)) }; // its stated size is allowed, so it is opened, and turns out not to be a scan file
+    await expect(uploadDicom(who["nurse.priya"], ramesh.id, {}, [at])).rejects.toThrow(/File 1: This is not a DICOM file/);
+    expect(at.arrayBuffer).toHaveBeenCalledTimes(1);
+  });
+
+  it("sent as a later part of a selection, joins the study of the parts before it, and a file of another study is refused", async () => {
+    const other = "2.25.9000005802";
+    await expect(uploadDicom(who["nurse.priya"], ramesh.id, { after: uid }, [file(still(1, other))])).rejects.toThrow(/more than one study/);
+    expect(await db.imagingStudy.count({ where: { studyInstanceUid: other } })).toBe(0);
+    expect(await uploadDicom(who["nurse.priya"], ramesh.id, { after: uid }, [file(still(3))])).toMatchObject({ stored: 1, studyInstanceUid: uid });
+    expect(await uploadDicom(who["nurse.priya"], ramesh.id, {}, [file(still(1, other))])).toMatchObject({ stored: 1, studyInstanceUid: other }); // with no part before it, it is a study of its own
+    // what names the earlier study is held to the length a study's identifier can have, before any file is opened
+    const unopened = { size: 100, arrayBuffer: vi.fn() };
+    await expect(uploadDicom(who["nurse.priya"], ramesh.id, { after: "1".repeat(65) }, [unopened])).rejects.toThrow(/64/);
+    expect(unopened.arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it("of a restricted record is not read from the database for someone who has not opened that record", async () => {
+    await db.patient.update({ where: { id: ramesh.id }, data: { restricted: true } });
+    const reads = fileReads();
+    try {
+      await expect(imageBytes(who["nurse.priya"], clipId)).rejects.toThrow(/This record is restricted/);
+      await expect(imageBytes(who["nurse.priya"], stillId)).rejects.toThrow(/This record is restricted/);
+      expect(reads.count()).toBe(0); // neither the large file nor the small one left the database
+      await db.patient.update({ where: { id: ramesh.id }, data: { restricted: false } });
+      expect((await imageBytes(who["nurse.priya"], stillId)).mime).toBe("application/dicom");
+      expect(reads.count()).toBe(1); // and the count does see a file that is read
+    } finally {
+      reads.restore();
+      await db.patient.update({ where: { id: ramesh.id }, data: { restricted: false } });
+    }
+  });
+
+  it("keeps each file's own bytes when several arrive in one piece of memory, as they do from the imaging interface", async () => {
+    const born = (await db.patient.findUniqueOrThrow({ where: { id: ramesh.id }, select: { dateOfBirth: true } })).dateOfBirth.toISOString().slice(0, 10).replace(/-/g, "");
+    const together = "2.25.9000005803";
+    const two = [1, 2].map((n) => writeDicom({ ...common, studyUid: together, patientId: ramesh.mrn, birthDate: born, sopUid: `${together}.${n}`, instanceNumber: n, rows: 2, columns: 2, pixels: Uint16Array.from([n, n, n, n]) }));
+    const joined = new Uint8Array(two[0].length + two[1].length);
+    joined.set(two[0]);
+    joined.set(two[1], two[0].length);
+    await receiveDicom(DICOM_INTERFACE, [joined.subarray(0, two[0].length), joined.subarray(two[0].length)]);
+    const images = await db.imagingImage.findMany({ where: { study: { studyInstanceUid: together } }, orderBy: { instanceNumber: "asc" }, select: { id: true, sizeBytes: true } });
+    expect(images.map((i) => i.sizeBytes)).toEqual(two.map((f) => f.length));
+    for (const [n, im] of images.entries()) expect(Buffer.compare(Buffer.from((await imageBytes(who["dr.rao"], im.id)).bytes), Buffer.from(two[n]))).toBe(0);
+  });
+
+  it("is refused from the imaging interface too when it is over 64 MB", async () => {
+    await expect(receiveDicom(DICOM_INTERFACE, [new Uint8Array(MAX_DICOM_BYTES + 1)])).rejects.toThrow("Each DICOM file must be 64 MB or smaller. Nothing was stored.");
+    await expect(receiveDicom(DICOM_INTERFACE, [new Uint8Array(MAX_DICOM_BYTES)])).rejects.toThrow(/Image 1: This is not a DICOM file/); // at the limit it is opened
   });
 });

@@ -70,10 +70,12 @@ export async function proxy(req: NextRequest) {
 
 export const config = {
   matcher: [
-    { source: "/((?!_next/static|_next/image|favicon.ico|api/dicomweb/studies).*)", missing: [{ type: "header", key: "next-router-prefetch" }] },
+    { source: "/((?!_next/static|_next/image|favicon.ico|api/dicomweb/studies$|api/imaging/upload$).*)", missing: [{ type: "header", key: "next-router-prefetch" }] },
     { source: "/login" }, // so a request body can never reach the sign-in page by adding a prefetch header
-    // API and sign-in requests are always checked, whatever headers the caller adds. The one exception is the imaging interface: it checks
-    // its own key, and running the proxy would buffer and cut every study at proxyClientMaxBodySize (16 MB).
-    { source: "/api/((?!dicomweb/studies).*)" },
+    // API and sign-in requests are always checked, whatever headers the caller adds. The two exceptions take DICOM files, and running the
+    // proxy would buffer and cut them at proxyClientMaxBodySize (16 MB): the imaging interface checks its own key, and the upload from
+    // the browser checks the session, the origin and the size itself.
+    // Each is left out by its whole path ($): a path that only begins the same way is still checked here.
+    { source: "/api/((?!dicomweb/studies$|imaging/upload$).*)" },
   ],
 };

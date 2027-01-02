@@ -89,7 +89,7 @@ test("a colour picture stored as lossy JPEG and a slice packed with JPEG Lossles
 
   // a form that is still not read is refused by name, and nothing is stored
   await upload([writeDicom({ ...study, sopUid: `${uid}.1.9`, rows: 2, columns: 2, pixels: new Uint16Array(4), transferSyntax: "1.2.840.10008.1.2.4.90" })]);
-  await expect(nurse.getByRole("alert").filter({ hasText: "File 1: This DICOM file is compressed with JPEG 2000, which this viewer does not read." })).toBeVisible();
+  await expect(nurse.getByRole("alert").filter({ hasText: "image-1.dcm: This DICOM file is compressed with JPEG 2000, which this viewer does not read." })).toBeVisible();
   await expect(nurse.getByRole("img", { name: /Ultrasound of ABDOMEN/ })).toHaveCount(0);
 
   // 32 pixels square in four stripes of 8: red, green, blue, white, stored the way ultrasound machines store colour (luminance and two colour differences)
@@ -155,7 +155,7 @@ test("a clip is filed as one image, stepped through frame by frame and played, a
   // a clip whose last frame is damaged is refused whole, with the frame named
   const packed = flatJpeg([[0], [255], [100], [201]], 2);
   await upload([writeDicom({ ...study, sopUid: `${uid}.1.9`, rows: 16, columns: 16, pixels: new Uint8Array(0), transferSyntax: "1.2.840.10008.1.2.4.50", frames: 2, packedFrames: [packed, packed.slice(0, -4)] })]);
-  await expect(nurse.getByRole("alert").filter({ hasText: "File 1, frame 2: The JPEG data in this DICOM file is damaged" })).toBeVisible();
+  await expect(nurse.getByRole("alert").filter({ hasText: "clip-1.dcm, frame 2: The JPEG data in this DICOM file is damaged" })).toBeVisible();
   await expect(nurse.getByRole("img", { name: /Ultrasound of HEART/ })).toHaveCount(0);
 
   await upload([grey, colour, fast, dark]);
@@ -297,6 +297,7 @@ test("an image that changed in storage is refused with the reason, in the viewer
     const knee = nurse.getByRole("article").filter({ has: nurse.getByRole("heading", { name: "MRI: KNEE" }) });
     const wrist = nurse.getByRole("article").filter({ has: nurse.getByRole("heading", { name: "X-ray: Left wrist" }) });
     const refusal = /This image could not be matched to the fingerprint taken when it was filed, so it is not shown\. Tell the administrator: the file may have changed in storage\./;
+    await knee.scrollIntoViewIfNeeded(); // a study is fetched when it comes near the screen
     await expect(knee.getByRole("img", { name: "MRI of KNEE, image 1 of 2" })).toBeVisible();
     await expect(knee.getByText(/64 × 64 pixels/)).toBeVisible();
     await expect(wrist.getByRole("img")).toHaveCount(2);
@@ -315,10 +316,16 @@ test("an image that changed in storage is refused with the reason, in the viewer
     await nurse.reload();
 
     // the first slice is shown; the second is refused in words, with nothing drawn; going back shows the first again
+    await knee.scrollIntoViewIfNeeded(); // a study is fetched when it comes near the screen
     await expect(knee.getByRole("img", { name: "MRI of KNEE, image 1 of 2" })).toBeVisible();
     await expect(knee.getByText(/64 × 64 pixels/)).toBeVisible();
     await expect(knee.getByRole("alert")).toHaveCount(0);
     await knee.getByRole("button", { name: "Next" }).click();
+    await expect(knee.getByRole("alert")).toHaveText(refusal);
+    // "Try again" asks the server again, which refuses again: nothing is remembered from the first answer
+    const asked = nurse.waitForResponse((r) => /\/api\/imaging\/[^/]+$/.test(r.url()) && r.status() === 409);
+    await knee.getByRole("button", { name: "Try again" }).click();
+    await asked;
     await expect(knee.getByRole("alert")).toHaveText(refusal);
     await expect(knee.getByText(/64 × 64 pixels/)).toHaveCount(0);
     expect(await knee.getByRole("img", { name: "MRI of KNEE, image 2 of 2" }).evaluate((c: HTMLCanvasElement) => { const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data; return d.every((v) => v === 0); })).toBe(true);
@@ -335,4 +342,61 @@ test("an image that changed in storage is refused with the reason, in the viewer
   } finally {
     await db.$disconnect();
   }
+});
+
+test("a clip larger than one form may carry is uploaded whole, filed and played to its last frame; the upload answers only this site's signed-in staff", async ({ browser }) => {
+  test.setTimeout(180_000); // two uploads of 21 MB, and a view of it
+  const nurse = await as(browser, "nurse");
+  await openChart(nurse, "Sharma", "imaging");
+  const mrn = (await nurse.getByText(/MRN SH\d+/).first().innerText()).match(/SH\d+/)![0];
+  const uid = "2.25.9000005810", frames = 80, side = 512, study = { patientId: mrn, studyUid: uid, modality: "US", bodyPart: "LIVER", description: "Synthetic grey steps, not a patient" };
+  const pixels = new Uint8Array(frames * side * side);
+  for (let k = 0; k < frames; k++) pixels.fill(k * 3, k * side * side, (k + 1) * side * side); // frame k is one grey, three steps brighter than the one before
+  const clip = Buffer.from(writeDicom({ ...study, sopUid: `${uid}.1`, instanceNumber: 1, rows: side, columns: side, frames, pixels, windowCenter: 128, windowWidth: 256, frameTime: 40 }));
+  expect(clip.length).toBeGreaterThan(20 * 1024 * 1024); // more than the 16 MB at which a form, or the proxy, would cut it short
+
+  const sent = nurse.waitForRequest((r) => r.url().endsWith("/api/imaging/upload") && r.method() === "POST");
+  await nurse.getByLabel("DICOM files of one study").setInputFiles([{ name: "liver-clip.dcm", mimeType: "application/dicom", buffer: clip }]);
+  await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
+  expect(Number((await (await sent).allHeaders())["content-length"])).toBeGreaterThan(clip.length);
+  await expect(nurse.getByRole("status").filter({ hasText: "stored" })).toHaveText("1 image stored.", { timeout: 60_000 });
+
+  // A study is fetched when it comes near the screen. The upload form is at the foot of the page and the new study at its head:
+  // until someone scrolls up to it, it has not been fetched.
+  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, not loaded yet" })).toBeVisible();
+  await nurse.waitForTimeout(1500);
+  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, not loaded yet" })).toBeVisible();
+  await nurse.getByRole("heading", { name: "Ultrasound: LIVER" }).scrollIntoViewIfNeeded();
+  const canvas = nurse.getByRole("img", { name: /^Ultrasound of LIVER, image 1 of 1, frame 1 of 80$/ });
+  await expect(canvas).toBeVisible({ timeout: 30_000 });
+  const viewer = canvas.locator("xpath=ancestor::div[contains(@class,'space-y-2')][1]");
+  await expect(viewer.getByText(/A clip of 80 frames: Play shows them at the speed stored in the file \(25 a second\)/)).toBeVisible();
+  const grey = () => nurse.getByRole("img", { name: /^Ultrasound of LIVER/ }).evaluate((c: HTMLCanvasElement) => c.getContext("2d")!.getImageData(c.width / 2, c.height / 2, 1, 1).data[0]);
+  expect(await grey()).toBeLessThan(3);
+  await viewer.getByLabel(/^Frame \d+ of 80$/).focus();
+  await nurse.keyboard.press("End");
+  await expect(nurse.getByRole("img", { name: "Ultrasound of LIVER, image 1 of 1, frame 80 of 80" })).toBeVisible();
+  expect(Math.abs((await grey()) - 79 * 3)).toBeLessThan(3); // the last frame's own grey: the whole file arrived
+  await nurse.screenshot({ path: "test-results/evidence/large-clip.png", fullPage: true });
+
+  // the same upload again stores nothing twice
+  await nurse.getByLabel("DICOM files of one study").setInputFiles([{ name: "liver-clip.dcm", mimeType: "application/dicom", buffer: clip }]);
+  await nurse.getByRole("button", { name: "Upload DICOM study" }).click();
+  await expect(nurse.getByRole("status").filter({ hasText: "stored" })).toHaveText("0 images stored, 1 already on file.", { timeout: 60_000 });
+
+  // The route is not behind the proxy, so it answers for itself: nothing from another site, nothing without a session, nothing for a role that may not file images
+  const origin = new URL(nurse.url()).origin, id = nurse.url().match(/patients\/([^/?]+)/)![1];
+  const post = (who: { request: typeof nurse.request }, from?: string) => who.request.post("/api/imaging/upload", { headers: from ? { origin: from } : {}, multipart: { patientId: id, files: { name: "x.dcm", mimeType: "application/dicom", buffer: Buffer.from("not a scan") } } });
+  expect((await post(nurse, "https://elsewhere.example")).status()).toBe(403);
+  expect((await post(nurse)).status()).toBe(403); // no origin stated
+  const own = await post(nurse, origin);
+  expect(own.status()).toBe(400);
+  expect((await own.json()).error).toContain("File 1: This is not a DICOM file");
+  const desk = await as(browser, "frontdesk");
+  expect((await post(desk, origin)).status()).toBe(403);
+  const nobody = await browser.newContext({ baseURL: origin });
+  expect((await nobody.request.post("/api/imaging/upload", { headers: { origin }, multipart: { patientId: id } })).status()).toBe(401);
+  await nobody.close();
+  await desk.context().close();
+  await nurse.context().close();
 });

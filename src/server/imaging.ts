@@ -7,6 +7,8 @@ import { mustBeFlags, mustBeIds, textId } from "@/lib/bound";
 import { mac } from "@/lib/crypto";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
+import { inTurn } from "@/lib/limit";
+import { LARGE_DICOM_BYTES, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES } from "@/lib/scan-limits";
 import { appendAudit, audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
@@ -18,37 +20,38 @@ import { pastDate } from "./clinical";
 import { assertChartAccess } from "./access";
 
 export const MODALITIES = { XR: "X-ray", CT: "CT", MR: "MRI", US: "Ultrasound", OTHER: "Other" } as const;
-// shortcut: images are kept in the database (3 pictures of 5 MB, or 200 DICOM images of 8 MB, per study), fine for a clinic; move to object storage or DICOMweb when a PACS is connected
+// shortcut: images are kept in the database (3 pictures of 5 MB, or 200 DICOM images of up to 64 MB, per study), fine for a clinic; move to object storage or DICOMweb when a PACS is connected
 export const MAX_IMAGES = 3;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-export const MAX_DICOM_BYTES = 8 * 1024 * 1024;
-export const MAX_DICOM_INSTANCES = 200;
+const fileTooLarge = () => new AppError(`Each DICOM file must be ${MAX_DICOM_BYTES / 1024 ** 2} MB or smaller. Nothing was stored. If it is a clip, export it in shorter parts.`, 400);
 const DICOM_MODALITY: Record<string, keyof typeof MODALITIES> = { CR: "XR", DX: "XR", XR: "XR", RF: "XR", MG: "XR", CT: "CT", MR: "MR", US: "US" };
 
 /**
  * File DICOM images. Every file must belong to one study and carry this patient's record number; files with no
  * patient number are accepted only when the person uploading confirms they checked. More images of a study
  * already on file are added to it, and an image already stored is skipped, so an upload can be repeated safely.
+ * A selection too large for one request arrives in several: `after` then names the study the earlier ones were filed in,
+ * and files of another study are refused as they would be within one request.
  */
 export async function uploadDicom(actor: Actor, patientId: string, raw: unknown, files: { size: number; arrayBuffer(): Promise<ArrayBuffer> }[]) {
   authorize(actor, "imaging:write");
   mustBeIds(patientId);
-  const { confirmed } = z.object({ confirmed: z.preprocess((v) => v === "on" || v === true, z.boolean()) }).parse(raw);
+  const { confirmed, after } = z.object({ confirmed: z.preprocess((v) => v === "on" || v === true, z.boolean()), after: z.string().max(64).optional() }).parse(raw);
   const chosen = files.filter((f) => f.size > 0);
   if (chosen.length < 1) throw new AppError("Choose the DICOM files of one study.", 400);
   if (chosen.length > MAX_DICOM_INSTANCES) throw new AppError(`Upload at most ${MAX_DICOM_INSTANCES} files at a time.`, 400); // before any file is read
   await assertChartAccess(actor, patientId);
-  if (chosen.some((f) => f.size > MAX_DICOM_BYTES)) throw new AppError("Each DICOM file must be 8 MB or smaller.", 400);
+  if (chosen.some((f) => f.size > MAX_DICOM_BYTES)) throw fileTooLarge();
   const patient = await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { mrn: true } });
   if (!patient) throw notFound("Patient not found.");
   const parsed = await readAll(await Promise.all(chosen.map(async (f) => new Uint8Array(await f.arrayBuffer()))), "File");
   const first = parsed[0].meta;
-  if (parsed.some((p) => p.meta.studyInstanceUid !== first.studyInstanceUid)) throw new AppError("These files come from more than one study. Upload one study at a time.", 400);
+  if (parsed.some((p) => p.meta.studyInstanceUid !== first.studyInstanceUid) || (after && after !== first.studyInstanceUid)) throw new AppError("These files come from more than one study. Upload one study at a time.", 400);
   if (parsed.some((p) => p.meta.patientId && p.meta.patientId !== patient.mrn)) throw new AppError(`These files carry a different patient number from this record (${patient.mrn}). Nothing was stored. Check you have the right patient.`, 400);
   if (parsed.some((p) => !p.meta.patientId) && !confirmed) throw new AppError("These files carry no patient number. Tick the box to confirm you checked they belong to this patient.", 400);
 
-  return fileStudy(actor, patientId, parsed, "imaging.dicom.upload");
+  return { ...(await fileStudy(actor, patientId, parsed, "imaging.dicom.upload")), studyInstanceUid: first.studyInstanceUid };
 }
 
 type ParsedDicom = { bytes: Uint8Array; meta: DicomMeta };
@@ -66,6 +69,12 @@ type Label = { id: string; patientId: string; modality: string; bodyPart: string
 const LABEL = { id: true, patientId: true, modality: true, bodyPart: true, performedAt: true, indication: true } as const;
 const sealOf = (study: Label, file: { mime: string; bytes: Uint8Array; sopInstanceUid?: string | null; instanceNumber?: number | null }) =>
   mac("scan", JSON.stringify([study.patientId, study.id, study.modality, study.bodyPart, study.performedAt.toISOString(), study.indication, file.mime, file.sopInstanceUid ?? null, file.instanceNumber ?? null, createHash("sha256").update(file.bytes).digest("hex")]));
+
+/** One stored file, read from the database. A large one waits its turn: while it is read the server holds it several times over. */
+const storedFile = (id: string, sizeBytes: number) => {
+  const read = () => db.imagingImage.findUnique({ where: { id }, select: STORED });
+  return sizeBytes >= LARGE_DICOM_BYTES ? inTurn("scan-out", read) : read();
+};
 
 type Stored = { id: string; mime: string; bytes: Uint8Array; seal: string | null; sopInstanceUid: string | null; instanceNumber: number | null };
 const STORED = { id: true, mime: true, bytes: true, seal: true, sopInstanceUid: true, instanceNumber: true } as const;
@@ -167,7 +176,8 @@ async function fileStudy(actor: Actor, patientId: string, parsed: ParsedDicom[],
   const fresh = parsed.filter((p, n) => !have.has(p.meta.sopInstanceUid) && parsed.findIndex((q) => q.meta.sopInstanceUid === p.meta.sopInstanceUid) === n);
   if (have.size + fresh.length > MAX_DICOM_INSTANCES) throw new AppError(`A study can hold ${MAX_DICOM_INSTANCES} images here. For larger studies, upload the key series.`, 400);
   const images = fresh.map(({ bytes, meta: m }) => ({
-    mime: "application/dicom", bytes: Buffer.from(bytes), sizeBytes: bytes.length, sopInstanceUid: m.sopInstanceUid, seriesUid: m.seriesUid, instanceNumber: m.instanceNumber === undefined ? null : Math.trunc(m.instanceNumber),
+    // the same memory, not a copy: a file may be 64 MB
+    mime: "application/dicom", bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), sizeBytes: bytes.length, sopInstanceUid: m.sopInstanceUid, seriesUid: m.seriesUid, instanceNumber: m.instanceNumber === undefined ? null : Math.trunc(m.instanceNumber),
     meta: { rows: m.rows, columns: m.columns, sliceThickness: m.sliceThickness ?? null, pixelSpacing: m.pixelSpacing ?? null }, // nothing that names the patient
   }));
   const performedAt = first.studyDate && new Date(first.studyDate) <= new Date() ? new Date(first.studyDate) : new Date();
@@ -211,7 +221,7 @@ export async function receiveDicom(actor: Actor, files: Uint8Array[]) {
   authorize(actor, "imaging:write");
   if (files.length < 1) throw new AppError("The request holds no DICOM files.", 400);
   if (files.length > MAX_DICOM_INSTANCES) throw new AppError(`Send at most ${MAX_DICOM_INSTANCES} images in one request.`, 400);
-  if (files.some((f) => f.length > MAX_DICOM_BYTES)) throw new AppError("Each DICOM file must be 8 MB or smaller.", 400);
+  if (files.some((f) => f.length > MAX_DICOM_BYTES)) throw fileTooLarge();
   const parsed = await readAll(files, "Image");
   const first = parsed[0].meta;
   if (parsed.some((p) => p.meta.studyInstanceUid !== first.studyInstanceUid)) throw new AppError("Send one study in each request.", 400);
@@ -286,12 +296,15 @@ function seriesViewed(actor: Actor, studyId: string, patientId: string) {
 export async function imageBytes(actor: Actor, imageId: string) {
   authorize(actor, "imaging:read");
   mustBeIds(imageId);
-  const img = await db.imagingImage.findFirst({ where: { id: imageId, study: { patient: { deletedAt: null } } }, select: { ...STORED, study: { select: LABEL } } });
+  // Where the image is filed first, and the file itself only for someone who may open that chart
+  const at = await db.imagingImage.findFirst({ where: { id: imageId, study: { patient: { deletedAt: null } } }, select: { sizeBytes: true, study: { select: LABEL } } });
+  if (!at) throw notFound("Image not found.");
+  await assertChartAccess(actor, at.study.patientId);
+  const img = await storedFile(imageId, at.sizeBytes);
   if (!img) throw notFound("Image not found.");
-  await assertChartAccess(actor, img.study.patientId);
-  await assertIntact(actor, img.study, img);
-  if (img.mime === "application/dicom") await seriesViewed(actor, img.study.id, img.study.patientId);
-  else await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: img.study.id, patientId: img.study.patientId });
+  await assertIntact(actor, at.study, img);
+  if (img.mime === "application/dicom") await seriesViewed(actor, at.study.id, at.study.patientId);
+  else await audit(actor, { type: "read", action: "imaging.image.view", resourceType: "ImagingStudy", resourceId: at.study.id, patientId: at.study.patientId });
   return { mime: img.mime, bytes: img.bytes };
 }
 
@@ -335,22 +348,23 @@ export async function draftImagingReport(actor: Actor, id: string) {
   mustBeIds(id);
   authorize(actor, "ai:use");
   if (!visionModel()) throw new AppError("No image model is configured for this clinic (AI_VISION_MODEL). Write the report directly.", 400);
-  const study = await db.imagingStudy.findFirst({ where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } }, include: { images: { orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }], select: { id: true } } } });
+  const study = await db.imagingStudy.findFirst({ where: { id, status: "AWAITING_REPORT", patient: { deletedAt: null } }, include: { images: { orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }], select: { id: true, sizeBytes: true } } } });
   if (!study) throw notFound("Study not found or already reported.");
   await assertChartAccess(actor, study.patientId);
   // Up to three images, evenly spread through the study. A DICOM slice is shown to the model as a picture in the window stored in the file.
-  const ids = (study.images.length <= MAX_IMAGES ? study.images : [0, 0.5, 1].map((f) => study.images[Math.round(f * (study.images.length - 1))])).map((im) => im.id);
-  const pick = await db.imagingImage.findMany({ where: { id: { in: ids } }, orderBy: [{ instanceNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }], select: STORED }); // only the chosen images are loaded
-  for (const im of pick) await assertIntact(actor, study, im); // a changed file is not sent to the model either
+  const chosen = study.images.length <= MAX_IMAGES ? study.images : [0, 0.5, 1].map((f) => study.images[Math.round(f * (study.images.length - 1))]);
   let clips = 0;
-  const pictures = pick.map((im) => {
-    if (im.mime !== "application/dicom") return `data:${im.mime};base64,${Buffer.from(im.bytes).toString("base64")}`;
+  const pictures: string[] = [];
+  for (const one of chosen) { // only the chosen images are loaded, and one at a time: each may be a large file
+    const im = await storedFile(one.id, one.sizeBytes);
+    if (!im) throw notFound("Study not found or already reported.");
+    await assertIntact(actor, study, im); // a changed file is not sent to the model either
+    if (im.mime !== "application/dicom") { pictures.push(`data:${im.mime};base64,${Buffer.from(im.bytes).toString("base64")}`); continue; }
     const { meta, pixels } = (() => { try { return readDicom(new Uint8Array(im.bytes)); } catch (e) { throw new AppError(e instanceof DicomError ? e.message : "An image of this study could not be read.", 400); } })();
     if (meta.frames > 1) clips++;
-    if (meta.colour) return `data:image/png;base64,${greyPng(pixels as Uint8Array, meta.columns, meta.rows, 3).toString("base64")}`;
-    const w = defaultWindow(pixels, meta);
-    return `data:image/png;base64,${greyPng(windowImage(pixels, meta, w.center, w.width), meta.columns, meta.rows).toString("base64")}`;
-  });
+    const w = meta.colour ? null : defaultWindow(pixels, meta);
+    pictures.push(`data:image/png;base64,${(w ? greyPng(windowImage(pixels, meta, w.center, w.width), meta.columns, meta.rows) : greyPng(pixels as Uint8Array, meta.columns, meta.rows, 3)).toString("base64")}`);
+  }
   const answer = await imagingDraft({ userId: actor.id, patientId: study.patientId }, { modality: MODALITIES[study.modality as keyof typeof MODALITIES] ?? study.modality, bodyPart: study.bodyPart, indication: study.indication ?? undefined }, pictures);
   await audit(actor, { type: "ai", action: "imaging.report.ai-draft", resourceType: "ImagingStudy", resourceId: id, patientId: study.patientId, outcome: answer ? "success" : "failure", detail: answer ? `${answer.value.cautions.length} caution(s)` : "model unavailable" });
   if (!answer) return null;

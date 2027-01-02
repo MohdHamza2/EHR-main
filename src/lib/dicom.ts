@@ -22,7 +22,7 @@ const NOT_READ: Record<string, string> = { "1.2.840.10008.1.2.4.80": "JPEG-LS", 
 /** Video forms (PS3.5 A.4.5 to A.4.8), named in the refusal: unpacked, such a clip would rarely fit an upload. */
 const VIDEO: Record<string, string> = Object.fromEntries(Object.entries({ "MPEG-2": [100, 101], "H.264": [102, 103, 104, 105, 106], "H.265": [107, 108] }).flatMap(([name, codes]) => codes.map((c) => [`1.2.840.10008.1.2.4.${c}`, name])));
 const BIG_ENDIAN = "1.2.840.10008.1.2.2";
-/** The most frames read from one file: more than a clip that fits an upload of 8 MB ordinarily holds. A file that claims more is refused before any is unpacked. */
+/** The most frames read from one file. A file that claims more is refused before any is unpacked. */
 export const MAX_FRAMES = 2000;
 /**
  * Storage classes whose files give their rescale, window and position frame by frame: the enhanced and the "legacy
@@ -33,7 +33,7 @@ export const MAX_FRAMES = 2000;
  */
 const ENHANCED = new Set(["2.1", "2.2", "4.1", "4.3", "4.4", "6.2", "12.1.1", "12.2.1", "13.1.1", "13.1.2", "13.1.3", "13.1.4", "13.1.5", "14.1", "14.2", "30", "66.4", "77.1.5.4", "77.1.6", "128.1", "130"].map((c) => `1.2.840.10008.5.1.4.1.1.${c}`));
 export const MAX_SIDE = 4096;
-export const MAX_UNPACKED = 8 * 1024 * 1024; // the same ceiling as one uploaded DICOM file
+export const MAX_UNPACKED = 8 * 1024 * 1024; // one packed frame, unpacked: 2,896 by 2,896 at one byte a value
 
 export interface DicomMeta {
   patientId: string; studyInstanceUid: string; seriesUid: string; sopInstanceUid: string; sopClassUid: string;
