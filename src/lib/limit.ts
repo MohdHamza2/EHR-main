@@ -16,7 +16,8 @@ export function overLimit(name: string, max: number, now = Date.now()): boolean 
 /**
  * Runs `fn` when nothing else under `name` is running: each call waits for the one before it, in the order asked.
  * For work that briefly needs a great deal of memory, so that two of them never need it at once. What waits should
- * hold little: see `place` for a limit on how many may wait.
+ * hold little: see `place` for a limit on how many may wait. Never ask for a turn from inside a turn of the same name:
+ * the inner one waits for the outer one to end, which waits for the inner one, and nothing under that name runs again.
  */
 export function inTurn<T>(name: string, fn: () => Promise<T>): Promise<T> {
   const run = (tails.get(name) ?? Promise.resolve()).then(fn);

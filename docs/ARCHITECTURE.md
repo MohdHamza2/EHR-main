@@ -24,7 +24,7 @@ prisma/schema.prisma      src/lib/clinical/*       src/lib/ai/*
 
 **Server actions** in `src/app/actions.ts` are thin: read the form, call one service function inside `attempt()` (`src/lib/action.ts`), which turns permission, validation and not-found errors into a message for the form and logs anything unexpected without its content.
 
-**Route handlers** exist only where a URL is the point: a stored study picture (`/api/imaging/:id`), the upload of scan files (`/api/imaging/upload`, since 1.44: a clip may be 64 MB and a server action is held to 16 MB; it and the imaging interface are left out of the request gate, which would cut the body, and check for themselves who is asking), sign-in (`/api/auth`), health (`/api/health`), FHIR (`/api/fhir/metadata`, `/api/fhir/Patient/:id/$everything`), the patient's own download (`/portal/export`), and the terminology proxies (`/api/terminology/icd10`, `/api/terminology/drugs`). They share `api()` in `src/lib/api.ts`.
+**Route handlers** exist only where a URL is the point: a stored study picture (`/api/imaging/:id`), the upload of scan files (`/api/imaging/upload`, since 1.44: a server action is held to 16 MB for every form; it and the imaging interface are left out of the request gate and check for themselves who is asking; since 1.45 it takes 8 MB of files, or the request to join a larger file's pieces), the pieces of a larger file (`/api/imaging/upload/piece`, 4 MB each, inside the request gate, and checking again for itself), sign-in (`/api/auth`), health (`/api/health`), FHIR (`/api/fhir/metadata`, `/api/fhir/Patient/:id/$everything`), the patient's own download (`/portal/export`), and the terminology proxies (`/api/terminology/icd10`, `/api/terminology/drugs`). They share `api()` in `src/lib/api.ts`.
 
 **Service layer.** One file per area:
 
@@ -61,7 +61,7 @@ Every exported function takes an `Actor` first and begins with `authorize()` (or
 
 ## Data model
 
-71 Prisma models (1.22 adds `OperationCount` and `OperationImplant`), the clinical ones following FHIR resource shapes: `Patient` (+ telecoms, addresses), `Practitioner`, `Encounter`, `Observation`, `Condition`, `AllergyIntolerance`, `MedicationRequest`, `LabResult`, `Immunization`, `ClinicalNote`, `Appointment`, `MessageThread`/`Message`, `User`, `AuditEvent`, `AiInteraction`, and supporting tables. Patients are soft-deleted (`deletedAt`); clinical records are never hard-deleted through the application.
+74 Prisma models (1.22 adds `OperationCount` and `OperationImplant`; 1.45 adds `ScanUploadPiece`, which holds the pieces of a scan file on its way and is emptied as files are filed), the clinical ones following FHIR resource shapes: `Patient` (+ telecoms, addresses), `Practitioner`, `Encounter`, `Observation`, `Condition`, `AllergyIntolerance`, `MedicationRequest`, `LabResult`, `Immunization`, `ClinicalNote`, `Appointment`, `MessageThread`/`Message`, `User`, `AuditEvent`, `AiInteraction`, and supporting tables. Patients are soft-deleted (`deletedAt`); clinical records are never hard-deleted through the application.
 
 ## Decisions worth knowing
 

@@ -7,8 +7,8 @@ import { mustBeFlags, mustBeIds, textId } from "@/lib/bound";
 import { mac } from "@/lib/crypto";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
-import { inTurn } from "@/lib/limit";
-import { LARGE_DICOM_BYTES, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES } from "@/lib/scan-limits";
+import { inTurn, place } from "@/lib/limit";
+import { LARGE_DICOM_BYTES, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES, PIECE_BYTES, pieceCount } from "@/lib/scan-limits";
 import { appendAudit, audit } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
@@ -49,9 +49,114 @@ export async function uploadDicom(actor: Actor, patientId: string, raw: unknown,
   const first = parsed[0].meta;
   if (parsed.some((p) => p.meta.studyInstanceUid !== first.studyInstanceUid) || (after && after !== first.studyInstanceUid)) throw new AppError("These files come from more than one study. Upload one study at a time.", 400);
   if (parsed.some((p) => p.meta.patientId && p.meta.patientId !== patient.mrn)) throw new AppError(`These files carry a different patient number from this record (${patient.mrn}). Nothing was stored. Check you have the right patient.`, 400);
-  if (parsed.some((p) => !p.meta.patientId) && !confirmed) throw new AppError("These files carry no patient number. Tick the box to confirm you checked they belong to this patient.", 400);
+  if (parsed.some((p) => !p.meta.patientId) && !confirmed) throw new AppError(NO_NUMBER, 400);
 
   return { ...(await fileStudy(actor, patientId, parsed, "imaging.dicom.upload")), studyInstanceUid: first.studyInstanceUid };
+}
+const NO_NUMBER = "These files carry no patient number. Tick the box to confirm you checked they belong to this patient.";
+
+// A file larger than one request from the upload form arrives in pieces (since 1.45). They are held in the database,
+// not in memory, so a slow line or a broken connection costs the server nothing while it lasts, and a restart loses
+// nothing that has arrived.
+const PIECES_KEPT_MS = 6 * 60 * 60 * 1000;
+const whole = z.union([z.number().int().min(0), z.string().regex(/^\d{1,9}$/).transform(Number)]); // a count, as a number or as a form or address gives it
+const pieceInput = z.object({ upload: z.string().regex(/^[0-9a-f]{24}$/), index: whole, of: whole, size: whole });
+const gone = () => new AppError("Some pieces of this file are no longer held, so it was not filed. Send the file again.", 410); // 410, not 409: the form answers it by sending the pieces again
+/** How large the piece at `index` of a file of `size` bytes in `of` pieces is: four megabytes, and the last what is left. */
+const pieceSize = (index: number, of: number, size: number) => (index < of - 1 ? PIECE_BYTES : size - PIECE_BYTES * (of - 1));
+// shortcut: remembered in this server process only, for the last 200 files joined; after a restart the file is sent again and found to be on file
+const joinedLately = new Map<string, Awaited<ReturnType<typeof uploadDicom>>>();
+/** What a file of `size` bytes sent in `of` pieces may be: no larger than any file, and cut the one way the form cuts it. */
+function pieceShape(of: number, size: number) {
+  if (size > MAX_DICOM_BYTES) throw fileTooLarge();
+  if (size < 1 || of !== pieceCount(size)) throw new AppError("That request was not understood.", 400);
+}
+/** Removes pieces that arrived more than six hours ago. Run when a piece arrives, when the server starts, and every hour after that (src/instrumentation.ts). No actor: the server runs it itself, and no request reaches it. */
+export async function dropOldPieces(): Promise<number> {
+  return (await db.scanUploadPiece.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - PIECES_KEPT_MS) } } })).count;
+}
+
+/**
+ * Takes in one piece of a scan file. Sending a piece again replaces it, so a piece whose answer was lost can simply be
+ * sent again. A piece must be exactly as large as its place in the file says, so one file's pieces can never hold more
+ * than a file may. One file's pieces are all for one patient. A person has at most two files on their way: beginning
+ * a third lets the one that has waited longest go. Whatever is left is removed within an hour of being six hours old.
+ */
+export async function receivePiece(actor: Actor, patientId: string, raw: unknown, bytes: Uint8Array) {
+  authorize(actor, "imaging:write");
+  mustBeIds(patientId);
+  const { upload, index, of, size } = pieceInput.parse(raw);
+  pieceShape(of, size);
+  if (index >= of || bytes.length !== pieceSize(index, of, size)) throw new AppError("This piece is not the size its place in the file says. Nothing of it was kept. Reload the page, then send the file again.", 400);
+  await assertChartAccess(actor, patientId);
+  if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
+  await dropOldPieces();
+  const mine = { uploaderId: actor.id, uploadId: upload };
+  // One person's pieces are taken in one at a time, so that the count of their files cannot be passed by several arriving at once.
+  // shortcut: one server process; with more than one instance, count in the database under a lock on the person instead
+  return inTurn(`scan-pieces:${actor.id}`, async () => {
+    const begun = await db.scanUploadPiece.findFirst({ where: mine, select: { patientId: true } });
+    if (begun && begun.patientId !== patientId) throw new AppError("This file began to arrive for another patient's record. Nothing of this piece was kept. Send the file again from this patient's page.", 400);
+    if (!begun) {
+      const others = await db.scanUploadPiece.groupBy({ by: ["uploadId"], where: { uploaderId: actor.id }, _max: { createdAt: true }, orderBy: { _max: { createdAt: "desc" } } });
+      if (others.length > 1) await db.scanUploadPiece.deleteMany({ where: { uploaderId: actor.id, uploadId: { in: others.slice(1).map((o) => o.uploadId) } } });
+      await audit(actor, { type: "create", action: "imaging.dicom.pieces", resourceType: "ImagingStudy", patientId, detail: `a file of ${Math.ceil(size / 1024 ** 2)} MB began to arrive in ${of} pieces` });
+    }
+    const stored = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    await db.scanUploadPiece.upsert({ where: { uploaderId_uploadId_index: { ...mine, index } }, create: { ...mine, patientId, index, bytes: stored, sizeBytes: stored.length }, update: { bytes: stored, sizeBytes: stored.length, createdAt: new Date() } });
+    return { index };
+  });
+}
+
+/**
+ * Joins the pieces of a file once all have come, and files it exactly as uploadDicom files any upload. The pieces are
+ * read one at a time into the file's own memory, in the turn large files take. They are removed when the file has been
+ * filed or refused. They are kept when the only thing missing is the tick for files with no patient number, so that it
+ * can be given without sending the file again, and after a failure nobody expected, so that the request can be repeated.
+ * A person has one file joined at a time: joining is the costly step, and the request for it carries no file. When the
+ * answer was lost on its way and the request is made again, the answer is given again and nothing has to be sent twice.
+ */
+export async function filePieces(actor: Actor, patientId: string, raw: unknown) {
+  authorize(actor, "imaging:write");
+  mustBeIds(patientId);
+  const { upload, of, size } = pieceInput.omit({ index: true }).parse(raw);
+  pieceShape(of, size);
+  await assertChartAccess(actor, patientId);
+  const mine = { uploaderId: actor.id, uploadId: upload };
+  const key = `${actor.id}:${upload}:${patientId}`;
+  const join = async () => {
+    const held = await db.scanUploadPiece.findMany({ where: { ...mine, patientId }, select: { index: true, sizeBytes: true } });
+    const before = held.length ? undefined : joinedLately.get(key);
+    // Asked again because the answer was lost on its way. Given again only while it still stands: the study may have been removed since.
+    if (before && (await db.imagingStudy.count({ where: { id: before.id, patientId } }))) return before;
+    if (held.length !== of || held.reduce((sum, p) => sum + p.sizeBytes, 0) !== size) throw gone();
+    const file = new Uint8Array(size);
+    for (let index = 0; index < of; index++) {
+      const piece = await db.scanUploadPiece.findUnique({ where: { uploaderId_uploadId_index: { ...mine, index } }, select: { bytes: true, patientId: true } });
+      if (!piece || piece.patientId !== patientId || piece.bytes.length !== pieceSize(index, of, size)) throw gone(); // changed since they were counted
+      file.set(piece.bytes, index * PIECE_BYTES);
+    }
+    let keep = false;
+    try {
+      const done = await uploadDicom(actor, patientId, raw, [{ size, arrayBuffer: async () => file.buffer }]);
+      joinedLately.set(key, done);
+      if (joinedLately.size > 200) joinedLately.delete(joinedLately.keys().next().value!);
+      return done;
+    } catch (e) {
+      keep = !(e instanceof AppError) || e.message === NO_NUMBER;
+      throw e;
+    } finally {
+      // if this fails the outcome above still stands, and the pieces go when they are six hours old
+      if (!keep) await db.scanUploadPiece.deleteMany({ where: mine }).catch(() => {});
+    }
+  };
+  const back = place(`scan-join:${actor.id}`, 1);
+  if (!back) throw new AppError("A file of yours is still being checked and filed, which may be this one.", 503);
+  try {
+    return await (size >= LARGE_DICOM_BYTES ? inTurn("scan-in", join) : join());
+  } finally {
+    back();
+  }
 }
 
 type ParsedDicom = { bytes: Uint8Array; meta: DicomMeta };

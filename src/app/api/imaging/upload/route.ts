@@ -1,18 +1,17 @@
-// POST /api/imaging/upload: the DICOM files a signed-in member of staff chose in the browser.
-// A server action cannot carry them: every form in the app is held to 16 MB, and a clip may be 64 MB. This route is left
-// out of the proxy for the same reason as the imaging interface (the proxy would cut the body at 16 MB), so it checks
-// for itself who is asking, whether they may file images, where the request came from and how large it is, in that
-// order, before it reads any of the body.
+// POST /api/imaging/upload: the DICOM files a signed-in member of staff chose in the browser, or the request to join and
+// file a large one that came ahead in pieces (see the piece route beside this one). The form puts at most 8 MB of files
+// in one request, so nothing arriving here is large. This route is left out of the request gate so that it can ask who
+// is sending, whether they may file images and where the request came from before it reads any of the body.
 import { revalidatePath } from "next/cache";
 import { failure, readCapped, sameOrigin } from "@/lib/api";
 import { can, currentUser, type Actor } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
-import { inTurn, place } from "@/lib/limit";
-import { LARGE_AT_ONCE, LARGE_DICOM_BYTES, MAX_DICOM_BYTES, MAX_DICOM_INSTANCES, MAX_UPLOAD_BYTES } from "@/lib/scan-limits";
-import { uploadDicom } from "@/server/imaging";
+import { MAX_DICOM_INSTANCES, MAX_FORM_BYTES, PART_BYTES } from "@/lib/scan-limits";
+import { filePieces, uploadDicom } from "@/server/imaging";
 
-const refuse = (status: number, error: string, headers: Record<string, string> = {}) => Response.json({ error }, { status, headers: { "Cache-Control": "no-store", ...headers } });
-const tooLarge = () => refuse(413, `One upload may carry ${MAX_DICOM_BYTES / 1024 ** 2} MB of DICOM files. Nothing was stored. Send the study in smaller parts.`);
+const refuse = (status: number, error: string) => Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
+// A page left open since before 1.45 still sends up to 64 MB in one request: it is told what to do
+const tooLarge = () => refuse(413, `One request may carry ${PART_BYTES / 1024 ** 2} MB of DICOM files; a larger file is sent in pieces. Nothing was stored. Reload the page, then upload again.`);
 
 export async function POST(req: Request) {
   const actor = await currentUser();
@@ -22,22 +21,12 @@ export async function POST(req: Request) {
   if (!sameOrigin(req)) return refuse(403, "This upload did not come from this site's own page, so it was not accepted.");
   const length = Number(req.headers.get("content-length") ?? NaN);
   if (!Number.isInteger(length) || length <= 0 || !req.body) return refuse(411, "The upload did not say how large it is, so it was not accepted.");
-  if (length > MAX_UPLOAD_BYTES) return tooLarge();
-
-  // A large upload holds its file in memory from here on, so only so many may be arriving or waiting at once
-  const large = length >= LARGE_DICOM_BYTES, back = large ? place("scans-arriving", LARGE_AT_ONCE) : () => {};
-  if (!back) return refuse(503, "The server is taking in other large uploads just now. Nothing was stored. Try again in a minute.", { "Retry-After": "60" });
-  try {
-    // The body is taken in before the turn is waited for: a slow sender would otherwise hold the turn, and the server
-    // gives up on a request whose body it has not finished receiving after five minutes
-    const body = await readCapped(req, MAX_UPLOAD_BYTES).catch(() => "cut off" as const);
-    if (body === "cut off") return refuse(400, "The upload was cut off before it had all arrived. Nothing was stored. Try again.");
-    if (!body) return tooLarge();
-    const type = req.headers.get("content-type") ?? "";
-    return await (large ? inTurn("scan-in", () => file(actor, body, type)) : file(actor, body, type));
-  } finally {
-    back();
-  }
+  if (length > MAX_FORM_BYTES) return tooLarge();
+  const body = await readCapped(req, MAX_FORM_BYTES).catch(() => "cut off" as const);
+  if (body === "cut off") return refuse(400, "The upload was cut off before it had all arrived. Nothing was stored. Try again.");
+  if (!body) return tooLarge();
+  // Nothing here waits for the turn large files take: joining pieces takes it for itself (filePieces), and a turn must never be asked for inside itself
+  return file(actor, body, req.headers.get("content-type") ?? "");
 }
 
 async function file(actor: Actor, body: Uint8Array, type: string) {
@@ -53,7 +42,10 @@ async function file(actor: Actor, body: Uint8Array, type: string) {
   try {
     const patientId = form.get("patientId");
     if (typeof patientId !== "string") throw new AppError("That request was not understood.", 400);
-    const r = await uploadDicom(actor, patientId, { confirmed: form.get("confirmed"), after: form.get("after") ?? undefined }, form.getAll("files").filter((f): f is File => typeof f !== "string"));
+    const fields = { confirmed: form.get("confirmed"), after: form.get("after") ?? undefined }, pieces = form.get("pieces");
+    // A file too large for one request came ahead in pieces (see the piece route beside this one): this request has them joined and filed
+    const r = typeof pieces === "string" ? await filePieces(actor, patientId, { ...fields, upload: pieces, of: form.get("of"), size: form.get("size") })
+      : await uploadDicom(actor, patientId, fields, form.getAll("files").filter((f): f is File => typeof f !== "string"));
     revalidatePath(`/patients/${patientId}`, "layout");
     return Response.json({ stored: r.stored, skipped: r.skipped, study: r.studyInstanceUid }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {

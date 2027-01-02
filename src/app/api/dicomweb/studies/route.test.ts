@@ -49,11 +49,8 @@ describe("POST /api/dicomweb/studies", () => {
     expect(mocks.receiveDicom).toHaveBeenCalledTimes(4);
   });
 
-  it("answers that it is busy when all but one of the places for large uploads are taken: the last is kept for a person at the upload form", async () => {
-    const places = Array.from({ length: LARGE_AT_ONCE - 1 }, () => place("scans-arriving", LARGE_AT_ONCE)!);
-    const forAPerson = place("scans-arriving", LARGE_AT_ONCE);
-    expect(forAPerson).not.toBeNull();
-    forAPerson!();
+  it("answers that it is busy when as many large requests as it may hold are already arriving or waiting", async () => {
+    const places = Array.from({ length: LARGE_AT_ONCE }, () => place("scans-arriving", LARGE_AT_ONCE)!);
     const busy = await send(null);
     expect(busy.status).toBe(503);
     expect(busy.headers.get("retry-after")).toBe("60");

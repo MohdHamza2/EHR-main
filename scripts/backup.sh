@@ -41,7 +41,8 @@ RECEIPT=$("$BIN/psql" "$URL" -Atc "SELECT seq || ':' || left(hash, 32) FROM \"Au
 umask 077 # backups hold every patient record: readable by this account only
 # Set before the dump, and files first: an interrupted or failed run must not leave an unencrypted copy behind, even if the database is unreachable
 trap '[ -z "$PASS" ] || rm -f "$FILE" "$FILE.check"; "$BIN/psql" "$ADMIN" -q -c "DROP DATABASE IF EXISTS \"$NAME\" WITH (FORCE)" >/dev/null 2>&1 || true' EXIT
-"$BIN/pg_dump" --format=custom --no-owner --file="$FILE" "$URL"
+# Pieces of scan uploads that are still on their way are left out: they are not part of any record, and are gone within hours
+"$BIN/pg_dump" --format=custom --no-owner --exclude-table-data='"ScanUploadPiece"' --file="$FILE" "$URL"
 RESTORE_FROM="$FILE"
 if [ -n "$PASS" ]; then
   # The passphrase travels on a file descriptor, never on the command line where other accounts could read it

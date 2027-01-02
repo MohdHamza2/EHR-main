@@ -8,8 +8,8 @@ import { flatJpeg, phantomSlice, phantomStudy, writeDicom } from "@/lib/dicom-fi
 import { fhirEverything } from "@/server/fhir";
 import { greyPng } from "@/lib/png";
 import { inTurn } from "@/lib/limit";
-import { LARGE_DICOM_BYTES, MAX_DICOM_BYTES } from "@/lib/scan-limits";
-import { imageBytes, listStudies, MAX_UNPACKED_A_REQUEST, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy, DICOM_INTERFACE, receiveDicom } from "@/server/imaging";
+import { LARGE_DICOM_BYTES, MAX_DICOM_BYTES, PIECE_BYTES, pieceCount } from "@/lib/scan-limits";
+import { dropOldPieces, filePieces, imageBytes, removeStudy, listStudies, MAX_UNPACKED_A_REQUEST, receivePiece, saveImagingReport, sealStoredFiles, uploadDicom, uploadStudy, DICOM_INTERFACE, receiveDicom } from "@/server/imaging";
 
 const dbName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
 if (!/_(test|e2e)$/.test(dbName) && process.env.ALLOW_DB_TESTS !== "1") throw new Error(`Refusing to write test data into "${dbName}".`);
@@ -445,5 +445,211 @@ describe("a large file: a clip of more than the 16 MB one form may carry", () =>
   it("is refused from the imaging interface too when it is over 64 MB", async () => {
     await expect(receiveDicom(DICOM_INTERFACE, [new Uint8Array(MAX_DICOM_BYTES + 1)])).rejects.toThrow("Each DICOM file must be 64 MB or smaller. Nothing was stored.");
     await expect(receiveDicom(DICOM_INTERFACE, [new Uint8Array(MAX_DICOM_BYTES)])).rejects.toThrow(/Image 1: This is not a DICOM file/); // at the limit it is opened
+  });
+});
+
+describe("a file sent in pieces, for a slow or broken connection", () => {
+  const uid = "2.25.9000005901", side = 512;
+  const about = { studyUid: uid, modality: "US", bodyPart: "HEART", description: "Synthetic, not a patient" };
+  /** A clip of `frames` frames of one grey (512 by 512: a quarter of a megabyte a frame), or a still of four values. */
+  const clipOf = (n: number, frames: number, patientId = ramesh.mrn) => writeDicom({ ...about, patientId, sopUid: `${uid}.${n}`, instanceNumber: n, rows: side, columns: side, frames, pixels: new Uint8Array(frames * side * side).fill(n), windowCenter: 128, windowWidth: 256 });
+  const stillOf = (n: number, patientId = ramesh.mrn) => writeDicom({ ...about, patientId, sopUid: `${uid}.${n}`, instanceNumber: n, rows: 2, columns: 2, pixels: Uint16Array.from([n, n, n, n]) });
+  const id = (n: number) => n.toString(16).padStart(24, "0");
+  const shape = (f: Uint8Array) => ({ of: pieceCount(f.length), size: f.length });
+  const put = (actor: Actor, patientId: string, upload: string, f: Uint8Array, index: number) => receivePiece(actor, patientId, { upload, index, ...shape(f) }, f.subarray(index * PIECE_BYTES, (index + 1) * PIECE_BYTES));
+  const putAll = async (actor: Actor, patientId: string, upload: string, f: Uint8Array) => { for (let i = 0; i < pieceCount(f.length); i++) await put(actor, patientId, upload, f, i); };
+  const finish = (actor: Actor, patientId: string, upload: string, f: Uint8Array, more: object = {}) => filePieces(actor, patientId, { upload, ...shape(f), ...more });
+  const held = (upload: string) => db.scanUploadPiece.count({ where: { uploadId: upload } });
+  const stored = (n: number) => db.imagingImage.findFirst({ where: { sopInstanceUid: `${uid}.${n}` }, select: { id: true, sizeBytes: true } });
+  const gone = { status: 410, message: expect.stringContaining("no longer held") };
+  const clear = async () => { await db.scanUploadPiece.deleteMany({}); await db.imagingStudy.deleteMany({ where: { studyInstanceUid: uid } }); };
+  beforeAll(clear);
+  afterAll(clear);
+
+  it("arrives in any order, a piece sent again replaces itself, and the file is filed exactly as it was", async () => {
+    const nurse = who["nurse.priya"], f = clipOf(1, 36), upload = id(1), before = new Date();
+    expect([f.length > 2 * PIECE_BYTES, pieceCount(f.length)]).toEqual([true, 3]);
+    await put(nurse, ramesh.id, upload, f, 2);
+    await receivePiece(nurse, ramesh.id, { upload, index: "0", of: "3", size: String(f.length) }, new Uint8Array(PIECE_BYTES)); // as a form gives the numbers; the wrong bytes, which the next sending puts right
+    await put(nurse, ramesh.id, upload, f, 0);
+    expect(await held(upload)).toBe(2);
+    await expect(finish(nurse, ramesh.id, upload, f)).rejects.toMatchObject(gone); // one piece has not come
+    expect([await held(upload), await stored(1)]).toEqual([2, null]); // and what has come is kept for when it does
+    await put(nurse, ramesh.id, upload, f, 1);
+    expect(await finish(nurse, ramesh.id, upload, f)).toMatchObject({ stored: 1, skipped: 0, studyInstanceUid: uid });
+    const image = await stored(1);
+    expect(image?.sizeBytes).toBe(f.length);
+    expect(Buffer.compare(Buffer.from((await imageBytes(who["dr.rao"], image!.id)).bytes), Buffer.from(f))).toBe(0);
+    expect(await held(upload)).toBe(0); // filed: the pieces are gone
+    const trail = await db.auditEvent.findMany({ where: { patientId: ramesh.id, createdAt: { gte: before }, action: { in: ["imaging.dicom.pieces", "imaging.dicom.upload"] } }, orderBy: { seq: "asc" }, select: { action: true, userId: true, outcomeDescription: true } });
+    expect(trail.map((t) => t.action)).toEqual(["imaging.dicom.pieces", "imaging.dicom.upload"]); // said once that a file began to arrive, not once a piece
+    expect(trail[0]).toMatchObject({ userId: nurse.id, outcomeDescription: expect.stringContaining("in 3 pieces") });
+  });
+
+  it("keeps nothing of a piece that is not what its place in the file says, or that the person may not send", async () => {
+    const nurse = who["nurse.priya"], f = clipOf(2, 36), upload = id(2), at = { upload, ...shape(f) };
+    const wrongSize = /not the size its place in the file says/;
+    await expect(receivePiece(nurse, ramesh.id, { ...at, index: 0 }, f.subarray(0, PIECE_BYTES - 1))).rejects.toThrow(wrongSize);
+    await expect(receivePiece(nurse, ramesh.id, { ...at, index: 0 }, f.subarray(0, PIECE_BYTES + 1))).rejects.toThrow(wrongSize);
+    await expect(receivePiece(nurse, ramesh.id, { ...at, index: 2 }, f.subarray(0, PIECE_BYTES))).rejects.toThrow(wrongSize); // the last piece is what is left, no more
+    await expect(receivePiece(nurse, ramesh.id, { ...at, index: 3 }, f.subarray(2 * PIECE_BYTES))).rejects.toThrow(wrongSize); // there is no fourth piece
+    await expect(receivePiece(nurse, ramesh.id, { ...at, of: 2, index: 0 }, f.subarray(0, PIECE_BYTES))).rejects.toThrow(/not understood/); // not the way a file of that size is cut
+    await expect(receivePiece(nurse, ramesh.id, { ...at, of: 4, index: 0 }, f.subarray(0, PIECE_BYTES))).rejects.toThrow(/not understood/);
+    await expect(receivePiece(nurse, ramesh.id, { upload, index: 0, of: pieceCount(MAX_DICOM_BYTES + 1), size: MAX_DICOM_BYTES + 1 }, f.subarray(0, PIECE_BYTES))).rejects.toThrow("Each DICOM file must be 64 MB or smaller.");
+    await expect(receivePiece(nurse, ramesh.id, { upload, index: 0, of: 1, size: 0 }, new Uint8Array(0))).rejects.toThrow();
+    for (const bad of ["abc", "../../etc/passwd", id(2).toUpperCase().replace("0", "A"), `${id(2)}0`, null]) await expect(receivePiece(nurse, ramesh.id, { ...at, upload: bad, index: 0 }, f.subarray(0, PIECE_BYTES))).rejects.toThrow();
+    for (const bad of ["-1", "1.5", "", "1e3", null, -1, 0.5]) await expect(receivePiece(nurse, ramesh.id, { ...at, index: bad }, f.subarray(0, PIECE_BYTES))).rejects.toThrow();
+    await expect(put(who.frontdesk, ramesh.id, upload, f, 0)).rejects.toEqual(status(403));
+    await expect(put(nurse, "no-such-patient", upload, f, 0)).rejects.toEqual(status(404));
+    await db.patient.update({ where: { id: ramesh.id }, data: { restricted: true } });
+    try {
+      await expect(put(nurse, ramesh.id, upload, f, 0)).rejects.toThrow(/This record is restricted/);
+      await expect(finish(nurse, ramesh.id, upload, f)).rejects.toThrow(/This record is restricted/);
+    } finally {
+      await db.patient.update({ where: { id: ramesh.id }, data: { restricted: false } });
+    }
+    expect(await db.scanUploadPiece.count()).toBe(0);
+    await expect(finish(who.frontdesk, ramesh.id, upload, f)).rejects.toEqual(status(403));
+    await expect(finish(nurse, ramesh.id, upload, f)).rejects.toMatchObject(gone); // nothing is held, so nothing is filed
+    await expect(filePieces(nurse, ramesh.id, { upload, of: 2, size: f.length })).rejects.toThrow(/not understood/);
+  });
+
+  it("files pieces only for the person who sent them and the patient they were sent for", async () => {
+    const nurse = who["nurse.priya"], f = stillOf(3), upload = id(3);
+    await putAll(nurse, ramesh.id, upload, f);
+    await expect(finish(who["dr.rao"], ramesh.id, upload, f)).rejects.toMatchObject(gone); // another person's pieces are not theirs to file
+    await expect(finish(nurse, asha.id, upload, f)).rejects.toMatchObject(gone); // sent for one patient, not filed for another
+    expect([await held(upload), await stored(3)]).toEqual([1, null]);
+    const trail = () => db.auditEvent.count({ where: { action: "imaging.dicom.pieces", patientId: asha.id } });
+    const entries = await trail();
+    await expect(put(nurse, asha.id, upload, f, 0)).rejects.toThrow(/began to arrive for another patient's record/); // one file, one patient
+    expect([await held(upload), await db.scanUploadPiece.count({ where: { patientId: asha.id } }), await trail()]).toEqual([1, 0, entries]);
+    expect(await finish(nurse, ramesh.id, upload, f)).toMatchObject({ stored: 1 });
+    // sent whole for the wrong patient: the file itself says whose it is, and the refused pieces go
+    const other = stillOf(32);
+    await putAll(nurse, asha.id, id(32), other);
+    expect(await trail()).toBe(entries + 1); // and it is in that patient's trail that a file began to arrive
+    await expect(finish(nurse, asha.id, id(32), other)).rejects.toThrow(/different patient number from this record/);
+    expect([await held(id(32)), await stored(32)]).toEqual([0, null]);
+    // asked again because the answer was lost on its way: the same answer, with nothing sent again; not for anyone or anything else
+    expect(await finish(nurse, ramesh.id, upload, f)).toMatchObject({ stored: 1, skipped: 0, studyInstanceUid: uid });
+    await expect(finish(nurse, asha.id, upload, f)).rejects.toMatchObject(gone);
+    await expect(finish(who["dr.rao"], ramesh.id, upload, f)).rejects.toMatchObject(gone);
+    await expect(finish(nurse, ramesh.id, id(33), f)).rejects.toMatchObject(gone);
+    // a later part must belong to the study of the parts before it, as for any upload
+    await putAll(nurse, ramesh.id, id(30), stillOf(31));
+    await expect(finish(nurse, ramesh.id, id(30), stillOf(31), { after: "2.25.1" })).rejects.toThrow(/more than one study/);
+    await putAll(nurse, ramesh.id, id(30), stillOf(31));
+    expect(await finish(nurse, ramesh.id, id(30), stillOf(31), { after: uid })).toMatchObject({ stored: 1, studyInstanceUid: uid });
+  });
+
+  it("keeps the pieces when only the tick for a file with no patient number is missing, and removes them when the file is refused", async () => {
+    const nurse = who["nurse.priya"], unnamed = stillOf(4, ""), upload = id(4);
+    await putAll(nurse, ramesh.id, upload, unnamed);
+    await expect(finish(nurse, ramesh.id, upload, unnamed)).rejects.toThrow(/carry no patient number\. Tick the box/);
+    expect(await held(upload)).toBe(1); // the tick can be given without sending the file again
+    expect(await finish(nurse, ramesh.id, upload, unnamed, { confirmed: "on" })).toMatchObject({ stored: 1 });
+    expect(await held(upload)).toBe(0);
+    const junk = new Uint8Array(PIECE_BYTES + 10);
+    await putAll(nurse, ramesh.id, id(5), junk);
+    expect(await held(id(5))).toBe(2);
+    await expect(finish(nurse, ramesh.id, id(5), junk)).rejects.toThrow(/File 1: This is not a DICOM file/);
+    expect(await held(id(5))).toBe(0);
+    // a failure nobody expected keeps them, so the same request can be made again
+    await putAll(nurse, ramesh.id, id(6), stillOf(6));
+    const broken = vi.spyOn(db, "$transaction").mockRejectedValueOnce(new Error("the database went away"));
+    await expect(finish(nurse, ramesh.id, id(6), stillOf(6))).rejects.toThrow("the database went away");
+    broken.mockRestore();
+    expect(await held(id(6))).toBe(1);
+    expect(await finish(nurse, ramesh.id, id(6), stillOf(6))).toMatchObject({ stored: 1 });
+  });
+
+  it("refuses the join when a piece is no longer what was counted, fills no gap with nothing, and keeps the pieces", async () => {
+    const nurse = who["nurse.priya"], f = clipOf(41, 20), upload = id(41);
+    expect(pieceCount(f.length)).toBe(2);
+    await putAll(nurse, ramesh.id, upload, f);
+    // between the count and the read, the first piece is replaced by a shorter one, by one sent for another patient, or is gone
+    for (const changed of [{ bytes: Buffer.alloc(1), patientId: ramesh.id }, { bytes: Buffer.from(f.subarray(0, PIECE_BYTES)), patientId: asha.id }, null]) {
+      const read = vi.spyOn(db.scanUploadPiece, "findUnique").mockImplementationOnce((() => Promise.resolve(changed)) as never);
+      await expect(finish(nurse, ramesh.id, upload, f)).rejects.toMatchObject(gone);
+      read.mockRestore();
+    }
+    expect([await stored(41), await held(upload)]).toEqual([null, 2]);
+    expect(await finish(nurse, ramesh.id, upload, f)).toMatchObject({ stored: 1 });
+  });
+
+  it("holds at most two files a person on their way, and nothing for longer than six hours", async () => {
+    const nurse = who["nurse.priya"], ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    await db.scanUploadPiece.deleteMany({});
+    await putAll(nurse, ramesh.id, id(7), stillOf(7));
+    await putAll(nurse, ramesh.id, id(8), stillOf(8));
+    await putAll(who["dr.rao"], ramesh.id, id(70), stillOf(7));
+    await db.scanUploadPiece.updateMany({ where: { uploadId: id(7) }, data: { createdAt: ago(3) } });
+    await db.scanUploadPiece.updateMany({ where: { uploadId: id(8) }, data: { createdAt: ago(2) } });
+    await db.scanUploadPiece.updateMany({ where: { uploadId: id(70) }, data: { createdAt: ago(9) } });
+    await putAll(nurse, ramesh.id, id(8), stillOf(8)); // more of a file already on its way lets nothing go
+    expect([await held(id(7)), await held(id(8))]).toEqual([1, 1]);
+    await db.scanUploadPiece.updateMany({ where: { uploadId: id(8) }, data: { createdAt: ago(2) } });
+    await putAll(nurse, ramesh.id, id(9), stillOf(9)); // a third: the oldest goes
+    expect([await held(id(7)), await held(id(8)), await held(id(9)), await held(id(70))]).toEqual([0, 1, 1, 1]); // another person's file is theirs
+    // six hours
+    await db.scanUploadPiece.updateMany({ where: { uploadId: id(8) }, data: { createdAt: ago(6 * 60 + 1) } });
+    await db.scanUploadPiece.updateMany({ where: { uploadId: id(70) }, data: { createdAt: ago(6 * 60 - 1) } });
+    await put(nurse, ramesh.id, id(9), stillOf(9), 0);
+    expect([await held(id(8)), await held(id(9)), await held(id(70))]).toEqual([0, 1, 1]);
+    await db.scanUploadPiece.updateMany({ where: { uploadId: id(70) }, data: { createdAt: ago(6 * 60 + 1) } });
+    expect(await dropOldPieces()).toBe(1); // what the server runs when it starts and every hour, whether or not anyone uploads
+    expect([await held(id(9)), await held(id(70))]).toEqual([1, 0]);
+    // the two are counted for each person: a colleague's newer file does not push this person's only one out
+    await putAll(who["dr.rao"], ramesh.id, id(71), stillOf(7));
+    await putAll(nurse, ramesh.id, id(12), stillOf(12));
+    expect([await held(id(9)), await held(id(12)), await held(id(71))]).toEqual([1, 1, 1]);
+    await db.scanUploadPiece.deleteMany({});
+    // four files begin to arrive in the same instant: still only two are held
+    await Promise.all([20, 21, 22, 23].map((n) => putAll(nurse, ramesh.id, id(n), stillOf(n))));
+    expect((await db.scanUploadPiece.groupBy({ by: ["uploadId"], where: { uploaderId: nurse.id } })).length).toBe(2);
+    await db.scanUploadPiece.deleteMany({});
+  });
+
+  it("joins a large file's pieces in the turn large files take, and stores nothing twice when it is sent again", async () => {
+    const nurse = who["nurse.priya"], f = clipOf(10, 65), upload = id(10);
+    expect(f.length).toBeGreaterThan(LARGE_DICOM_BYTES);
+    let release!: () => void;
+    const turn = inTurn("scan-in", () => new Promise<void>((r) => { release = r; }));
+    await putAll(nurse, ramesh.id, upload, f); // the pieces themselves wait for nothing
+    expect(await held(upload)).toBe(5);
+    const read = vi.spyOn(db.scanUploadPiece, "findMany"), readHere = () => read.mock.calls.filter(([q]) => (q?.where as { uploadId?: string } | undefined)?.uploadId === upload).length;
+    const filing = finish(nurse, ramesh.id, upload, f);
+    await new Promise((r) => setTimeout(r, 100));
+    expect([readHere(), await stored(10), await held(upload)]).toEqual([0, null, 5]); // not even looked at while another large file has the turn
+    // one file is joined at a time for each person: a second request says so, and nothing is done twice
+    await putAll(nurse, ramesh.id, id(13), stillOf(13));
+    await expect(finish(nurse, ramesh.id, id(13), stillOf(13))).rejects.toMatchObject({ status: 503, message: expect.stringContaining("still being checked and filed") });
+    await expect(finish(nurse, ramesh.id, upload, f)).rejects.toEqual(status(503));
+    await putAll(who["dr.rao"], ramesh.id, id(14), stillOf(14));
+    expect(await finish(who["dr.rao"], ramesh.id, id(14), stillOf(14))).toMatchObject({ stored: 1 }); // a colleague's small file waits for neither
+    release();
+    await turn;
+    expect(await filing).toMatchObject({ stored: 1, skipped: 0 });
+    expect(readHere()).toBe(1);
+    read.mockRestore();
+    expect(await finish(nurse, ramesh.id, id(13), stillOf(13))).toMatchObject({ stored: 1 }); // and now it is this file's turn
+    expect((await stored(10))?.sizeBytes).toBe(f.length);
+    await putAll(nurse, ramesh.id, id(11), f);
+    expect(await finish(nurse, ramesh.id, id(11), f)).toMatchObject({ stored: 0, skipped: 1 });
+    expect(await db.scanUploadPiece.count({ where: { uploaderId: nurse.id } })).toBe(0); // nothing is left on its way
+  });
+
+  it("does not repeat an answer that no longer stands: once the study is removed, the file is asked for again", async () => {
+    const nurse = who["nurse.priya"], f = stillOf(50), upload = id(50);
+    await putAll(nurse, ramesh.id, upload, f);
+    const filed = await finish(nurse, ramesh.id, upload, f);
+    expect(filed).toMatchObject({ stored: 1, skipped: 0 });
+    expect(await finish(nurse, ramesh.id, upload, f)).toEqual(filed); // the answer was lost on its way: given again
+    await putAll(nurse, ramesh.id, upload, f);
+    expect(await finish(nurse, ramesh.id, upload, f)).toMatchObject({ stored: 0, skipped: 1 }); // pieces sent again are joined, not answered from memory
+    await removeStudy(nurse, filed.id);
+    await expect(finish(nurse, ramesh.id, upload, f)).rejects.toMatchObject(gone);
+    expect(await stored(50)).toBeNull();
   });
 });

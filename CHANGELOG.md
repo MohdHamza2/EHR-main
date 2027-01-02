@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.45.0 (2 January 2027): a large scan file is sent in small pieces
+
+Since 1.44 a scan file may be 64 MB, but it went to the server in one request. On a slow line that request did not finish in the five minutes the server allows, and when the connection broke the whole file started again.
+
+### Added
+
+- **A file over 8 MB is sent in pieces of 4 MB.** The button says which piece is on its way. A piece that gets no answer is tried three more times (after 1, 3 and 8 seconds), and the button says so.
+- **A broken upload carries on.** If the connection is lost, leave the file chosen, stay on the page and press "Upload DICOM study" again: only the pieces that had not arrived are sent. The message says this, and says that the file was not filed.
+- **The server holds the pieces until the last has come**, then joins them and files the result exactly as it files any scan file: the same checks on the patient number, the study, the frames and the fingerprint.
+- **A slow upload is not signed out.** Each part or piece that starts counts as use of the page, for at most two hours after the last key or touch. Without this, the 15-minute idle sign-out ended any upload that took longer.
+- **When the answer to "file it" is lost**, pressing the button again gets the same answer from the server and sends nothing twice. If the server is still at work on the file, the form waits and asks again (after 5, 15 and 30 seconds).
+- **The patient's own access history** lists "Began sending a scan to your record".
+
+### Changed
+
+- **One request from the upload form now carries at most 8 MB of files** (64 MB before). A selection of many small files is therefore sent in more parts than in 1.44. A page left open since 1.44 is told to reload.
+- **"The pieces are gone" has its own answer (410)**, so the form sends a file again only then, not after any other refusal.
+- **The imaging interface is unchanged**: it still takes a file of up to 64 MB in one request, and now has all four places for large requests to itself.
+- **Backups leave out pieces that are still on their way** (`scripts/backup.sh` and the documented Docker command).
+
+### For whoever runs the server
+
+- **After upgrading, check the reverse proxy.** Pieces go to a new address, `/api/imaging/upload/piece`. If the proxy's size rule names `/api/imaging/upload` exactly, add the new address (5 MB is enough); nginx otherwise refuses every piece at its default of 1 MB. `/api/imaging/upload` itself now needs 10 MB, and `/api/dicomweb/studies` still 72 MB. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- One new table, `ScanUploadPiece`. It holds patient images that are not yet filed: for six hours at most, removed within the hour after that, and at every start.
+
+### Limits
+
+- Carrying on works while the page stays open and the file stays chosen. After a reload, a sign-out or choosing the file again, the whole file is sent again.
+- Only a file over 8 MB is sent in pieces. A part of several smaller files is still one request, and is sent again whole.
+- A person can have two files on their way. Beginning a third lets go of the one that has waited longest.
+- A file that was refused for good (not a scan, another patient's) is sent whole again if the button is pressed again without changing anything, and refused again.
+- With two tabs of the app open, the idle tab still signs out after 15 minutes and ends the upload in the other.
+- What a person has on their way, and whose join is running, is counted in one server process.
+
 ## 1.44.0 (2 January 2027): scan files up to 64 MB
 
 A real angiography run or a long heart clip is often 20 to 60 MB. Until now one scan file could be 8 MB, so most of them did not fit.
