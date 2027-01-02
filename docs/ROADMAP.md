@@ -83,7 +83,8 @@ Search for `// shortcut:`.
 - The Common Drug Codes importer has only read made-up files; column headings of the real package are not published (`src/lib/cdci.ts`).
 - Audit writes take one database-wide lock so the chain has a single order; fine for one clinic.
 - The reference library scores every passage in memory, limited to 2,000 passages; move to pgvector beyond that.
-- Study images are stored in the database: 3 pictures of 5 MB, or 200 DICOM images of 8 MB, per study.
+- Study images are stored in the database: 3 pictures of 5 MB, or 200 DICOM images of 64 MB (8 MB until 1.44), per study. A file passes through the server's memory whole, which is what holds the limit there: file or object storage, read as a stream, comes before longer clips.
+- Large scan files (1.44): the turn and the places for large files are counted in one server process, as the sign-in limit is, so more than one instance needs them shared. An upload is not checked against what the study already holds before it is sent, so a selection that takes a study past 200 images is refused part-way. A broken upload starts again from the beginning of its part. A database call that never answers holds the turn. A study that is not on screen is not printed with the page.
 - The Today worklist builds one query clause per patient with vitals that day.
 - A name part shorter than three letters is masked only as part of the full name when text is sent to a non-local model.
 - The backup file is encrypted only when `BACKUP_PASSPHRASE` is set.

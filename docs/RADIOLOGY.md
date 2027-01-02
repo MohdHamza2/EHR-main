@@ -6,7 +6,7 @@ What the imaging module does, what was checked, and where it stops. The AI part 
 
 1. **File a study** from the Imaging tab of a chart. Nurses and physicians can file; other roles have no imaging tab.
    - *Pictures*: up to 3 PNG or JPEG files of 5 MB each (an export from a viewer, or a photograph of a film).
-   - *DICOM*: the original files of one study, 8 MB a file, up to 200 images a study. A large series is added over several uploads.
+   - *DICOM*: the original files of one study, 64 MB a file, up to 200 images a study. A selection larger than one request is sent in parts, one after another.
 2. **Look at it** in the browser. DICOM studies open in a viewer with image-by-image scrolling (buttons, slider, keyboard), window level and width (drag on the image or type the numbers), CT presets (soft tissue, lung, bone, brain), the window stored in the file, invert, and a larger view.
 3. **Report it.** A physician writes findings and an impression and signs. A report needs both parts, only a physician can sign, and a signed report is final: nothing can be added to or removed from the study afterwards.
 4. **Share it.** The study and its report are part of the FHIR export as `ImagingStudy` and `DiagnosticReport`. A reported study can be billed once from the invoice screen.
@@ -70,6 +70,18 @@ An ultrasound or angiography clip is one file with many frames. Since 1.43 such 
 - **Play stops** when another image is opened and when the tab is hidden. It never starts by itself.
 - **The image model**, where one is configured, is shown the first frame of a clip, and its draft says so.
 
+## Large files
+
+A DICOM file may be 64 MB since 1.44, which fits most angiography runs and heart clips. Files are still kept in the database and pass through the server's memory whole, so a large file costs the server far more than its size for a moment: measured through the database, about four times (a 64 MB file took the process to about 890 MB; 256 MB ended it). These rules keep that bounded.
+
+- **The chart's upload form sends scan files to their own address**, `POST /api/imaging/upload`. Every other form goes through a mechanism held to 16 MB. Before it reads any of an upload the address checks, in this order: the session, that the role may file images (which also turns away an account that has not finished setting up), that the request came from this site's own page, and the stated size (72 MB at most: one file of the largest size and the form around it).
+- **A selection is sent in parts of at most 64 MB**, one after another. Each part names the study the parts before it were filed in, and the server refuses a part of another study. More than 200 files, or a file over 64 MB, is refused in the browser before anything is sent. When a later part is refused, the message says which, why, what was already filed and what was not sent. When no trustworthy answer came, it says that it is not known whether the part was filed; sending the same files again stores nothing twice.
+- **Large means 16 MB or more.** Large uploads are filed one at a time, whether they come from the form or the imaging interface; their bodies are taken in first, so a slow sender does not hold the turn. At most four may be arriving or waiting, three of them from the interface, so one place is always left for a person; beyond that the answer is "busy", with when to try again. Large files are read from the database one at a time.
+- **A large file goes out in pieces of a megabyte**, each a copy, and is let go when the last has been handed out, when the reader goes away, or when the reader takes nothing for a minute. At most four large files may be on their way out; the next reader is told to try again, and the viewer has a "Try again" button.
+- **The viewer fetches a study when it comes near the screen.** It keeps the files of clips (needed to unpack later frames) up to 160 MB for the whole page; clips on screen go last. From a clip it does not fetch the next image ahead of time.
+
+What this does not do: resume a broken upload, check a selection against what the study already holds before sending, or print a study that is not on screen.
+
 ## How it was tested
 
 - 8 unit tests for the DICOM reader and window function, including crafted files (compressed, deflated, colour, truncated), and 6 database tests for upload rules, including two uploads of one study at the same moment.
@@ -86,7 +98,7 @@ An ultrasound or angiography clip is one file with many frames. Since 1.43 such 
 ## Not built
 
 - Enhanced multi-frame files, video, JPEG 2000, JPEG-LS, 12-bit lossy JPEG and palette colour. Export those in a form that is read, or see the roadmap.
-- Clips over 8 MB (the size limit of one file), which leaves out most angiography runs and long echo loops: export them in parts. Clips of more than 2,000 frames.
+- Files over 64 MB (8 MB until 1.44): a longer clip is exported in parts. Clips of more than 2,000 frames.
 - A clip whose frames each have a time of their own is not played by those times. There is no measuring on a clip, no loop range and no speed control. Frames recorded faster than the screen refreshes are not all seen, and nothing says so.
 - A few layouts a careless writer produces are refused although the pictures are there: one RLE picture split over several fragments, and a JPEG clip with no count of frames.
 - A few valid but unusual JPEG layouts are refused: a fill byte before the end marker, a JPEG Lossless stream whose single component carries a sampling factor, a restart interval longer than the picture, progressive and multi-scan JPEG. A JPEG Lossless file whose values do not fit the bit depth it declares is refused as damaged.
