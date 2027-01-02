@@ -54,10 +54,17 @@ export function checkChain(rows: (Chained & { seq: number; hash: string | null; 
 }
 
 /**
+ * A transaction that ends with its own audit entry may wait its turn for the trail: longer than the 5 seconds a transaction gets by default.
+ * shortcut: it holds the rows it changed while it waits, and work waiting for those rows still gives up after 5 seconds; measure under load before a busy clinic relies on it.
+ */
+export const WITH_AUDIT = { timeout: 30_000 };
+
+/**
  * Append one entry to the chain. One writer at a time, so the chain stays a single line.
  * Given `within`, the entry is written in that transaction: it and the change it records are saved together or not at
  * all. Call it last there, with nothing slow after it: the lock is held until that transaction ends, and every other
- * audit write waits for it. Never follow it with a plain audit() in the same transaction: that one would wait for this
+ * audit write waits for it. A second entry in the same transaction is fine (a hospital stay that ends as died writes two):
+ * it is given `within` too. Never follow it with a plain audit() in the same transaction: that one would wait for this
  * one's lock. The transaction must be READ COMMITTED (the default): under a stricter level the last entry would be read
  * from before the wait for the lock, and the chain could fork.
  */

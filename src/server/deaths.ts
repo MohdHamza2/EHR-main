@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { DEATH_CANCEL } from "@/lib/theatre";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, WITH_AUDIT } from "@/lib/audit";
 import { authorize, can, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { formatDate } from "@/lib/utils";
@@ -51,9 +51,11 @@ export async function recordDeath(actor: Actor, rawId: unknown, raw: unknown, no
     const p = await ready(tx, patientId);
     if (p.deceasedBoolean) throw new AppError(p.dateOfDeath ? `This patient is already recorded as having died on ${formatDate(p.dateOfDeath)}. To change that, ask for a correction.` : "This record is already marked as died, with no date. To add the date, ask for a correction.", 409);
     await assertPossible(tx, p, d, i.date, now);
-    return open(tx, actor, patientId, { ...d, source: "REPORTED", note: i.note });
-  });
-  await audit(actor, { type: "create", action: "death.record", resourceType: "DeathRecord", resourceId: row.id, patientId, detail: `died ${i.date}; waiting for a second person` });
+    const made = await open(tx, actor, patientId, { ...d, source: "REPORTED", note: i.note });
+    // saved with the step: a step nobody is named for could not be recorded a second time while it waits
+    await audit(actor, { type: "create", action: "death.record", resourceType: "DeathRecord", resourceId: made.id, patientId, detail: `died ${i.date}; waiting for a second person` }, tx);
+    return made;
+  }, WITH_AUDIT);
   return { id: row.id };
 }
 
@@ -78,9 +80,10 @@ export async function requestDeathCorrection(actor: Actor, rawId: unknown, raw: 
     const p = await ready(tx, patientId);
     if (!p.deceasedBoolean) throw new AppError("This patient is not recorded as having died.", 409);
     if (d && i.kind === "DATE_CHANGE") await assertPossible(tx, p, d, i.date, now);
-    return tx.deathRecord.create({ data: { patientId, kind: i.kind, ...d, note: i.note, ...by(actor), openKey: patientId }, select: { id: true } });
-  });
-  await audit(actor, { type: "create", action: "death.correct.request", resourceType: "DeathRecord", resourceId: row.id, patientId, detail: i.kind === "RETRACTION" ? "the patient has not died; waiting for a second person" : "date of death; waiting for a second person" });
+    const made = await tx.deathRecord.create({ data: { patientId, kind: i.kind, ...d, note: i.note, ...by(actor), openKey: patientId }, select: { id: true } });
+    await audit(actor, { type: "create", action: "death.correct.request", resourceType: "DeathRecord", resourceId: made.id, patientId, detail: i.kind === "RETRACTION" ? "the patient has not died; waiting for a second person" : "date of death; waiting for a second person" }, tx);
+    return made;
+  }, WITH_AUDIT);
   return { id: row.id };
 }
 
@@ -94,7 +97,7 @@ export async function decideDeath(actor: Actor, rawId: unknown, raw: unknown, no
   const found = await db.deathRecord.findFirst({ where: { id, patient: { deletedAt: null } }, select: { patientId: true } });
   if (!found) throw notFound("That step was not found.");
   const patientId = found.patientId;
-  const done = await db.$transaction(async (tx) => {
+  const decide = async (tx: Tx) => {
     await lock(tx, patientId);
     const r = await tx.deathRecord.findFirst({ where: { id, openKey: { not: null } }, include: { patient: { select: { id: true, dateOfBirth: true, dateOfDeath: true } } } });
     if (!r) throw new AppError("This step has already been decided.", 409);
@@ -146,8 +149,13 @@ export async function decideDeath(actor: Actor, rawId: unknown, raw: unknown, no
     await tx.operation.updateMany({ where: { patientId, preparationPrintedAt: { not: null } }, data: { preparationPrintedAt: null, preparationHanded: false, preparationOpenedBy: [], preparationPriorAt: null, preparationPriorHanded: false } });
     await tx.deathRecord.update({ where: { id }, data: { ...end, closedUserIds, cancelledVisitIds } });
     return { kind: r.kind, effect: `${plural(closedUserIds.length, "portal account")} closed, ${plural(cancelledVisitIds.length, "visit")} cancelled${operations ? `, ${plural(operations, "operation")} called off` : ""}`, ids: `accounts ${closedUserIds.join(",") || "none"}; visits ${cancelledVisitIds.join(",") || "none"}` };
-  });
-  await audit(actor, { type: "update", action: `death.${outcome === "CONFIRMED" ? "confirm" : outcome === "REFUSED" ? "refuse" : "withdraw"}`, resourceType: "DeathRecord", resourceId: id, patientId, detail: [done.kind, done.effect, done.ids].filter(Boolean).join("; ") });
+  };
+  // the decision, everything it closes or reopens, and the entry that says who decided are saved together or not at all: a decided step cannot be decided again
+  const done = await db.$transaction(async (tx) => {
+    const d = await decide(tx);
+    await audit(actor, { type: "update", action: `death.${outcome === "CONFIRMED" ? "confirm" : outcome === "REFUSED" ? "refuse" : "withdraw"}`, resourceType: "DeathRecord", resourceId: id, patientId, detail: [d.kind, d.effect, d.ids].filter(Boolean).join("; ") }, tx);
+    return d;
+  }, WITH_AUDIT);
   return { message: outcome === "CONFIRMED" ? `Confirmed${done.effect ? `: ${done.effect}` : ""}.` : outcome === "REFUSED" ? "Refused. Nothing on the record was changed by it." : "Withdrawn." };
 }
 

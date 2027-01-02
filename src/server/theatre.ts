@@ -3,7 +3,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, WITH_AUDIT } from "@/lib/audit";
 import { authorize, can, ownPatientId, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { dayOf } from "@/lib/death";
@@ -524,7 +524,7 @@ export async function saveOperationNote(actor: Actor, id: string, raw: unknown, 
   if (sign && !op.signOutAt) throw new AppError("The note is signed after the sign out. Until then, save it as a draft.", 409);
   if (sign && !noteReady(n)) throw new AppError("Write what was found and what was done before signing.", 400);
   const now = new Date(), data = { ...n, bloodLossMl: n.bloodLossMl ?? null, authorId: actor.id, authorName: actor.name, signedAt: sign ? now : null };
-  const { had: before, savedAt } = await db.$transaction(async (tx) => {
+  const savedAt = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`; // two people saving the same note take turns
     const had = await tx.operationNote.findUnique({ where: { operationId: op.id }, select: { id: true, authorId: true, authorName: true, signedAt: true, updatedAt: true } });
     if (had?.signedAt) throw new AppError("This note is signed and cannot be changed. Add to it instead.", 409);
@@ -533,9 +533,11 @@ export async function saveOperationNote(actor: Actor, id: string, raw: unknown, 
     if (had) await tx.operationNote.update({ where: { id: had.id }, data });
     else await tx.operationNote.create({ data: { ...data, operationId: op.id, patientId: op.patientId } });
     // read back, so the form is told the copy it now holds exactly as the database has it
-    return { had, savedAt: (await tx.operationNote.findUniqueOrThrow({ where: { operationId: op.id }, select: { updatedAt: true } })).updatedAt };
-  });
-  await audit(actor, { type: before ? "update" : "create", action: sign ? "theatre.note.sign" : "theatre.note.save", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: before && before.authorId !== actor.id ? `draft begun by ${before.authorName}` : undefined });
+    const savedAt = (await tx.operationNote.findUniqueOrThrow({ where: { operationId: op.id }, select: { updatedAt: true } })).updatedAt;
+    // saved with it: what is signed cannot be signed again to write the entry later
+    await audit(actor, { type: had ? "update" : "create", action: sign ? "theatre.note.sign" : "theatre.note.save", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: had && had.authorId !== actor.id ? `draft begun by ${had.authorName}` : undefined }, tx);
+    return savedAt;
+  }, WITH_AUDIT);
   return savedAt.toISOString(); // what the form sends as "seen" with its next save
 }
 
@@ -583,16 +585,18 @@ export async function saveAnaestheticRecord(actor: Actor, id: string, raw: unkno
   if (sign && !canSignRecord(op)) throw new AppError("The record is signed after the sign out. Until then, save it as a draft.", 409);
   if (sign && !recordReady(r)) throw new AppError("Choose the anaesthesia given and write the drugs given before signing.", 400);
   const data = { ...r, asaClass: r.asaClass ?? null, startedAt: r.startedAt ?? null, endedAt: r.endedAt ?? null, authorId: actor.id, authorName: actor.name, signedAt: sign ? now : null };
-  const { had: before, savedAt } = await db.$transaction(async (tx) => {
+  const savedAt = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Operation" WHERE id = ${op.id} FOR UPDATE`;
     const had = await tx.anaestheticRecord.findUnique({ where: { operationId: op.id }, select: { id: true, authorId: true, authorName: true, signedAt: true, updatedAt: true } });
     if (had?.signedAt) throw new AppError("This record is signed and cannot be changed. Add to it instead.", 409);
     if (had && had.updatedAt.toISOString() !== seen) throw new AppError(`${had.authorName} saved this draft after you opened this page. What you typed is still here: copy it, then reload to see theirs.`, 409);
     if (had) await tx.anaestheticRecord.update({ where: { id: had.id }, data });
     else await tx.anaestheticRecord.create({ data: { ...data, operationId: op.id, patientId: op.patientId } });
-    return { had, savedAt: (await tx.anaestheticRecord.findUniqueOrThrow({ where: { operationId: op.id }, select: { updatedAt: true } })).updatedAt };
-  });
-  await audit(actor, { type: before ? "update" : "create", action: sign ? "theatre.anaesthetic.sign" : "theatre.anaesthetic.save", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: before && before.authorId !== actor.id ? `draft begun by ${before.authorName}` : undefined });
+    const savedAt = (await tx.anaestheticRecord.findUniqueOrThrow({ where: { operationId: op.id }, select: { updatedAt: true } })).updatedAt;
+    // saved with it: what is signed cannot be signed again to write the entry later
+    await audit(actor, { type: had ? "update" : "create", action: sign ? "theatre.anaesthetic.sign" : "theatre.anaesthetic.save", resourceType: "Operation", resourceId: op.id, patientId: op.patientId, detail: had && had.authorId !== actor.id ? `draft begun by ${had.authorName}` : undefined }, tx);
+    return savedAt;
+  }, WITH_AUDIT);
   return savedAt.toISOString();
 }
 

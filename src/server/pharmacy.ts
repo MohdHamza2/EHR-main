@@ -3,7 +3,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, WITH_AUDIT } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { blocking, checkPrescription } from "@/lib/clinical/medSafety";
@@ -57,7 +57,7 @@ export async function dispense(actor: Actor, id: string, raw: unknown) {
   if (order.status !== "ACTIVE") throw new AppError("This prescription has been stopped. Do not hand it over; check with the prescriber.", 409);
   const hard = blocking((await alertsFor(order)).alerts);
   if (hard.length && !i.reviewed) throw new AppError("This medicine has safety alerts. Tick the box to confirm you have reviewed them, or contact the prescriber.", 400);
-  const row = await db.$transaction(async (tx) => {
+  await db.$transaction(async (tx) => {
     // Takes the prescription's row lock: a "stop" arriving now waits for this hand-over, and one that already landed is seen here
     const live = await tx.medicationRequest.updateMany({ where: { id, status: "ACTIVE" }, data: { status: "ACTIVE" } });
     if (!live.count) throw new AppError("This prescription has been stopped. Do not hand it over; check with the prescriber.", 409);
@@ -71,12 +71,14 @@ export async function dispense(actor: Actor, id: string, raw: unknown) {
       await tx.stockMovement.create({ data: { stockItemId: item.id, change: -i.units!, reason: "DISPENSED", byName: actor.name } });
       batch = item.batchNumber;
     }
-    return tx.dispense.create({ data: { medicationRequestId: id, patientId: order.patientId, quantity: i.quantity, batchNumber: batch, note: i.note, stockItemId: i.stockItemId, units: i.stockItemId ? i.units : undefined, dispensedById: actor.id, dispensedByName: actor.name } });
-  }).catch((e: { code?: string }) => {
-    if (e.code === "P2002") throw new AppError("This prescription has already been handed over.", 409); // the stock change is rolled back with it
+    const row = await tx.dispense.create({ data: { medicationRequestId: id, patientId: order.patientId, quantity: i.quantity, batchNumber: batch, note: i.note, stockItemId: i.stockItemId, units: i.stockItemId ? i.units : undefined, dispensedById: actor.id, dispensedByName: actor.name } });
+    // the hand-over, the shelf and the entry that says who handed it over are saved together or not at all: a hand-over cannot be repeated to write the entry later
+    await audit(actor, { type: "create", action: "pharmacy.dispense", resourceType: "Dispense", resourceId: row.id, patientId: order.patientId, detail: hard.length ? `${hard.length} safety alert(s) reviewed at the counter` : undefined }, tx);
+  }, WITH_AUDIT).catch((e: { code?: string; meta?: { target?: unknown } }) => {
+    // only a second hand-over of this prescription (the stock change is rolled back with it); a fault of the audit trail is passed on as it is
+    if (e.code === "P2002" && String(e.meta?.target ?? "").includes("medicationRequestId")) throw new AppError("This prescription has already been handed over.", 409);
     throw e;
   });
-  await audit(actor, { type: "create", action: "pharmacy.dispense", resourceType: "Dispense", resourceId: row.id, patientId: order.patientId, detail: hard.length ? `${hard.length} safety alert(s) reviewed at the counter` : undefined });
 }
 
 // ─── Stock ────────────────────────────────────────────────────────────────────

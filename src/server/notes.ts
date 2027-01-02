@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, WITH_AUDIT } from "@/lib/audit";
 import { authorize, type Actor } from "@/lib/auth/session";
 import { AppError, notFound } from "@/lib/errors";
 import { LANGUAGES } from "@/lib/ai/languages";
@@ -77,20 +77,23 @@ export async function saveNote(actor: Actor, patientId: string, raw: unknown, si
   n.ungrounded = drafted?.ungrounded ?? 0;
   if (!(await db.patient.findFirst({ where: { id: patientId, deletedAt: null }, select: { id: true } }))) throw notFound("Patient not found.");
   const now = new Date();
-  const note = await db.clinicalNote.create({
-    data: {
-      ...n, authorId: actor.id, authorName: actor.name, status: sign ? "SIGNED" : "DRAFT", signedAt: sign ? now : null,
-      patient: { connect: { id: patientId } },
-      encounter: {
-        create: {
-          identifier: `V${now.getTime().toString(36).toUpperCase()}${randomInt(1000, 9999)}`, status: sign ? "FINISHED" : "IN_PROGRESS",
-          patientId, practitionerId: actor.practitionerId ?? undefined, periodStart: now, periodEnd: sign ? now : null, type: "Clinic visit",
+  // the note and the entry that says who wrote it are saved together or not at all: a signed note cannot be signed again to write the entry later
+  return db.$transaction(async (tx) => {
+    const note = await tx.clinicalNote.create({
+      data: {
+        ...n, authorId: actor.id, authorName: actor.name, status: sign ? "SIGNED" : "DRAFT", signedAt: sign ? now : null,
+        patient: { connect: { id: patientId } },
+        encounter: {
+          create: {
+            identifier: `V${now.getTime().toString(36).toUpperCase()}${randomInt(1000, 9999)}`, status: sign ? "FINISHED" : "IN_PROGRESS",
+            patientId, practitionerId: actor.practitionerId ?? undefined, periodStart: now, periodEnd: sign ? now : null, type: "Clinic visit",
+          },
         },
       },
-    },
-  });
-  await audit(actor, { type: "create", action: sign ? "note.sign" : "note.save", resourceType: "ClinicalNote", resourceId: note.id, patientId, detail: n.aiModel ? `AI-drafted (${n.aiModel}), ${n.ungrounded} unverified at draft time` : undefined });
-  return note.id;
+    });
+    await audit(actor, { type: "create", action: sign ? "note.sign" : "note.save", resourceType: "ClinicalNote", resourceId: note.id, patientId, detail: n.aiModel ? `AI-drafted (${n.aiModel}), ${n.ungrounded} unverified at draft time` : undefined }, tx);
+    return note.id;
+  }, WITH_AUDIT);
 }
 
 /** Signing makes a note permanent and releases its patient summary to the portal. */
@@ -102,8 +105,13 @@ export async function signNote(actor: Actor, id: string) {
   if (note.status === "SIGNED") throw new AppError("This note is already signed.", 409);
   if (note.authorId !== actor.id) throw new AppError("Only the author can sign this note.", 403);
   const now = new Date();
-  await db.clinicalNote.update({ where: { id }, data: { status: "SIGNED", signedAt: now, encounter: note.encounterId ? { update: { status: "FINISHED", periodEnd: now } } : undefined } });
-  await audit(actor, { type: "update", action: "note.sign", resourceType: "ClinicalNote", resourceId: id, patientId: note.patientId });
+  await db.$transaction(async (tx) => {
+    // only a draft is signed: a second press, or a discard, that landed since the check above is seen here
+    const { count } = await tx.clinicalNote.updateMany({ where: { id, status: "DRAFT" }, data: { status: "SIGNED", signedAt: now } });
+    if (!count) throw new AppError("This note has just been signed or discarded, so it was not signed now. Reload the page to see where it stands.", 409);
+    if (note.encounterId) await tx.encounter.update({ where: { id: note.encounterId }, data: { status: "FINISHED", periodEnd: now } });
+    await audit(actor, { type: "update", action: "note.sign", resourceType: "ClinicalNote", resourceId: id, patientId: note.patientId }, tx);
+  }, WITH_AUDIT);
 }
 
 /** Drafts can be discarded by their author; signed notes are part of the legal record and cannot. */
@@ -112,6 +120,11 @@ export async function discardDraft(actor: Actor, id: string) {
   mustBeIds(id);
   const note = await db.clinicalNote.findUnique({ where: { id } });
   if (!note || note.status !== "DRAFT" || note.authorId !== actor.id) throw notFound("Draft not found.");
-  await db.$transaction([db.clinicalNote.delete({ where: { id } }), ...(note.encounterId ? [db.encounter.delete({ where: { id: note.encounterId } })] : [])]);
-  await audit(actor, { type: "delete", action: "note.draft.discard", resourceType: "ClinicalNote", resourceId: id, patientId: note.patientId });
+  await db.$transaction(async (tx) => {
+    // only a draft is discarded: one signed since the check above is part of the record and stays
+    const { count } = await tx.clinicalNote.deleteMany({ where: { id, status: "DRAFT" } });
+    if (!count) throw new AppError("This note has just been signed or discarded, so it was not discarded now. Reload the page to see where it stands.", 409);
+    if (note.encounterId) await tx.encounter.delete({ where: { id: note.encounterId } });
+    await audit(actor, { type: "delete", action: "note.draft.discard", resourceType: "ClinicalNote", resourceId: id, patientId: note.patientId }, tx);
+  }, WITH_AUDIT);
 }
